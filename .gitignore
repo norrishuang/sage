@@ -1,0 +1,12 @@
+node_modules/
+cdk.out/
+.env
+.env.*
+*.properties.local
+*.jar
+__pycache__/
+.DS_Store
+
+cdk.context.json
+
+.sage-local/

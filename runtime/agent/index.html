@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SAGE 补货问答</title>
+<style>
+ body { margin: 0; background: #f4f7f6; color: #1e3031; font: 16px/1.65 system-ui, sans-serif }
+ main { width: min(100% - 2rem, 42rem); margin: 3rem auto }
+ h1 { margin-bottom: .25rem; letter-spacing: -.04em }
+ p { margin-top: .25rem }
+ label { display: block; font-weight: 600 }
+ textarea { width: 100%; min-height: 7rem; padding: .75rem; box-sizing: border-box; border: 1px solid #7a9192; border-radius: .4rem; font: inherit }
+ button { margin: 1rem 0; border: 0; padding: .5rem 1rem; border-radius: .4rem; font: inherit; background: #056351; color: white; cursor: pointer }
+ button:disabled { opacity: .55 }
+ article { background: white; border-radius: .5rem; padding: 1rem; white-space: pre-wrap }
+</style>
+<main>
+ <h1>SAGE 补货问答</h1>
+ <p>使用合成数据核对库存、物料清单和供应商资质。</p>
+ <label for="question">补货问题</label>
+ <textarea id="question" maxlength="400">按 2026 年 6 月 15 日的记录，华东组件 A 需要补货多少？哪些成品受影响？推荐哪家供应商？请说明 SOP 依据。</textarea>
+ <label><input type="checkbox" id="external">允许将这条合成问题发送给 DeepSeek 识别组件</label>
+ <button id="ask" type="button">查询</button>
+ <article id="answer" aria-live="polite">选择「查询」运行补货示例。</article>
+</main>
+<script>
+const question = document.querySelector('#question');
+const answer = document.querySelector('#answer');
+const ask = document.querySelector('#ask');
+const useModel = document.querySelector('#external');
+const statusText = { eligible: '有效', ineligible: '业务日资质无效', unverified: '待核实', quote_missing: '缺少有效报价' };
+ask.addEventListener('click', async () => {
+  ask.disabled = true;
+  answer.textContent = '正在查询业务证据…';
+  try {
+    const response = await fetch('/api/ask', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question: question.value, useModel: useModel.checked }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    const { snapshot, shortage, bom, suppliers, recommended, clauses } = data;
+    const text = [
+      `${data.plant} · 组件 ${data.component} · 业务日期 ${data.businessDate}`,
+      `库存 ${snapshot.available} 件，七天净需求 ${snapshot.demand} 件，缺口 ${shortage} 件。`,
+      `快照 ${snapshot.snapshotId} · ${snapshot.snapshotAt}（源时点按 UTC 解释）`,
+      '',
+      shortage === 0 ? '当前无需加急补货。' : '受影响成品：' + (bom.map(r => `${r.name}（${r.bomId}）`).join('、') || '缺少 BOM 记录'),
+      ...suppliers.map(s => `${s.name ?? s.supplier.split('/').pop()} · ${s.price ?? '未提供'} 元/件 · ${s.version ?? '无版本'} · ${statusText[s.status]} · ${[...s.qualificationIds, s.quoteId].join('、')}`),
+      ...(recommended ? [`建议选择 ${recommended.name ?? recommended.supplier.split('/').pop()}，补货 ${shortage} 件，报价版本 ${recommended.version}。请确认后交采购审批。`] : shortage ? ['未找到可推荐的有效报价。'] : []),
+      '',
+      ...clauses.map(c => `${c.document} ${c.version} · ${c.id} ${c.text}`),
+      ...(useModel.checked ? ['', `模型路径：${data.modelStatus === 'used' ? '已调用' : '固定查询'}`] : [])
+    ];
+    answer.textContent = text.join('\n');
+  } catch (error) {
+    answer.textContent = error.message || '查询失败。';
+  } finally {
+    ask.disabled = false;
+  }
+});
+</script>
+</html>

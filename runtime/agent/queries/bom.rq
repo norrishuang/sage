@@ -1,0 +1,11 @@
+PREFIX sc: <https://example.org/ontology/replenishment#>
+SELECT ?bomId ?productId ?name
+WHERE {
+    ?row a sc:BomEntry ;
+        sc:bomEntryId ?bomId ;
+        sc:bomPlant <https://example.org/data/plant/EAST> ;
+        sc:bomComponent <https://example.org/data/component/A> ;
+        sc:bomProduct ?product .
+    ?product sc:finishedProductId ?productId ; sc:productName ?name .
+}
+ORDER BY ?bomId

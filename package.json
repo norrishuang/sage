@@ -1,0 +1,16 @@
+{
+  "name": "sage-grounding",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "tsc --noEmit",
+    "test": "node --test runtime/agent/agent.test.mjs",
+    "synth": "cdk synth SageData SageRuntime",
+    "deploy:data": "cdk deploy SageData",
+    "deploy:runtime": "cdk deploy SageRuntime"
+  },
+  "dependencies": { "aws-cdk-lib": "2.204.0", "constructs": "10.4.2" },
+  "devDependencies": { "@types/node": "^22.0.0", "aws-cdk": "2.1022.0", "tsx": "^4.19.0", "typescript": "^5.8.0" }
+}

@@ -1,0 +1,214 @@
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
+
+const queryNames = ['inventory', 'bom', 'qualification', 'quotes'];
+const templates = Object.fromEntries(queryNames.map(name =>
+  [name, readFileSync(new URL('./queries/' + name + '.rq', import.meta.url), 'utf8')]));
+const ids = { EAST: { A: 'I-001', B: 'I-002' }, SOUTH: { A: 'I-003' } };
+const cutoff = '2026-06-15';
+const sop = new Map(readFileSync(new URL('./expedited-replenishment-sop.txt', import.meta.url), 'utf8')
+  .split(/\r?\n/).flatMap(line => {
+    const match = /^(\d+\.\d+)\s+(.+)$/.exec(line);
+    return match ? [[match[1], match[2]]] : [];
+  }));
+const html = readFileSync(new URL('./index.html', import.meta.url));
+
+export class InputError extends Error {}
+export class AccessError extends Error {}
+export class ModelUnavailableError extends Error {}
+
+export function parseQuestion(question, plant) {
+  const foreignPlant = plant === 'EAST' ? /华南|\bSOUTH\b/i : /华东|\bEAST\b/i;
+  if (foreignPlant.test(question)) throw new AccessError('当前入口无权查询该工厂。');
+  const explicit = question.toUpperCase().match(/(?:组件\s*|物料\s*)([AB])(?![A-Z0-9])/);
+  const date = question.match(/(20\d\d)\s*[-年]\s*(\d{1,2})\s*[-月]\s*(\d{1,2})/);
+  const businessDate = date ? [date[1], date[2].padStart(2, '0'), date[3].padStart(2, '0')].join('-') : cutoff;
+  const normalized = new Date(businessDate + 'T00:00:00Z');
+  if (Number.isNaN(normalized.valueOf()) || normalized.toISOString().slice(0, 10) !== businessDate) {
+    throw new InputError('请输入有效的业务日期。');
+  }
+  return { component: explicit?.[1], businessDate };
+}
+
+export function buildQueries(plant, component) {
+  if (!Object.hasOwn(ids, plant) || !Object.hasOwn(ids[plant], component)) {
+    throw new InputError('没有该工厂组件的示例快照。');
+  }
+  return Object.fromEntries(Object.entries(templates).map(([name, source]) =>
+    [name, source.replaceAll('/plant/EAST>', '/plant/' + plant + '>')
+      .replaceAll('/component/A>', '/component/' + component + '>')
+      .replaceAll('"I-001"', '"' + ids[plant][component] + '"')]));
+}
+
+function asRows(data) {
+  if (!Array.isArray(data?.results?.bindings)) throw new Error('Invalid SPARQL result');
+  return data.results.bindings.map(row =>
+    Object.fromEntries(Object.entries(row).map(([k, term]) => [k, term.value])));
+}
+
+export async function runSparql(endpoint, query) {
+  const result = await fetch(endpoint, { method: 'POST', body: new URLSearchParams({ query }),
+    headers: { accept: 'application/sparql-results+json' }, signal: AbortSignal.timeout(60_000) });
+  if (!result.ok) throw new Error('Semantic query failed');
+  return asRows(await result.json());
+}
+
+export async function inferComponent(question) {
+  const key = process.env.DEEPSEEK_API_KEY?.trim();
+  if (!key) throw new ModelUnavailableError('缺少模型凭据。');
+  const response = await fetch('https://api.deepseek.com/chat/completions', {
+    method: 'POST', signal: AbortSignal.timeout(15_000),
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+    body: JSON.stringify({
+      model: process.env.DEEPSEEK_MODEL,
+      thinking: { type: 'disabled' },
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: '从合成补货示例问题识别组件。只返回 JSON 对象，例如 {"component":"A"}。组件值仅限 A、B、UNKNOWN。第一种或首个组件对应 A，第二种组件对应 B。' },
+        { role: 'user', content: question },
+      ], max_tokens: 128,
+    }),
+  });
+  if (!response.ok) {
+    console.warn('DeepSeek request returned HTTP', response.status);
+    throw new Error('Model request failed');
+  }
+  const choice = (await response.json()).choices?.[0];
+  const content = choice?.message?.content;
+  if (typeof content === 'string') {
+    try {
+      const component = JSON.parse(content)?.component;
+      if (component === 'A' || component === 'B') return component;
+      if (component === 'UNKNOWN') return undefined;
+    } catch {
+      // A successful HTTP status can still contain incomplete model output.
+    }
+  }
+  const finish = ['stop', 'length', 'content_filter'].includes(choice?.finish_reason)
+    ? choice.finish_reason : 'unknown';
+  console.warn('DeepSeek output did not match the intent schema', { finish,
+    characters: typeof content === 'string' ? content.length : 0 });
+  return undefined;
+}
+
+function clause(id) {
+  const text = sop.get(id);
+  if (!text) throw new Error('Required SOP clause missing');
+  return { document: '《加急补货 SOP》', version: '1.0', id, text };
+}
+
+function compareDecimal(left, right) {
+  const parts = v => {
+    const [whole, fraction = ''] = v.split('.');
+    return [BigInt(whole), fraction];
+  };
+  const [a, x] = parts(left);
+  const [b, y] = parts(right);
+  if (a !== b) return a < b ? -1 : 1;
+  const length = Math.max(x.length, y.length);
+  return x.padEnd(length, '0').localeCompare(y.padEnd(length, '0'));
+}
+
+export async function answerQuestion({ question, useModel, plant, query, model }) {
+  if (typeof question !== 'string' || !question.trim() || question.length > 400) {
+    throw new InputError('请输入 1 至 400 字的补货问题。');
+  }
+  const parsed = parseQuestion(question, plant);
+  let component = parsed.component;
+  let modelStatus = 'fixed';
+  let modelUnavailable = useModel === true && !model;
+  // Only users of the synthetic fixture explicitly opt in to sending the question to DeepSeek.
+  if (useModel === true && model) {
+    try {
+      const inferred = await model(question);
+      component ??= inferred;
+      modelStatus = inferred ? 'used' : 'fallback';
+    } catch {
+      modelUnavailable = true;
+      modelStatus = 'fallback';
+    }
+  }
+  if (!component && modelUnavailable) {
+    throw new ModelUnavailableError('模型暂不可用。也可以明确写出组件 A 或组件 B，使用固定查询。');
+  }
+  if (!component) throw new InputError('请在问题中明确写出组件 A 或组件 B。');
+  const queries = buildQueries(plant, component);
+  const inventory = await query(queries.inventory);
+  if (inventory.length !== 1) throw new InputError('缺少唯一的库存快照，无法给出补货建议。');
+  const snapshot = inventory[0];
+  const available = Number(snapshot.available);
+  const demand = Number(snapshot.demand);
+  if (!Number.isSafeInteger(available) || !Number.isSafeInteger(demand) ||
+      available < 0 || demand < 0 || snapshot.available == null || snapshot.demand == null) {
+    throw new Error('Invalid inventory quantities');
+  }
+  const shortage = Math.max(0, demand - available);
+  const [bom, qualifications, quotes] = shortage > 0
+    ? await Promise.all([query(queries.bom), query(queries.qualification), query(queries.quotes)])
+    : [[], [], []];
+  const day = parsed.businessDate;
+  const suppliers = quotes.map(quote => {
+    const matching = qualifications.filter(q => q.supplier === quote.supplier);
+    const valid = matching.filter(q => q.validFrom && q.validTo && q.validFrom <= day && day <= q.validTo);
+    const known = matching.some(q => q.validFrom && q.validTo);
+    const priced = quote.version && typeof quote.price === 'string' && /^\d+(?:\.\d+)?$/.test(quote.price);
+    return { ...quote, name: matching.find(q => q.supplierName)?.supplierName,
+      qualificationIds: matching.map(q => q.qualificationId),
+      status: valid.length ? (priced ? 'eligible' : 'quote_missing') : (known ? 'ineligible' : 'unverified') };
+  });
+  const recommended = suppliers.filter(s => s.status === 'eligible')
+    .sort((left, right) => compareDecimal(left.price, right.price))[0] ?? null;
+  return { plant, component, businessDate: day, modelStatus, snapshot, shortage, bom, suppliers, recommended,
+    clauses: ['3.1', '4.2', '5.1'].map(clause) };
+}
+
+export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
+  endpoint = process.env.SAGE_SPARQL_URL ?? 'http://localhost:8081/sparql',
+  model = (process.env.DEEPSEEK_API_KEY && process.env.DEEPSEEK_MODEL) ? inferComponent : undefined,
+  query = sparql => runSparql(endpoint, sparql) } = {}) {
+  if (!Object.hasOwn(ids, plant)) throw new Error('Unknown SAGE_PLANT');
+  return createServer(async (req, res) => {
+    const json = (status, payload) => {
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === 'GET' && req.url === '/health') return json(200, { status: 'ok' });
+    if (req.method === 'GET' && req.url === '/') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff',
+        'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'" });
+      return res.end(html);
+    }
+    if (req.method !== 'POST' || req.url !== '/api/ask') return json(404, { error: '入口不存在。' });
+    if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
+      return json(415, { error: '请使用 JSON。' });
+    }
+    try {
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 4096) {
+          json(413, { error: '输入过长。' });
+          return;
+        }
+        chunks.push(chunk);
+      }
+      let payload;
+      try { payload = JSON.parse(Buffer.concat(chunks).toString()); }
+      catch { throw new InputError('请求不是有效的 JSON。'); }
+      if (!payload || typeof payload !== 'object') throw new InputError('需要提交一个问题。');
+      const { question, useModel } = payload;
+      return json(200, await answerQuestion({ question, useModel, plant, query, model }));
+    } catch (error) {
+      if (error instanceof AccessError) return json(403, { error: error.message });
+      if (error instanceof InputError) return json(400, { error: error.message });
+      if (error instanceof ModelUnavailableError) return json(503, { error: error.message });
+      return json(502, { error: '语义查询暂不可用，请稍后重试。' });
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  makeServer().listen(8080, '0.0.0.0');
+}

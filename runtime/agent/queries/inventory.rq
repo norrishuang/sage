@@ -1,0 +1,13 @@
+PREFIX sc: <https://example.org/ontology/replenishment#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?snapshotId ?snapshotAt ?available ?demand
+WHERE {
+    ?snapshot a sc:InventorySnapshot ;
+        sc:inventorySnapshotId ?snapshotId ;
+        sc:inventoryPlant <https://example.org/data/plant/EAST> ;
+        sc:inventoryComponent <https://example.org/data/component/A> ;
+        sc:snapshotAtUtc ?snapshotAt ;
+        sc:availableUnits ?available ;
+        sc:netDemand7dUnits ?demand .
+    VALUES ?snapshotId { "I-001"^^xsd:string }
+}
