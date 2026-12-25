@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 const args = process.argv.slice(2);
 const base = args.find(arg => !arg.startsWith('--')) ?? 'http://127.0.0.1:8080';
 const useModel = args.includes('--model');
-const ask = question => fetch(new URL('/api/ask', base), {
+const onAgentCore = args.includes('--agentcore');
+const path = args.includes('--preview') ? '/api/runtime-check' : '/api/ask';
+const ask = question => fetch(new URL(path, base), {
   method: 'POST',
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify({ question, useModel }),
@@ -23,6 +25,7 @@ assert.equal(Number(result.recommended.price), 350);
 assert.equal(result.suppliers.find(x => x.quoteId === 'QT-002').status, 'ineligible');
 assert.deepEqual(result.clauses.map(x => x.id), ['3.1', '4.2', '5.1']);
 assert.equal(result.modelStatus, useModel ? 'used' : 'fixed');
+if (onAgentCore) assert.equal(result.backend, 'agentcore');
 const control = await ask('华东组件 B 需要补货吗？');
 const noShortage = await control.json();
 assert.equal(control.status, 200, JSON.stringify(noShortage));

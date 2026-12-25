@@ -2,7 +2,7 @@
 
 SAGE 是给 Agent 做语义 grounding 的引擎。Sage 也有“智者”之意。SAGE 使用业务本体定位事实，用可追溯的数据记录和规程条款支撑回答。
 
-本仓库是 AWS Ontology 白皮书路线 C 的实现。S3、Glue Data Catalog、Athena、开源 Ontop 和自建 Agent 部署在 AWS 中国区，默认目标为宁夏。模型推理可由外部 DeepSeek API 提供，首轮固定问答无需模型。当前版本面向补货合成数据和受限的单工厂演示入口。
+本仓库是 AWS Ontology 白皮书路线 C 的实现。S3、Glue Data Catalog、Athena、开源 Ontop 和自建 Agent 部署在 AWS 中国区，默认目标为宁夏。模型推理可由外部 DeepSeek API 提供，首轮固定问答无需模型。支持通过 CDK 将问答执行部署到 AWS 中国区的 AgentCore Runtime。当前版本面向补货合成数据和受限的单工厂演示入口。
 
 ## 仓库导航
 

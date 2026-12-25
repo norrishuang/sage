@@ -1,7 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { aws_athena as athena, aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets,
   aws_elasticloadbalancingv2 as elb, aws_glue as glue, aws_iam as iam, aws_lakeformation as lake,
-  aws_logs as logs, aws_s3 as s3, aws_secretsmanager as secrets } from 'aws-cdk-lib';
+  aws_kms as kms, aws_logs as logs, aws_s3 as s3, aws_secretsmanager as secrets } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
 
@@ -107,6 +107,10 @@ export class SageRuntime extends cdk.Stack {
     const ingressCidr = this.node.tryGetContext('ingressCidr') as string | undefined;
     const certificateArn = this.node.tryGetContext('certificateArn') as string | undefined;
     const sessionAccess = this.node.tryGetContext('sessionAccess') === 'true';
+    const agentCoreMode = this.node.tryGetContext('agentCoreMode') as string | undefined;
+    if (agentCoreMode && !['preview', 'active'].includes(agentCoreMode)) {
+      throw new Error('agentCoreMode must be preview or active.');
+    }
     const model = this.node.tryGetContext('deepSeekModel') as string | undefined;
     const modelSecretArn = this.node.tryGetContext('deepSeekSecretArn') as string | undefined;
     if (ingressCidr && (ingressCidr.split('/')[1] === '0' || !certificateArn)) {
@@ -127,15 +131,17 @@ export class SageRuntime extends cdk.Stack {
     for (const sg of [ontopSg, agentSg]) sg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
     // Simba v2 can stream result rows over 444. Validate the China endpoint and driver in the deployment smoke test.
     ontopSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(444));
-    ontopSg.addIngressRule(agentSg, ec2.Port.tcp(8080));
-    agentSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
+    if (agentCoreMode !== 'active') {
+      ontopSg.addIngressRule(agentSg, ec2.Port.tcp(8080));
+      agentSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
+    }
 
     const task = (name: string, dir: string, file: string, memoryLimitMiB: number, cpu: number) => {
       const definition = new ecs.FargateTaskDefinition(this, name + 'Task', { cpu, memoryLimitMiB });
       const container = definition.addContainer(name, {
         image: ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../' + dir, import.meta.url)), {
           file, platform: assets.Platform.LINUX_AMD64,
-          exclude: ['.env*', '**/.env*', '**/*.jar'],
+          exclude: ['node_modules', '.env*', '**/.env*', '**/*.jar'],
         }),
         logging: ecs.LogDrivers.awsLogs({ streamPrefix: name, logRetention: logs.RetentionDays.ONE_MONTH }),
       });
@@ -178,7 +184,8 @@ export class SageRuntime extends cdk.Stack {
         cluster, taskDefinition: definition, securityGroups: [sg],
         assignPublicIp: false, minHealthyPercent: 100, circuitBreaker: { rollback: true },
         vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
-        ...(id === 'OntopService' ? { cloudMapOptions: { name: 'ontop' } } : {}),
+        ...(id === 'OntopService' ? { cloudMapOptions: { name: 'ontop' } } :
+          agentCoreMode && model ? { cloudMapOptions: { name: 'model-relay' } } : {}),
       });
     const ontopService = service('OntopService', ontop.definition, ontopSg);
     const agentService = service('AgentService', agent.definition, agentSg);
@@ -192,6 +199,107 @@ export class SageRuntime extends cdk.Stack {
           EnableForceNewDeployment: true, ForceNewDeploymentNonce: rolloutNonce,
         });
       }
+    }
+    if (agentCoreMode) {
+      const runtimeName = 'sage_grounding';
+      const endpointName = 'WEB';
+      const runtimeSg = taskSg('AgentCoreSecurity');
+      // The private runtime pulls from ECR and contacts CloudWatch over the existing NAT route.
+      runtimeSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
+      ontopSg.addIngressRule(runtimeSg, ec2.Port.tcp(8080));
+      runtimeSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
+      if (model) {
+        agentSg.addIngressRule(runtimeSg, ec2.Port.tcp(8081));
+        runtimeSg.addEgressRule(agentSg, ec2.Port.tcp(8081));
+        agent.container.addPortMappings({ containerPort: 8081 });
+        agent.container.addEnvironment('SAGE_ENABLE_MODEL_RELAY', 'true');
+      }
+
+      const image = new assets.DockerImageAsset(this, 'AgentCoreImage', {
+        directory: fileURLToPath(new URL('../runtime/agent/', import.meta.url)),
+        target: 'runtime', platform: assets.Platform.LINUX_ARM64,
+        exclude: ['node_modules', '.env*', '**/.env*'],
+      });
+      const role = new iam.Role(this, 'AgentCoreExecution', {
+        assumedBy: new iam.ServicePrincipal('bedrock-agentcore.amazonaws.com', {
+          conditions: {
+            StringEquals: { 'aws:SourceAccount': this.account },
+            ArnLike: { 'aws:SourceArn': this.formatArn({ service: 'bedrock-agentcore', resource: '*' }) },
+          },
+        }),
+      });
+      const pullImage = image.repository.grantPull(role);
+      const logResource = this.formatArn({
+        service: 'logs', resource: 'log-group', resourceName: '/aws/bedrock-agentcore/runtimes/' + runtimeName + '*',
+        arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+      });
+      const runtimePolicy = new iam.Policy(this, 'AgentCoreRuntimePermissions', {
+        roles: [role], statements: [
+          new iam.PolicyStatement({ actions: ['logs:DescribeLogGroups'], resources: ['*'] }),
+          // AgentCore initializes its DEFAULT endpoint before CloudFormation can create WEB.
+          new iam.PolicyStatement({ actions: ['logs:CreateLogGroup'], resources: [logResource + '-DEFAULT'] }),
+          new iam.PolicyStatement({
+            actions: ['logs:CreateLogStream', 'logs:DescribeLogStreams', 'logs:PutLogEvents'],
+            resources: [logResource],
+          }),
+          new iam.PolicyStatement({
+            actions: ['bedrock-agentcore:GetWorkloadAccessToken'],
+            resources: [
+              this.formatArn({ service: 'bedrock-agentcore', resource: 'workload-identity-directory/default' }),
+              this.formatArn({ service: 'bedrock-agentcore',
+                resource: 'workload-identity-directory/default/workload-identity/' + runtimeName + '-*' }),
+            ],
+          }),
+        ],
+      });
+
+      const runtime = new cdk.CfnResource(this, 'GroundingRuntime', {
+        type: 'AWS::BedrockAgentCore::Runtime',
+        properties: {
+          AgentRuntimeName: runtimeName, RoleArn: role.roleArn, ProtocolConfiguration: 'HTTP',
+          AgentRuntimeArtifact: { ContainerConfiguration: { ContainerUri: image.imageUri } },
+          NetworkConfiguration: { NetworkMode: 'VPC', NetworkModeConfig: {
+            Subnets: vpc.selectSubnets({ subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }).subnetIds,
+            SecurityGroups: [runtimeSg.securityGroupId],
+          } },
+          EnvironmentVariables: {
+            SAGE_HOST_MODE: 'agentcore',
+            SAGE_SPARQL_URL: 'http://ontop.sage.internal:8080/sparql',
+            ...(model ? { SAGE_MODEL_RELAY_URL: 'http://model-relay.sage.internal:8081/intent' } : {}),
+          },
+        },
+      });
+      runtime.node.addDependency(runtimePolicy);
+      pullImage.applyBefore(runtime);
+      const endpoint = new cdk.CfnResource(this, 'GroundingWebEndpoint', {
+        type: 'AWS::BedrockAgentCore::RuntimeEndpoint',
+        properties: { AgentRuntimeId: runtime.getAtt('AgentRuntimeId').toString(), Name: endpointName,
+          AgentRuntimeVersion: runtime.getAtt('AgentRuntimeVersion').toString() },
+      });
+      const logsKey = new kms.Key(this, 'AgentCoreLogsKey', {
+        enableKeyRotation: true, removalPolicy: cdk.RemovalPolicy.DESTROY,
+      });
+      logsKey.addToResourcePolicy(new iam.PolicyStatement({
+        principals: [new iam.ServicePrincipal('logs.' + this.region + '.amazonaws.com')],
+        actions: ['kms:Encrypt', 'kms:Decrypt', 'kms:ReEncrypt*', 'kms:GenerateDataKey*', 'kms:DescribeKey'],
+        resources: ['*'],
+        conditions: { ArnLike: { 'kms:EncryptionContext:aws:logs:arn': logResource } },
+      }));
+      const runtimeLogs = new logs.LogGroup(this, 'AgentCoreWebLogs', {
+        logGroupName: cdk.Fn.join('', ['/aws/bedrock-agentcore/runtimes/', runtime.getAtt('AgentRuntimeId').toString(), '-', endpointName]),
+        encryptionKey: logsKey, retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.DESTROY,
+      });
+      endpoint.node.addDependency(runtimeLogs);
+      const runtimeArn = runtime.getAtt('AgentRuntimeArn').toString();
+      agent.definition.taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
+        actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [runtimeArn, endpoint.getAtt('AgentRuntimeEndpointArn').toString()],
+      }));
+      agent.container.addEnvironment('AWS_REGION', this.region);
+      agent.container.addEnvironment('SAGE_AGENTCORE_ARN', runtimeArn);
+      agent.container.addEnvironment('SAGE_AGENTCORE_QUALIFIER', endpointName);
+      if (agentCoreMode === 'preview') agent.container.addEnvironment('SAGE_AGENTCORE_PREVIEW', 'true');
+      new cdk.CfnOutput(this, 'AgentCoreRuntimeId', { value: runtime.getAtt('AgentRuntimeId').toString() });
+      new cdk.CfnOutput(this, 'AgentCoreQualifier', { value: endpointName });
     }
     const lbSg = taskSg('LoadBalancerSecurity');
     lbSg.addEgressRule(agentSg, ec2.Port.tcp(8080));

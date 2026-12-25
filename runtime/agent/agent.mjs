@@ -64,8 +64,9 @@ export async function inferComponent(question) {
       model: process.env.DEEPSEEK_MODEL,
       thinking: { type: 'disabled' },
       response_format: { type: 'json_object' },
+      temperature: 0,
       messages: [
-        { role: 'system', content: '从合成补货示例问题识别组件。只返回 JSON 对象，例如 {"component":"A"}。组件值仅限 A、B、UNKNOWN。第一种或首个组件对应 A，第二种组件对应 B。' },
+        { role: 'system', content: '从合成补货示例问题识别组件。只返回 JSON 对象，例如 {"component":"A"}。组件值仅限 A、B、UNKNOWN。第一种或首个组件对应 A，第二种组件对应 B。示例：“华东工厂第一种组件的补货缺口是多少？” -> {"component":"A"}；“华东第二种组件是否缺料？” -> {"component":"B"}。遇到上述组件指代时按规则返回对应值，其他信息不改变对应关系。' },
         { role: 'user', content: question },
       ], max_tokens: 128,
     }),
@@ -163,52 +164,118 @@ export async function answerQuestion({ question, useModel, plant, query, model }
     clauses: ['3.1', '4.2', '5.1'].map(clause) };
 }
 
+function sendJson(res, status, payload) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(payload));
+}
+
+async function readJson(req) {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
+    throw new HttpError(415, '请使用 JSON。');
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 4096) throw new HttpError(413, '输入过长。');
+    chunks.push(chunk);
+  }
+  let payload;
+  try { payload = JSON.parse(Buffer.concat(chunks).toString()); }
+  catch { throw new InputError('请求不是有效的 JSON。'); }
+  if (!payload || typeof payload !== 'object') throw new InputError('需要提交一个问题。');
+  return payload;
+}
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function errorResponse(error) {
+  if (error instanceof HttpError) return { status: error.status, body: { error: error.message } };
+  if (error instanceof AccessError) return { status: 403, body: { error: error.message } };
+  if (error instanceof InputError) return { status: 400, body: { error: error.message } };
+  if (error instanceof ModelUnavailableError) return { status: 503, body: { error: error.message } };
+  return { status: 502, body: { error: '语义查询暂不可用，请稍后重试。' } };
+}
+
 export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
   endpoint = process.env.SAGE_SPARQL_URL ?? 'http://localhost:8081/sparql',
   model = (process.env.DEEPSEEK_API_KEY && process.env.DEEPSEEK_MODEL) ? inferComponent : undefined,
-  query = sparql => runSparql(endpoint, sparql) } = {}) {
+  query = sparql => runSparql(endpoint, sparql), runtime = false, invoke, preview = false,
+} = {}) {
   if (!Object.hasOwn(ids, plant)) throw new Error('Unknown SAGE_PLANT');
   return createServer(async (req, res) => {
-    const json = (status, payload) => {
-      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify(payload));
-    };
-    if (req.method === 'GET' && req.url === '/health') return json(200, { status: 'ok' });
-    if (req.method === 'GET' && req.url === '/') {
+    if (runtime && req.method === 'GET' && req.url === '/ping') return sendJson(res, 200, { status: 'Healthy' });
+    if (!runtime && req.method === 'GET' && req.url === '/health') return sendJson(res, 200, { status: 'ok' });
+    if (!runtime && req.method === 'GET' && req.url === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff',
         'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'" });
       return res.end(html);
     }
-    if (req.method !== 'POST' || req.url !== '/api/ask') return json(404, { error: '入口不存在。' });
-    if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
-      return json(415, { error: '请使用 JSON。' });
-    }
+    const path = runtime ? '/invocations' : '/api/ask';
+    const previewRequest = preview && invoke && req.url === '/api/runtime-check';
+    if (req.method !== 'POST' || (req.url !== path && !previewRequest)) return sendJson(res, 404, { error: '入口不存在。' });
+    let result;
     try {
-      const chunks = [];
-      let size = 0;
-      for await (const chunk of req) {
-        size += chunk.length;
-        if (size > 4096) {
-          json(413, { error: '输入过长。' });
-          return;
-        }
-        chunks.push(chunk);
+      const { question, useModel } = await readJson(req);
+      if (invoke && (!preview || previewRequest)) {
+        result = await invoke({ question, useModel: useModel === true });
+      } else {
+        const body = await answerQuestion({ question, useModel, plant, query, model });
+        result = { status: 200, body: runtime ? { ...body, backend: 'agentcore' } : body };
       }
-      let payload;
-      try { payload = JSON.parse(Buffer.concat(chunks).toString()); }
-      catch { throw new InputError('请求不是有效的 JSON。'); }
-      if (!payload || typeof payload !== 'object') throw new InputError('需要提交一个问题。');
-      const { question, useModel } = payload;
-      return json(200, await answerQuestion({ question, useModel, plant, query, model }));
     } catch (error) {
-      if (error instanceof AccessError) return json(403, { error: error.message });
-      if (error instanceof InputError) return json(400, { error: error.message });
-      if (error instanceof ModelUnavailableError) return json(503, { error: error.message });
-      return json(502, { error: '语义查询暂不可用，请稍后重试。' });
+      result = errorResponse(error);
+    }
+    // The runtime transport stays successful so business failures reach the web client intact.
+    return runtime ? sendJson(res, 200, result) : sendJson(res, result.status, result.body);
+  });
+}
+
+export function makeModelRelay({ infer = inferComponent } = {}) {
+  return createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/intent') return sendJson(res, 404, { error: '入口不存在。' });
+    try {
+      const { question } = await readJson(req);
+      if (typeof question !== 'string' || !question.trim() || question.length > 400) {
+        throw new InputError('请输入 1 至 400 字的补货问题。');
+      }
+      return sendJson(res, 200, { component: await infer(question) ?? 'UNKNOWN' });
+    } catch (error) {
+      const { status, body } = errorResponse(error);
+      return sendJson(res, status, body);
     }
   });
 }
 
+async function inferThroughRelay(url, question) {
+  const response = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question }), signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new ModelUnavailableError('模型转接服务暂不可用。');
+  const { component } = await response.json();
+  return component === 'A' || component === 'B' ? component : undefined;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  makeServer().listen(8080, '0.0.0.0');
+  const runtime = process.env.SAGE_HOST_MODE === 'agentcore';
+  const relayUrl = process.env.SAGE_MODEL_RELAY_URL;
+  const invoke = process.env.SAGE_AGENTCORE_ARN
+    ? (await import('./agentcore-client.mjs')).createRuntimeInvoker()
+    : undefined;
+  const options = runtime
+    ? { runtime: true, model: relayUrl ? question => inferThroughRelay(relayUrl, question) : null }
+    : { invoke, preview: process.env.SAGE_AGENTCORE_PREVIEW === 'true' };
+  const listeners = [makeServer(options).listen(8080, '0.0.0.0')];
+  if (process.env.SAGE_ENABLE_MODEL_RELAY === 'true') {
+    listeners.push(makeModelRelay().listen(8081, '0.0.0.0'));
+  }
+  process.once('SIGTERM', () => {
+    for (const listener of listeners) listener.close();
+  });
 }

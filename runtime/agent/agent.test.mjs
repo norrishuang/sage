@@ -102,3 +102,28 @@ test('accepts requests through the browser API and ignores supplied plant overri
   assert.equal(result.status, 200);
   assert.equal((await result.json()).plant, 'EAST');
 });
+
+test('uses the AgentCore contract and preserves responses through the web bridge', async t => {
+  const runtime = makeServer({ runtime: true, plant: 'EAST', model: () => 'A', query: fake });
+  await new Promise(resolve => runtime.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => runtime.close(resolve)));
+  const endpoint = 'http://127.0.0.1:' + runtime.address().port;
+  assert.deepEqual(await (await fetch(endpoint + '/ping')).json(), { status: 'Healthy' });
+  const invoke = async body => (await fetch(endpoint + '/invocations', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })).json();
+  const gateway = makeServer({ invoke });
+  await new Promise(resolve => gateway.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => gateway.close(resolve)));
+  const ask = question => fetch('http://127.0.0.1:' + gateway.address().port + '/api/ask', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ question, useModel: true }),
+  });
+  const success = await ask('华东工厂第一种组件需要补货多少？');
+  assert.equal(success.status, 200);
+  const output = await success.json();
+  assert.equal(output.backend, 'agentcore');
+  assert.equal(output.modelStatus, 'used');
+  assert.equal(output.shortage, 40);
+  assert.equal((await ask('华南组件 A')).status, 403);
+});

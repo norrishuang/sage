@@ -53,7 +53,17 @@ bash scripts/open-web.sh
 
 如果 Athena 对照通过而 Ontop 失败，先检查 ECS 日志和对应工作组的查询历史，再核对 Simba JDBC 驱动的中国区端点、凭证提供器和工作组。独立核对日期、时间和小数的转换精度。Ontop 使用私有 SPARQL 接口，需通过应用或有相应网络权限的受控调试入口操作。 [Ontop Athena 配置](https://ontop-vkg.org/guide/databases/athena)
 
-## 4. 回收 POC
+## 4. 把问答执行迁到 AgentCore Runtime
+
+部署使用 HTTP 协议和 ARM64 镜像。Runtime 子网需要能访问 ECR、S3 和 CloudWatch Logs，参考栈使用 HTTPS 出站、现有 NAT 路径和 S3 网关端点。Runtime 创建时会先初始化 `DEFAULT` 端点，执行角色需要对该 Runtime 的默认日志组拥有 `logs:CreateLogGroup`。应用使用预先创建并经 KMS 加密的 `WEB` 日志组。AgentCore 通过私有 VPC 网络直接访问 Ontop，并可通过内部模型转接服务调用 DeepSeek。网页入口仍通过 SSM 和内部 ALB 访问，其任务角色签名调用 AgentCore 的 `WEB` 端点。DeepSeek 密钥由原有 ECS 执行角色注入转接服务，AgentCore 只传递用户允许发送的合成问题。 [AgentCore 容器规范](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-service-contract.html) · [中国区 AgentCore 差异](https://docs.amazonaws.cn/en_us/aws/latest/userguide/bedrock-agentcore.html)
+
+把下列参数附加到此前启用 DeepSeek 的部署命令。预览阶段保持正常网页查询路径，并提供只从同一私网入口访问的验收路径。通过预览验收后，再切换正式网页调用。若需要临时恢复 Fargate 问答，可重新部署预览模式。
+
+1. 加 `-c agentCoreMode=preview`。部署完成后运行 `node scripts/smoke.mjs http://127.0.0.1:8080 --model --agentcore --preview`。
+2. 改为 `-c agentCoreMode=active` 并部署。运行 `node scripts/smoke.mjs http://127.0.0.1:8080 --model --agentcore` 和不带 `--model` 的对应命令。验收检查 `backend=agentcore`，且自然语言问题须返回 `modelStatus=used`。
+3. 在网页勾选允许发送合成问题给 DeepSeek，输入“华东工厂第一种组件的补货缺口是多少？请给出审批规程。”核对库存、两个成品、供应商报价与 SOP。验收同时覆盖零缺口和跨工厂拒绝。
+
+## 5. 回收 POC
 
 先关闭 SSM 会话，按实际部署时的 CDK context 回收 `SageRuntime` 和 `SageData`。S3 数据桶和 Glue 数据库被 CDK 保留。记录桶和库名，按保留政策处理数据、表和孤立目录。销毁后再次部署前，先处理同名 Glue 数据库，或按 CloudFormation 支持的方式导入保留资源。运行栈使用 30 天日志保留期，CDK bootstrap 资产独立管理。
 
