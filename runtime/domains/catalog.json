@@ -1,0 +1,71 @@
+{
+  "plants": [
+    {
+      "id": "EAST",
+      "name": "华东工厂",
+      "aliases": [
+        "华东",
+        "东厂",
+        "east"
+      ]
+    },
+    {
+      "id": "SOUTH",
+      "name": "华南工厂",
+      "aliases": [
+        "华南",
+        "南厂",
+        "south"
+      ]
+    }
+  ],
+  "domains": [
+    {
+      "id": "replenishment",
+      "name": "补货",
+      "plants": [
+        "EAST",
+        "SOUTH"
+      ],
+      "aliases": [
+        "补货",
+        "缺口",
+        "缺料",
+        "库存",
+        "需求",
+        "replenishment",
+        "shortage",
+        "inventory"
+      ],
+      "activeReleaseId": "replenishment-2026-12-26.1",
+      "candidates": [
+        {
+          "id": "replenishment-draft",
+          "revisionId": "replenishment-draft.1"
+        }
+      ],
+      "exampleQuestions": [
+        "华东组件 A 补货缺口是多少？"
+      ]
+    },
+    {
+      "id": "quality",
+      "name": "质量",
+      "plants": [
+        "SOUTH"
+      ],
+      "aliases": [
+        "质量",
+        "质检",
+        "检验",
+        "quality",
+        "inspection"
+      ],
+      "activeReleaseId": "quality-2026-12-26.1",
+      "candidates": [],
+      "exampleQuestions": [
+        "华南质量检验情况如何？"
+      ]
+    }
+  ]
+}

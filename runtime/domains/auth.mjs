@@ -1,0 +1,116 @@
+import { createLocalJWKSet, createRemoteJWKSet, errors, jwtVerify } from 'jose';
+
+const rolePermissions = {
+  planner: ['ask', 'manifest', 'metrics.read'],
+  data_owner: ['manifest', 'sources.read', 'sources.write'],
+  editor: ['ask', 'manifest', 'metrics.read', 'metrics.write', 'sources.read', 'ontologies.read',
+    'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit', 'preview', 'validation.read'],
+  reviewer: ['manifest', 'ontologies.read', 'candidates.read', 'candidates.review', 'validation.read'],
+  publisher: ['manifest', 'candidates.read', 'validation.read', 'release.write'],
+  admin: ['ask', 'manifest', 'metrics.read', 'metrics.write', 'sources.read', 'sources.write',
+    'ontologies.read', 'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit',
+    'candidates.review', 'preview', 'validation.read', 'validation.run', 'release.write']
+};
+
+const testBindings = {
+  'planner-east': [{ role: 'planner', domainId: 'replenishment', plants: ['EAST'] }],
+  'planner-south': [{ role: 'planner', domainId: 'quality', plants: ['SOUTH'] }],
+  'editor-east': [{ role: 'editor', domainId: 'replenishment', plants: ['EAST'] }],
+  'reviewer-east': [{ role: 'reviewer', domainId: 'replenishment', plants: ['EAST'] }],
+  'publisher-east': [{ role: 'publisher', domainId: 'replenishment', plants: ['EAST'] }],
+  admin: [
+    { role: 'admin', domainId: 'replenishment', plants: ['EAST', 'SOUTH'] },
+    { role: 'admin', domainId: 'quality', plants: ['SOUTH'] }
+  ]
+};
+
+export function permits(grant, permission) {
+  return rolePermissions[grant.role].includes(permission);
+}
+
+function httpsUrl(value) {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
+    throw new Error('OIDC configuration requires fixed HTTPS URLs');
+  }
+  return url;
+}
+
+function readConfigJson(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error('OIDC JSON configuration is invalid');
+  }
+}
+
+function readBindings(source, catalog) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    throw new Error('OIDC subject bindings must be an object');
+  }
+  const bindings = new Map(Object.entries(source));
+  for (const [subject, grants] of bindings) {
+    if (!subject || !Array.isArray(grants) || grants.length === 0) {
+      throw new Error('Invalid OIDC subject binding');
+    }
+    for (const grant of grants) {
+      const domain = catalog.domains.find(({ id }) => id === grant?.domainId);
+      if (!grant || !Object.hasOwn(rolePermissions, grant.role) || !domain
+        || !Array.isArray(grant.plants) || grant.plants.length === 0
+        || !grant.plants.every(plant => domain.plants.includes(plant))) {
+        throw new Error('Invalid OIDC scope binding');
+      }
+    }
+  }
+  return bindings;
+}
+
+export function configureIdentity(env, catalog) {
+  const {
+    SAGE_OIDC_ISSUER: issuer, SAGE_OIDC_AUDIENCE: audience,
+    SAGE_OIDC_JWKS_JSON: local, SAGE_OIDC_JWKS_URL: remote, SAGE_OIDC_BINDINGS_JSON: bindingsJson
+  } = env;
+  if (!issuer || !audience || Boolean(local) === Boolean(remote) || (local && bindingsJson)) {
+    throw new Error('Configure one OIDC issuer, audience and key source');
+  }
+  httpsUrl(issuer);
+  let keySet;
+  if (local) {
+    const jwks = readConfigJson(local);
+    const publicMembers = ['kty', 'kid', 'use', 'alg', 'key_ops', 'n', 'e', 'ext'];
+    if (!Array.isArray(jwks?.keys) || jwks.keys.length === 0
+      || !jwks.keys.every(key => key?.kty === 'RSA' && typeof key.kid === 'string' && key.kid
+        && typeof key.n === 'string' && typeof key.e === 'string'
+        && Object.keys(key).every(member => publicMembers.includes(member)))
+      || new Set(jwks.keys.map(key => key.kid)).size !== jwks.keys.length) {
+      throw new Error('Synthetic JWKS must contain uniquely identified public RSA keys only');
+    }
+    keySet = createLocalJWKSet(jwks);
+  } else {
+    keySet = createRemoteJWKSet(httpsUrl(remote), { timeoutDuration: 3000 });
+  }
+  const bindings = readBindings(local ? testBindings : readConfigJson(bindingsJson ?? '{}'), catalog);
+
+  return async function authenticate(authorization) {
+    const bearer = /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/i.exec(authorization ?? '');
+    if (!bearer) return { status: 'unauthenticated' };
+    try {
+      const { payload } = await jwtVerify(bearer[1], keySet, {
+        algorithms: ['RS256'], issuer, audience, requiredClaims: ['iss', 'aud', 'sub', 'exp']
+      });
+      if (typeof payload.sub !== 'string' || !payload.sub) return { status: 'unauthenticated' };
+      return {
+        status: 'authenticated', identity: {
+          issuer, subject: payload.sub, grants: bindings.get(payload.sub) ?? []
+        }
+      };
+    } catch (error) {
+      if (remote && (error instanceof errors.JWKSTimeout || error instanceof errors.JWKSInvalid
+        || error instanceof TypeError
+        || (error instanceof errors.JOSEError && error.code === 'ERR_JOSE_GENERIC'))) {
+        return { status: 'unavailable' };
+      }
+      return { status: 'unauthenticated' };
+    }
+  };
+}

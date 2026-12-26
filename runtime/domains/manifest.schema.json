@@ -1,0 +1,626 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.sage.invalid/releases/manifest-v1.json",
+  "title": "SAGE release manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "kind",
+    "domainId",
+    "releaseId",
+    "state",
+    "contentSha256",
+    "scope",
+    "effectiveAt",
+    "sources",
+    "ontology",
+    "mapping",
+    "sops",
+    "shacl",
+    "cubeModel",
+    "toolContract",
+    "tools",
+    "governance",
+    "t1References",
+    "snapshot"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "fixture",
+        "product"
+      ]
+    },
+    "domainId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
+    },
+    "releaseId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "effective",
+        "candidate",
+        "archived"
+      ]
+    },
+    "contentSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "effectiveAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "ontology": {
+      "$ref": "#/$defs/artifact"
+    },
+    "mapping": {
+      "$ref": "#/$defs/artifact"
+    },
+    "sops": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/sop"
+      }
+    },
+    "shacl": {
+      "$ref": "#/$defs/artifact"
+    },
+    "cubeModel": {
+      "$ref": "#/$defs/artifact"
+    },
+    "toolContract": {
+      "$ref": "#/$defs/artifact"
+    },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/tool"
+      }
+    },
+    "governance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "submittedBy",
+        "submittedAt",
+        "approvals",
+        "validation",
+        "regression"
+      ],
+      "properties": {
+        "submittedBy": {
+          "$ref": "#/$defs/identity"
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "approvals": {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/approval"
+          }
+        },
+        "validation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/validation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "regression": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/regression"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "t1References": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "vocbench": {
+          "$ref": "#/$defs/vocbench"
+        },
+        "rdf4j": {
+          "$ref": "#/$defs/rdf4j"
+        },
+        "cube": {
+          "$ref": "#/$defs/cube"
+        }
+      }
+    },
+    "snapshot": {
+      "$ref": "#/$defs/artifact"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "effective",
+              "archived"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "effectiveAt": {
+            "type": "string"
+          },
+          "governance": {
+            "properties": {
+              "approvals": {
+                "minItems": 1
+              },
+              "validation": {
+                "type": "object",
+                "properties": {
+                  "outcome": {
+                    "const": "passed"
+                  }
+                }
+              },
+              "regression": {
+                "type": "object",
+                "properties": {
+                  "outcome": {
+                    "const": "passed"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "effectiveAt": {
+            "type": "null"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "uri",
+        "revision",
+        "sha256",
+        "mediaType"
+      ],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "uri"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "mediaType": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issuer",
+        "subject"
+      ],
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "format": "uri"
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "database",
+        "table",
+        "columns",
+        "plantColumn",
+        "binding"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "glue"
+          ]
+        },
+        "database": {
+          "type": "string",
+          "minLength": 1
+        },
+        "table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "plantColumn": {
+          "type": "string",
+          "minLength": 1
+        },
+        "binding": {
+          "$ref": "#/$defs/artifact"
+        }
+      }
+    },
+    "sop": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "artifact",
+        "clauses"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
+        },
+        "artifact": {
+          "$ref": "#/$defs/artifact"
+        },
+        "clauses": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "operationId",
+        "revision",
+        "config",
+        "readOnly"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "cube",
+            "ontop"
+          ]
+        },
+        "operationId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$"
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "config": {
+          "$ref": "#/$defs/artifact"
+        },
+        "readOnly": {
+          "const": true
+        }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "plants",
+        "snapshotId",
+        "dataAsOf",
+        "recordSet"
+      ],
+      "properties": {
+        "plants": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]*$"
+          }
+        },
+        "snapshotId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dataAsOf": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "recordSet": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reviewer",
+        "decidedAt",
+        "decision",
+        "historyId",
+        "submittedRevisionDigest"
+      ],
+      "properties": {
+        "reviewer": {
+          "$ref": "#/$defs/identity"
+        },
+        "decidedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "approved"
+          ]
+        },
+        "historyId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "submittedRevisionDigest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "validation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engine",
+        "ranAt",
+        "scope",
+        "outcome",
+        "report",
+        "contentSha256"
+      ],
+      "properties": {
+        "engine": {
+          "type": "string",
+          "enum": [
+            "rdf4j-shacl"
+          ]
+        },
+        "ranAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        "report": {
+          "$ref": "#/$defs/artifact"
+        },
+        "contentSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "regression": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ranAt",
+        "scope",
+        "outcome",
+        "report",
+        "contentSha256"
+      ],
+      "properties": {
+        "ranAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        "report": {
+          "$ref": "#/$defs/artifact"
+        },
+        "contentSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "vocbench": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project",
+        "sealedShard",
+        "revision",
+        "approvalHistoryId",
+        "exportSha256",
+        "evidence"
+      ],
+      "properties": {
+        "project": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sealedShard": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "approvalHistoryId": {
+          "type": "string",
+          "format": "uri"
+        },
+        "exportSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "evidence": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "rdf4j": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engineVersion",
+        "scope",
+        "reportMediaType",
+        "evidence"
+      ],
+      "properties": {
+        "engineVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reportMediaType": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    },
+    "cube": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "engineVersion",
+        "modelSha256",
+        "endpointTemplate",
+        "evidence"
+      ],
+      "properties": {
+        "engineVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "modelSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "endpointTemplate": {
+          "type": "string",
+          "minLength": 1
+        },
+        "evidence": {
+          "type": "string",
+          "format": "uri"
+        }
+      }
+    }
+  }
+}

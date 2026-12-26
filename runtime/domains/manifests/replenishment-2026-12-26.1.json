@@ -1,0 +1,256 @@
+{
+  "schemaVersion": 1,
+  "kind": "fixture",
+  "domainId": "replenishment",
+  "releaseId": "replenishment-2026-12-26.1",
+  "state": "effective",
+  "scope": {
+    "plants": [
+      "EAST"
+    ],
+    "snapshotId": "replenishment-east-2026-06-15t0100z",
+    "dataAsOf": "2026-06-15T01:00:00.000Z",
+    "recordSet": "合成补货组件、供应商资质"
+  },
+  "effectiveAt": "2026-12-26T14:00:00.000Z",
+  "sources": [
+    {
+      "id": "stock",
+      "kind": "glue",
+      "database": "sage_fixture",
+      "table": "inventory",
+      "columns": [
+        "plant",
+        "snapshot_at",
+        "component",
+        "available",
+        "demand"
+      ],
+      "plantColumn": "plant",
+      "binding": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/source-stock",
+        "revision": "2026-12-26.1",
+        "sha256": "86f1aa18d34f963ca411dd142e5bbc48ca2b9126ba60da4fd3ce85fa89f4ad1c",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "bom",
+      "kind": "glue",
+      "database": "sage_fixture",
+      "table": "bom",
+      "columns": [
+        "plant",
+        "snapshot_at",
+        "component",
+        "finished_good"
+      ],
+      "plantColumn": "plant",
+      "binding": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/source-bom",
+        "revision": "2026-12-26.1",
+        "sha256": "b79427d3d06795d30935d6f6ee5d780ac06800ba3b64c5f19c67d7c4509564b8",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "quotes",
+      "kind": "glue",
+      "database": "sage_fixture",
+      "table": "supplier_quote",
+      "columns": [
+        "plant",
+        "snapshot_at",
+        "supplier",
+        "component",
+        "quote"
+      ],
+      "plantColumn": "plant",
+      "binding": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/source-quotes",
+        "revision": "2026-12-26.1",
+        "sha256": "fff97bb7df4bd90ba2de07664c76b8f51e87b18b625d5bca255f15378c10e046",
+        "mediaType": "application/json"
+      }
+    },
+    {
+      "id": "qualification",
+      "kind": "glue",
+      "database": "sage_fixture",
+      "table": "supplier_qualifications",
+      "columns": [
+        "plant",
+        "snapshot_at",
+        "supplier",
+        "valid_from",
+        "valid_to"
+      ],
+      "plantColumn": "plant",
+      "binding": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/source-qualification",
+        "revision": "2026-12-26.1",
+        "sha256": "d00fccb6c45f0bd941b7dae0cc2b00f973508673fe541fa8f7d67f1a0460fcbe",
+        "mediaType": "application/json"
+      }
+    }
+  ],
+  "ontology": {
+    "uri": "sage://fixture/replenishment/2026-12-26.1/owl",
+    "revision": "2026-12-26.1",
+    "sha256": "cb81614e9e4ab0e149e15389f8ac3b0afb9f3fe08aed356746eefb91fc4bea19",
+    "mediaType": "application/json"
+  },
+  "mapping": {
+    "uri": "sage://fixture/replenishment/2026-12-26.1/r2rml",
+    "revision": "2026-12-26.1",
+    "sha256": "69e9cf829f7e5adab3c09fd4a313b2e8fdd289a73035d4e887d390f69080aba5",
+    "mediaType": "application/json"
+  },
+  "sops": [
+    {
+      "id": "expedited-replenishment-sop",
+      "clauses": [
+        "4.2"
+      ],
+      "artifact": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/sop",
+        "revision": "2026-12-26.1",
+        "sha256": "8dd734c56998146feaab4b1a8cc71ac2deeeb58b1df10b449fd8ff5ce5b79834",
+        "mediaType": "application/json"
+      }
+    }
+  ],
+  "shacl": {
+    "uri": "sage://fixture/replenishment/2026-12-26.1/shacl",
+    "revision": "2026-12-26.1",
+    "sha256": "6427a6e5a7c438acd2359fde09b720e7d6e1fdaaf9dd54993943808b9e7452a0",
+    "mediaType": "application/json"
+  },
+  "cubeModel": {
+    "uri": "sage://fixture/replenishment/2026-12-26.1/cube-model",
+    "revision": "2026-12-26.1",
+    "sha256": "5015ad46950efa691e6793fba7755b260012c6bfc16e684da53e73e223602964",
+    "mediaType": "application/json"
+  },
+  "toolContract": {
+    "uri": "sage://fixture/replenishment/2026-12-26.1/tool-contract",
+    "revision": "2026-12-26.1",
+    "sha256": "9d6da9caa5c69dacd5b8f4ee85a01ce4b338e5f044ee17b36c71b49c1302e041",
+    "mediaType": "application/json"
+  },
+  "tools": [
+    {
+      "id": "cube-replenishment-summary",
+      "kind": "cube",
+      "operationId": "replenishment-summary",
+      "revision": "5015ad46950efa691e6793fba7755b260012c6bfc16e684da53e73e223602964",
+      "config": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/cube-config",
+        "revision": "2026-12-26.1",
+        "sha256": "c71e677ef6579761c8b31cb7823461b4d470f10bcae8842543e672ba71852d3b",
+        "mediaType": "application/json"
+      },
+      "readOnly": true
+    },
+    {
+      "id": "ontop-component-detail",
+      "kind": "ontop",
+      "operationId": "component-detail",
+      "revision": "8245f2e79125cc0926bca84dae2710b2aaa7fad74406ac2e988068776ec1e676",
+      "config": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/ontop-config",
+        "revision": "2026-12-26.1",
+        "sha256": "8245f2e79125cc0926bca84dae2710b2aaa7fad74406ac2e988068776ec1e676",
+        "mediaType": "application/json"
+      },
+      "readOnly": true
+    }
+  ],
+  "governance": {
+    "submittedBy": {
+      "issuer": "https://fixture.sage.invalid",
+      "subject": "editor-east"
+    },
+    "submittedAt": "2026-12-26T13:30:00.000Z",
+    "approvals": [
+      {
+        "reviewer": {
+          "issuer": "https://fixture.sage.invalid",
+          "subject": "reviewer-east"
+        },
+        "decidedAt": "2026-12-26T13:50:00.000Z",
+        "decision": "approved",
+        "historyId": "fixture-replenishment-2026-12-26.1-approval-1",
+        "submittedRevisionDigest": "aea388b54680165efb2d64173140253968f4c04686ca225384a285bc118432d9"
+      }
+    ],
+    "validation": {
+      "engine": "rdf4j-shacl",
+      "ranAt": "2026-12-26T13:45:00.000Z",
+      "scope": {
+        "plants": [
+          "EAST"
+        ],
+        "snapshotId": "replenishment-east-2026-06-15t0100z",
+        "dataAsOf": "2026-06-15T01:00:00.000Z",
+        "recordSet": "合成补货组件、供应商资质"
+      },
+      "outcome": "passed",
+      "report": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/shacl-report",
+        "revision": "2026-12-26.1",
+        "sha256": "e671521cf4f8de4c5838a7fb42df237e5b107e498616c156c4c8495f097002ec",
+        "mediaType": "application/json"
+      },
+      "contentSha256": "aea388b54680165efb2d64173140253968f4c04686ca225384a285bc118432d9"
+    },
+    "regression": {
+      "ranAt": "2026-12-26T13:45:00.000Z",
+      "scope": {
+        "plants": [
+          "EAST"
+        ],
+        "snapshotId": "replenishment-east-2026-06-15t0100z",
+        "dataAsOf": "2026-06-15T01:00:00.000Z",
+        "recordSet": "合成补货组件、供应商资质"
+      },
+      "outcome": "passed",
+      "report": {
+        "uri": "sage://fixture/replenishment/2026-12-26.1/regression-report",
+        "revision": "2026-12-26.1",
+        "sha256": "52fdc0a8adf683c80d70645c65e2ca943918c04137c96f45b9e699e2d1cfe839",
+        "mediaType": "application/json"
+      },
+      "contentSha256": "aea388b54680165efb2d64173140253968f4c04686ca225384a285bc118432d9"
+    }
+  },
+  "t1References": {
+    "vocbench": {
+      "project": "sage-t1-vocbench",
+      "sealedShard": "version-t1-review-1",
+      "revision": "t1-review-1",
+      "approvalHistoryId": "https://example.invalid/sage/t1/vocbench/ontology/metadatadd967274-b405-4e0f-80ea-fd235313843d",
+      "exportSha256": "340245ab353404ae942fe9c21209089358c72bfb1b5590349bf7dcf0d037f879",
+      "evidence": "repo:/docs/t1-vocbench.md"
+    },
+    "rdf4j": {
+      "engineVersion": "5.3.2",
+      "scope": "宁夏 T1 合成资质样例 QF-001、QF-MISSING-END、QF-REVERSED",
+      "reportMediaType": "application/shacl-validation-report+rdf+json",
+      "evidence": "repo:/docs/t1-rdf4j.md"
+    },
+    "cube": {
+      "engineVersion": "1.8.47",
+      "modelSha256": "6cc9c79785e1c6c91a5de58a67160c28f675eb71dae6eaabcbfcaffee0047943",
+      "endpointTemplate": "/v1/revisions/{sha256}/load",
+      "evidence": "repo:/docs/t1-cube.md"
+    }
+  },
+  "contentSha256": "aea388b54680165efb2d64173140253968f4c04686ca225384a285bc118432d9",
+  "snapshot": {
+    "uri": "sage://fixture/snapshots/replenishment-east-2026-06-15t0100z",
+    "revision": "replenishment-east-2026-06-15t0100z",
+    "sha256": "004e4a99f17c528b8f20c5aac965003d89000af9df0c8ca9afd277d3c1022b96",
+    "mediaType": "application/json"
+  }
+}

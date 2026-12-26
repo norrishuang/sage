@@ -1,0 +1,295 @@
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { configureIdentity, permits } from './auth.mjs';
+import { loadRegistry, queryFixture } from './registry.mjs';
+
+const MAX_BODY = 8192;
+const messages = {
+  UNAUTHENTICATED: [401, '请使用有效的企业会话。'],
+  FORBIDDEN: [403, '当前身份无权访问请求的业务范围或执行该操作。'],
+  NOT_FOUND: [404, '未找到请求的资源。'],
+  BAD_REQUEST: [400, '请求格式或参数无效。'],
+  NO_ACTIVE_RELEASE: [409, '该业务范围尚无已生效的发布。'],
+  BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
+  NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
+  IDENTITY_UNAVAILABLE: [503, '当前无法验证登录身份，请稍后重试。'],
+  TOOL_UNAVAILABLE: [503, '当前无法读取业务数据，请稍后重试。'],
+  INTERNAL_ERROR: [500, '请求未能完成。']
+};
+
+class ApiError extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+
+const reject = code => { throw new ApiError(code); };
+const scopeSelectors = ['candidateId', 'releaseId', 'revision', 'plant', 'factory', 'domain', 'domainId', 'roles'];
+const route = (method, tail, permission, action = permission) => ({ method, tail, permission, action });
+const maintenance = [
+  route('POST', 'preview', 'preview'),
+  route('GET', 'manifest', 'manifest'),
+  route('GET', 'sources', 'sources.read'),
+  route('POST', 'sources', 'sources.write', 'sources.register'),
+  route('POST', 'sources/:id/scan', 'sources.write', 'sources.scan'),
+  route('POST', 'sops', 'sources.write', 'sops.register'),
+  route('GET', 'ontologies', 'ontologies.read'),
+  route('POST', 'ontologies', 'ontologies.write', 'ontologies.import'),
+  route('GET', 'metrics', 'metrics.read'),
+  route('PUT', 'candidates/:id/metrics', 'metrics.write'),
+  route('GET', 'validation', 'validation.read'),
+  route('POST', 'candidates/:id/validation', 'validation.run'),
+  route('GET', 'candidates', 'candidates.read', 'candidates.list'),
+  route('GET', 'candidates/:id', 'candidates.read'),
+  route('POST', 'candidates', 'candidates.write'),
+  route('POST', 'candidates/:id/submit', 'candidates.submit'),
+  route('POST', 'candidates/:id/review', 'candidates.review'),
+  route('POST', 'candidates/:id/publish', 'release.write', 'release.publish'),
+  route('POST', 'releases/:id/rollback', 'release.write', 'release.rollback')
+].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':id', '([a-z0-9.-]+)') + '$') }));
+
+function jsonResponse(res, status, body) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req, fields) {
+  const contentType = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+  if (contentType !== 'application/json') reject('BAD_REQUEST');
+  if (Number(req.headers['content-length']) > MAX_BODY) reject('BODY_TOO_LARGE');
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    length += chunk.length;
+    if (length > MAX_BODY) reject('BODY_TOO_LARGE');
+    chunks.push(chunk);
+  }
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch {
+    reject('BAD_REQUEST');
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) reject('BAD_REQUEST');
+  for (const key of Object.keys(payload)) {
+    if (fields.includes(key)) continue;
+    reject(scopeSelectors.includes(key) ? 'FORBIDDEN' : 'BAD_REQUEST');
+  }
+  if (typeof payload.question !== 'string' || !payload.question.trim() || payload.question.length > 2000) {
+    reject('BAD_REQUEST');
+  }
+  payload.question = payload.question.trim();
+  return payload;
+}
+
+function plantAccess(grants, domainId, permission) {
+  return [...new Set(grants.filter(grant => grant.domainId === domainId && permits(grant, permission))
+    .flatMap(grant => grant.plants))];
+}
+
+function displayScopes(grants, catalog) {
+  return catalog.domains.flatMap(domain => {
+    const scoped = grants.filter(grant => grant.domainId === domain.id);
+    if (scoped.length === 0) return [];
+    const plants = [...new Set(scoped.flatMap(grant => grant.plants))];
+    const askPlants = plantAccess(scoped, domain.id, 'ask');
+    return [{ id: domain.id, name: domain.name, plants, roles: [...new Set(scoped.map(grant => grant.role))],
+      grants: scoped.map(({ role, plants: allowed }) => ({ role, plants: allowed })),
+      exampleQuestions: askPlants.length ? domain.exampleQuestions.filter(question =>
+        matching(catalog.plants, question).every(({ id }) => askPlants.includes(id))) : [] }];
+  });
+}
+
+function matching(items, question) {
+  return items.filter(item => item.aliases.some(alias => /^[a-z]+$/.test(alias)
+    ? new RegExp('\\b' + alias + '\\b', 'i').test(question)
+    : question.includes(alias)));
+}
+
+function resolveScope(catalog, grants, permission, question, previewDomain) {
+  const domains = matching(catalog.domains, question);
+  const plants = matching(catalog.plants, question);
+  const candidates = catalog.domains.flatMap(domain =>
+    plantAccess(grants, domain.id, permission).map(plant => ({ domain, plant })));
+  if (candidates.length === 0
+    || plants.some(plant => !candidates.some(candidate => candidate.plant === plant.id))
+    || domains.some(domain => !candidates.some(candidate => candidate.domain.id === domain.id))) {
+    reject('FORBIDDEN');
+  }
+  if (!previewDomain && domains.length === 0) return [];
+  if (previewDomain && domains.some(domain => domain.id !== previewDomain)) reject('FORBIDDEN');
+  const selected = candidates.filter(candidate =>
+    (previewDomain ? candidate.domain.id === previewDomain : domains.includes(candidate.domain))
+    && (plants.length === 0 || plants.some(plant => plant.id === candidate.plant)));
+  if (selected.length === 0 || plants.some(plant => !selected.some(candidate => candidate.plant === plant.id))) {
+    reject('FORBIDDEN');
+  }
+  return selected;
+}
+
+function resultMatchesManifest(result, manifest) {
+  return ['answered', 'no_records'].includes(result?.status) && typeof result.answer === 'string'
+    && result.dataAsOf === manifest.scope.dataAsOf && Array.isArray(result.evidence) && result.evidence.length > 0
+    && result.evidence.every(item => item.snapshotId === manifest.scope.snapshotId && item.dataAsOf === result.dataAsOf
+      && manifest.tools.some(tool => tool.id === item.toolId && tool.kind === item.toolKind && tool.revision === item.revision));
+}
+
+function guardManifest(manifest, domainId, plants, missingCode) {
+  if (!manifest || manifest.domainId !== domainId) reject(missingCode);
+  if (!manifest.scope.plants.every(plant => plants.includes(plant))) reject('FORBIDDEN');
+  return manifest;
+}
+
+export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
+  registry = loadRegistry(), execute = queryFixture } = {}) {
+  const { catalog, getManifest } = registry;
+  const authenticate = configureIdentity(env, catalog);
+
+  return createServer(async (req, res) => {
+    const requestId = randomUUID();
+    res.setHeader('x-request-id', requestId);
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('x-content-type-options', 'nosniff');
+    const trace = { event: 'sage.audit', requestId, at: new Date().toISOString(), action: 'unknown' };
+    const started = performance.now();
+    let status = 200;
+    let body;
+    try {
+      body = await handle();
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : 'INTERNAL_ERROR';
+      const [errorStatus, message] = messages[code];
+      status = errorStatus;
+      trace.errorCode = code;
+      if (status === 403) trace.policyDecision = 'denied';
+      body = { error: { code, message } };
+      if (status === 401) res.setHeader('www-authenticate', 'Bearer');
+      if (status === 413) res.setHeader('connection', 'close');
+    }
+    trace.status = status;
+    trace.durationMs = Math.round(performance.now() - started);
+    if (trace.action !== 'health') audit(trace);
+    jsonResponse(res, status, { requestId, ...body });
+
+    async function handle() {
+      const url = new URL(req.url, 'http://localhost');
+      const { pathname } = url;
+      if (req.method === 'GET' && pathname === '/health' && !url.search) {
+        trace.action = 'health';
+        return { status: 'ok' };
+      }
+      const authorization = req.headersDistinct.authorization;
+      const auth = await authenticate(authorization?.length === 1 ? authorization[0] : undefined);
+      trace.identityDecision = auth.status;
+      if (auth.status === 'unavailable') reject('IDENTITY_UNAVAILABLE');
+      if (auth.status !== 'authenticated') reject('UNAUTHENTICATED');
+      const { issuer, subject, grants } = auth.identity;
+      trace.actor = { issuer, subject };
+      if (url.search) reject('BAD_REQUEST');
+      if (pathname === '/v1/me' && req.method === 'GET') {
+        trace.action = 'me';
+        return { issuer, subject, roles: [...new Set(grants.map(grant => grant.role))], domains: displayScopes(grants, catalog) };
+      }
+      if (pathname === '/v1/domains' && req.method === 'GET') {
+        trace.action = 'domains.list';
+        return { domains: displayScopes(grants, catalog) };
+      }
+      if (pathname === '/v1/ask' && req.method === 'POST') {
+        trace.action = 'ask';
+        if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
+        const { question } = await readBody(req, ['question']);
+        return answer(question, 'ask', grants);
+      }
+
+      const path = /^\/v1\/domains\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
+      const endpoint = path && maintenance.find(entry => entry.method === req.method && entry.path.test(path[2]));
+      if (!endpoint) reject('NOT_FOUND');
+
+      const [, domainId, tail] = path;
+      const [, resourceId] = endpoint.path.exec(tail);
+      trace.action = endpoint.action;
+      const plants = plantAccess(grants, domainId, endpoint.permission);
+      if (plants.length === 0) reject('FORBIDDEN');
+      const domain = catalog.domains.find(({ id }) => id === domainId);
+      trace.domainId = domainId;
+      const releasedMetadata = {
+        manifest: manifest => ({ manifest }),
+        'sources.read': ({ sources, sops }) => ({ sources, sops }),
+        'ontologies.read': ({ ontology, mapping, t1References }) =>
+          ({ ontology, mapping, vocbench: t1References.vocbench ?? null }),
+        'metrics.read': ({ cubeModel, tools }) => ({ cubeModel, tools: tools.filter(tool => tool.kind === 'cube') }),
+        'validation.read': ({ governance }) => ({ validation: governance.validation })
+      };
+      if (Object.hasOwn(releasedMetadata, endpoint.action)) {
+        const manifest = guardManifest(getManifest(domain.activeReleaseId), domainId, plants, 'NO_ACTIVE_RELEASE');
+        if (manifest.state !== 'effective') reject('NO_ACTIVE_RELEASE');
+        trace.releaseId = manifest.releaseId;
+        return { domainId, releaseId: manifest.releaseId, ...releasedMetadata[endpoint.action](manifest) };
+      }
+      if (endpoint.action === 'preview') {
+        const { question, candidateId } = await readBody(req, ['question', 'candidateId']);
+        if (typeof candidateId !== 'string' || !/^[a-z0-9.-]{1,128}$/.test(candidateId)) reject('BAD_REQUEST');
+        return answer(question, 'preview', grants, domain, candidateId);
+      }
+      if (endpoint.action === 'candidates.list') {
+        const candidates = domain.candidates.map(({ id, revisionId }) => ({ id, manifest: getManifest(revisionId) }))
+          .filter(({ manifest }) => manifest.scope.plants.every(plant => plants.includes(plant)))
+          .map(({ id, manifest }) => ({ candidateId: id, releaseId: manifest.releaseId,
+            contentSha256: manifest.contentSha256, scope: manifest.scope }));
+        return { domainId, candidates };
+      }
+      if (endpoint.action === 'candidates.read') {
+        const candidate = guardManifest(getManifest(domain.candidates.find(({ id }) => id === resourceId)?.revisionId), domainId, plants, 'NOT_FOUND');
+        trace.releaseId = candidate.releaseId;
+        return { domainId, candidateId: resourceId, manifest: candidate };
+      }
+      reject('NOT_IMPLEMENTED');
+    }
+
+    async function answer(question, permission, grants, previewDomain, candidateId) {
+      const normalized = question.normalize('NFKC');
+      const possible = resolveScope(catalog, grants, permission, normalized, previewDomain?.id);
+      let candidate;
+      if (previewDomain) {
+        candidate = guardManifest(getManifest(previewDomain.candidates.find(({ id }) => id === candidateId)?.revisionId),
+          previewDomain.id, plantAccess(grants, previewDomain.id, permission), 'NOT_FOUND');
+      }
+      const scope = candidate ? possible.filter(({ plant }) => candidate.scope.plants.includes(plant)) : possible;
+      if (previewDomain && (scope.length === 0 || matching(catalog.plants, normalized)
+        .some(({ id }) => !candidate.scope.plants.includes(id)))) reject('FORBIDDEN');
+      if (scope.length !== 1) {
+        const ambiguous = scope.length > 1;
+        const clarification = ambiguous
+          ? '请确认这次问题的业务范围。'
+          : '请补充要查询的业务事项或使用可见业务域的示例。';
+        trace.resolution = ambiguous ? 'ambiguous' : 'unmatched';
+        return { status: 'clarification_required', clarification, options: scope.map(({ domain, plant }) =>
+          ({ domainId: domain.id, domainName: domain.name, plant, plantName: catalog.plants.find(item => item.id === plant).name })) };
+      }
+      const [{ domain, plant }] = scope;
+      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
+      const manifest = candidate ?? getManifest(domain.activeReleaseId);
+      if (!manifest || manifest.domainId !== domain.id || !manifest.scope.plants.includes(plant)
+        || manifest.state !== (candidate ? 'candidate' : 'effective')) reject('NO_ACTIVE_RELEASE');
+      const { releaseId, contentSha256, effectiveAt } = manifest;
+      Object.assign(trace, { releaseId, contentSha256, dataAsOf: manifest.scope.dataAsOf, snapshotId: manifest.scope.snapshotId });
+      let result;
+      try {
+        result = await execute(Object.freeze({ manifest, plant, question: normalized }));
+        if (!resultMatchesManifest(result, manifest)) reject('TOOL_UNAVAILABLE');
+      } catch {
+        reject('TOOL_UNAVAILABLE');
+      }
+      trace.tools = result.evidence.map(({ toolId, revision }) => ({ toolId, revision }));
+      trace.resolution = result.status;
+      return { ...result, domainId: domain.id, plant, releaseId, contentSha256, effectiveAt,
+        ...(candidate ? { candidateId } : {}), view: candidate ? 'preview' : 'published' };
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  createApp().listen(8080, '0.0.0.0');
+}
