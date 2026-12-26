@@ -1,6 +1,7 @@
 import { allowedDomains, homeModule, legacyPath, modules, pagePath, parseRoute } from './routes.mjs';
 import { answerView, detailView, domainPicker, domainSection, el, facts, heading, icon, link,
   plantName, problem, recordsFor, roleNames, state } from './views.mjs';
+import { managedSection, managedDetail } from './sources.mjs';
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
@@ -101,32 +102,50 @@ async function readScope(module, domains, signal) {
 }
 
 const metadataDescription = {
-  sources: '查看已登记的 Glue 表和 SOP 文档。',
+  sources: '查看 Glue 表的扫描结果和 SOP 的历史条款。',
   ontologies: '查看生效口径所用的 OWL 本体与 R2RML 映射。',
   metrics: '按业务域查看指标口径和 Cube 模型。',
   validation: '查看生效清单关联的校验结果和覆盖范围。',
   releases: '查看生效清单、候选修订与审批证据。'
 };
 
-function readSection(route, domains, results) {
+function sourceActions(route, domain, signal) {
+  return {
+    signal, read: path => api(domainApi(domain, path), signal),
+    write: (path, body) => api(domainApi(domain, path), signal, body),
+    error: (error, retry) => recover(error, route, retry),
+    refresh: () => show({ focus: true }),
+    open: href => {
+      history.pushState(null, '', href);
+      show({ focus: true });
+    }
+  };
+}
+
+function readSection(route, domains, results, signal) {
   return [heading(modules[route.module].label, metadataDescription[route.module]),
     domainPicker(route.module, domains, new URLSearchParams(location.search).get('domain') ?? undefined),
     el('div', { class: 'stack' }, results.map(result => result.error
       ? el('section', { class: 'panel' }, el('h2', {}, result.domain.name),
         problem(result.error, () => show()))
-      : domainSection(route.module, result.domain, result.data)))];
+      : route.module === 'sources'
+        ? [managedSection(result.domain, result.data, sourceActions(route, result.domain, signal)),
+          domainSection('sources', result.domain, result.data)]
+        : domainSection(route.module, result.domain, result.data)))];
 }
 
-function matchesFor(module, id, results) {
+function matchesFor({ module, id, kind }, results) {
   return results.flatMap(({ domain, data }) =>
-    data ? recordsFor(module, data).filter(record => record.id === id).map(record => ({ domain, data, record })) : []);
+    data ? (kind ? data[kind === 'glue' ? 'managedSources' : 'managedSops'] ?? [] : recordsFor(module, data))
+      .filter(record => record.id === id).map(record => ({ domain, data, record })) : []);
 }
 
 async function detailPage(route, results, signal) {
-  const { module, id } = route;
-  const matches = matchesFor(module, id, results);
+  const { module, id, kind, revision } = route;
+  const matches = matchesFor(route, results);
   if (matches.length > 1) return [heading(modules[module].label), state('请选择业务域', '此标识存在于多个业务域。',
-    el('ul', {}, matches.map(({ domain }) => el('li', {}, link(pagePath(module, id, domain.id), domain.name)))))];
+    el('ul', {}, matches.map(({ domain }) => el('li', {}, link(
+      kind ? managedPath(kind, id, domain.id, revision) : pagePath(module, id, domain.id), domain.name)))))];
   if (!matches.length) {
     const error = results.find(result => result.error)?.error
       ?? (results.length === 1 ? results[0].data?.activeError : null) ?? new RequestError('NOT_FOUND');
@@ -134,6 +153,7 @@ async function detailPage(route, results, signal) {
   }
 
   const { domain, data, record } = matches[0];
+  if (kind) return managedDetail(route, domain, record, sourceActions(route, domain, signal));
   if (module === 'releases' && record.state === '草稿') {
     data.candidate = await api(domainApi(domain, 'candidates/' + encodeURIComponent(id)), signal);
   }
@@ -309,7 +329,7 @@ async function show({ focus = false } = {}) {
       } else {
         const results = await readScope(route.module, filtered, signal);
         if (signal.aborted) return;
-        content = route.id ? await detailPage(route, results, signal) : readSection(route, domains, results);
+        content = route.id ? await detailPage(route, results, signal) : readSection(route, domains, results, signal);
       }
     }
     if (!signal.aborted) main.replaceChildren(...[content].flat(Infinity).filter(Boolean));

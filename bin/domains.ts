@@ -1,5 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 import { aws_ec2 as ec2, aws_ecs as ecs, aws_iam as iam, aws_kms as kms, aws_servicediscovery as discovery } from 'aws-cdk-lib';
+import { T4Data, t4ServiceConfig } from '../deploy/t4-data.js';
 import { DomainService, type OidcConfiguration } from '../deploy/domains.js';
 
 function required(name: string): string {
@@ -13,6 +14,7 @@ const account = required('CDK_DEFAULT_ACCOUNT');
 const region = process.env.AWS_REGION ?? 'cn-northwest-1';
 if (!['cn-northwest-1', 'cn-north-1'].includes(region)) throw new Error('Select an AWS China region.');
 const env = { account, region };
+const t4Mode = app.node.tryGetContext('domainsT4');
 
 if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   const signer = required('SAGE_T2_SIGNER_ARN');
@@ -32,8 +34,11 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
     principals: [new iam.ArnPrincipal(signer)],
   }));
   new cdk.CfnOutput(signing, 'SigningKeyArn', { value: key.keyArn });
+} else if (t4Mode === 'fixture') {
+  new T4Data(app, 'SageT4Data', { env });
 } else {
   const stack = new cdk.Stack(app, 'SageDomains', { env });
+  const t4 = t4Mode === 'true' ? t4ServiceConfig(stack) : undefined;
   const vpc = ec2.Vpc.fromVpcAttributes(stack, 'Vpc', {
     vpcId: required('SAGE_T2_VPC_ID'),
     availabilityZones: required('SAGE_T2_AZS').split(','),
@@ -51,7 +56,7 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
     ? { mode, issuer, audience, jwks: required('SAGE_OIDC_JWKS_JSON') }
     : { mode, issuer, audience, jwksUrl: required('SAGE_OIDC_JWKS_URL'), bindings: required('SAGE_OIDC_BINDINGS_JSON') };
   const domains = new DomainService(stack, 'Domains', {
-    cluster, namespace, oidc,
+    cluster, namespace, oidc, t4,
     subnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
     connectorSecurityGroupId: required('SAGE_T2_CONNECTOR_SG'),
   });

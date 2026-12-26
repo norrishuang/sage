@@ -1,7 +1,7 @@
 import {
   Duration, RemovalPolicy,
   aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets,
-  aws_logs as logs, aws_servicediscovery as discovery,
+  aws_iam as iam, aws_logs as logs, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
@@ -20,6 +20,7 @@ interface DomainServiceProps {
   namespace: discovery.IPrivateDnsNamespace;
   oidc: OidcConfiguration;
   connectorSecurityGroupId?: string;
+  t4?: { taskEnvironment: Record<string, string>; taskRole: iam.IRole };
 }
 
 export class DomainService extends Construct {
@@ -33,6 +34,7 @@ export class DomainService extends Construct {
     super(scope, id);
     const { cluster, oidc, namespace, connectorSecurityGroupId } = props;
     const environment: Record<string, string> = {
+      ...props.t4?.taskEnvironment,
       PORT: String(DomainService.port),
       SAGE_OIDC_ISSUER: oidc.issuer,
       SAGE_OIDC_AUDIENCE: oidc.audience,
@@ -54,7 +56,9 @@ export class DomainService extends Construct {
     this.logGroup = new logs.LogGroup(this, 'Logs', {
       retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.RETAIN,
     });
-    const task = new ecs.FargateTaskDefinition(this, 'Task', { cpu: 256, memoryLimitMiB: 512 });
+    const task = new ecs.FargateTaskDefinition(this, 'Task', {
+      cpu: 256, memoryLimitMiB: 512, taskRole: props.t4?.taskRole,
+    });
     const container = task.addContainer('Domains', {
       image: ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../runtime/domains/', import.meta.url)), {
         platform: assets.Platform.LINUX_AMD64, exclude: ['node_modules', '.env*', '**/.env*'],

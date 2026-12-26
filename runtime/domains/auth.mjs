@@ -16,6 +16,7 @@ const testBindings = {
   'planner-east': [{ role: 'planner', domainId: 'replenishment', plants: ['EAST'] }],
   'planner-south': [{ role: 'planner', domainId: 'quality', plants: ['SOUTH'] }],
   'editor-east': [{ role: 'editor', domainId: 'replenishment', plants: ['EAST'] }],
+  'data-owner-east': [{ role: 'data_owner', domainId: 'replenishment', plants: ['EAST'] }],
   'reviewer-east': [{ role: 'reviewer', domainId: 'replenishment', plants: ['EAST'] }],
   'publisher-east': [{ role: 'publisher', domainId: 'replenishment', plants: ['EAST'] }],
   admin: [

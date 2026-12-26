@@ -276,3 +276,168 @@ test('in-flight execution keeps the captured release and mixed tool revisions fa
   failEvidence = true;
   error(await request('/v1/ask', { subject: 'planner-east', body: { question: east } }), 503, 'TOOL_UNAVAILABLE');
 });
+
+const t4Path = '/v1/domains/replenishment';
+const dataOwner = 'data-owner-east';
+const t4Column = (name, type = 'string') => ({ name, type, partitionKey: false });
+
+function t4Fixture() {
+  const scopes = new Map();
+  const artifacts = new Map();
+  const scopeKey = scope => scope.domainId + '/' + scope.plant;
+  const key = (scope, kind, digest) => [scopeKey(scope), kind, digest].join('/');
+  const store = {
+    async load(scope) {
+      return structuredClone(scopes.get(scopeKey(scope))
+        ?? { etag: 0, state: { sequence: 0, sources: [], sops: [], operations: {} } });
+    },
+    async save(scope, etag, state) {
+      const scopeId = scopeKey(scope);
+      if ((scopes.get(scopeId)?.etag ?? 0) !== etag) return false;
+      scopes.set(scopeId, { etag: etag + 1, state: structuredClone(state) });
+      return true;
+    },
+    async putArtifact(scope, kind, digest, bytes) {
+      const id = key(scope, kind, digest);
+      if (artifacts.has(id)) assert.equal(artifacts.get(id), bytes);
+      artifacts.set(id, bytes);
+    },
+    async getArtifact(scope, kind, digest) {
+      return artifacts.get(key(scope, kind, digest));
+    }
+  };
+  let probeCount = 0;
+  let denied = false;
+  let columns = [t4Column('component_id'), t4Column('net_demand_7d_units', 'int')];
+  const probe = async (_binding, audit) => {
+    probeCount++;
+    audit({ queryExecutionId: 'probe-' + probeCount, state: denied ? 'FAILED' : 'SUCCEEDED',
+      reusedPreviousResult: false, dataScannedInBytes: denied ? 0 : 16 });
+    return denied ? { readable: false, reason: 'query_failed' } : { readable: true, columns };
+  };
+  const binding = { database: 'sage_t4_replenishment', table: 'inventory' };
+  const configured = [{ domainId: 'replenishment', plant: 'EAST', tables: [{ ...binding, dependencies: [
+    { kind: 'mapping', id: 'inventory-inventory_snapshot', columns: ['component_id', 'net_demand_7d_units'] },
+    { kind: 'metric', id: 'inventory.shortage_units', columns: ['net_demand_7d_units'] }
+  ] }] }, { domainId: 'replenishment', plant: 'SOUTH', tables: [{ ...binding, table: 'inventory_south' }] }];
+  return { binding, artifacts, counts: () => probeCount, deny: value => { denied = value; },
+    change: value => { columns = value; },
+    opts: { env: { ...env, SAGE_T4_BUCKET: 'local-t4', SAGE_T4_WORKGROUP: 'local-t4',
+      SAGE_T4_BINDINGS_JSON: JSON.stringify(configured) }, t4Dependencies: { store, probe } } };
+}
+
+test('T4 filters source authorization, records real probe outcomes and serializes concurrent revisions', async t => {
+  const fixture = t4Fixture();
+  const { request, traces } = await service(t, fixture.opts);
+  const get = (tail, subject = dataOwner) => request(t4Path + tail, { subject });
+  const post = (tail, body, subject = dataOwner) => request(t4Path + tail, { subject, body });
+  const bind = (operationId, options = {}) => ({ operationId, sourceBinding: { id: 'inventory-east', ...fixture.binding, ...options } });
+  const scan = '/sources/inventory-east/scan';
+  error(await get('/source-options', 'planner-east'), 403, 'FORBIDDEN');
+  error(await post('/sources', bind('unauthorized'), 'editor-east'), 403, 'FORBIDDEN');
+  error(await post('/sources', bind('other-scope', { table: 'inventory_south' })), 403, 'FORBIDDEN');
+  error(await post('/sources', bind('other-db', { database: 'unconfigured' })), 403, 'FORBIDDEN');
+  error(await post('/sources', bind('sql', { table: 'inventory; select 1' })), 400, 'BAD_REQUEST');
+  assert.equal(fixture.counts(), 0);
+  assert.deepEqual((await get('/source-options', 'editor-east')).data.databases,
+    [{ name: fixture.binding.database, tables: ['inventory'] }]);
+
+  const initial = await post('/sources', bind('register-1'));
+  assert.equal(initial.status, 200);
+  assert.equal(initial.data.source.sourceRevision, 1);
+  assert.equal(initial.data.source.scan.readable, true);
+  assert.ok(traces.find(trace => trace.requestId === initial.data.requestId).t4Probes[0].dataScannedInBytes > 0);
+
+  const list = await get('/sources', 'editor-east');
+  assert.ok(list.data.sources.length && list.data.sops.length);
+  assert.deepEqual(list.data.managedSources, [initial.data.source]);
+  assert.deepEqual(list.data.managedSops, []);
+
+  fixture.change([t4Column('component_id'), t4Column('planned_demand_7d_units', 'int')]);
+  const requestBody = { operationId: 'scan-2', expectedSourceRevision: 1 };
+  const results = await Promise.all([post(scan, requestBody), post(scan, requestBody)]);
+  for (const result of results) {
+    assert.equal(result.status, 200);
+    assert.equal(result.data.source.sourceRevision, 2);
+    assert.deepEqual(result.data.source.scan.changes.possibleRenames,
+      [{ from: 'net_demand_7d_units', to: 'planned_demand_7d_units', basis: 'same_type_and_partition_role' }]);
+    assert.deepEqual(result.data.source.scan.impact.map(item => item.id),
+      ['inventory-inventory_snapshot', 'inventory.shortage_units']);
+  }
+  assert.equal(results.filter(({ data }) => data.replayed).length, 1);
+  error(await post(scan, { operationId: 'scan-2', expectedSourceRevision: 2 }), 409, 'OPERATION_CONFLICT');
+  error(await post(scan, { operationId: 'stale', expectedSourceRevision: 1 }), 409, 'REVISION_CONFLICT');
+
+  fixture.deny(true);
+  const denied = await post(scan, { operationId: 'scan-3', expectedSourceRevision: 2 });
+  assert.equal(denied.status, 200);
+  assert.equal(denied.data.source.sourceRevision, 3);
+  assert.deepEqual(denied.data.source.scan, { status: 'unreadable', readable: false, reason: 'query_failed',
+    checkedAt: denied.data.source.scan.checkedAt, columns: [], changes: null, impact: [] });
+  assert.equal((await get('/sources')).data.managedSources[0].scan.readable, false);
+  const calls = fixture.counts();
+  const replay = await post(scan, requestBody);
+  assert.equal(fixture.counts(), calls);
+  assert.equal(replay.data.operationSourceRevision, 2);
+  assert.equal(replay.data.source.scan.readable, false);
+  assert.deepEqual((await get('/source-options')).data.databases, []);
+  fixture.deny(false);
+  const recovered = await post(scan, { operationId: 'scan-4', expectedSourceRevision: 3 });
+  assert.equal(recovered.data.source.scan.readable, true);
+  assert.deepEqual(recovered.data.source.scan.changes, { added: [], removed: [], changed: [], possibleRenames: [] });
+});
+
+test('T4 SOP revision manifests resolve their own original bytes and clause index across app restarts', async t => {
+  const fixture = t4Fixture();
+  const { request, traces } = await service(t, fixture.opts);
+  const id = 'replenishment-sop';
+  const write = (operationId, expectedRevision, text, subject = dataOwner) => request(t4Path + '/sops', { subject,
+    body: { operationId, sop: { id, title: '补货 SOP', text, expectedRevision } } });
+  const oldText = '内部前言\r\n## 4.2 华东库存\r\n历史条款。\r\n';
+  const newText = '第4.2条 华东库存\n新条款。\n\n5. 审核\n核对记录。';
+  const source = await request(t4Path + '/sources', { subject: dataOwner,
+    body: { operationId: 'source-1', sourceBinding: { id: 'inventory-east', ...fixture.binding } } });
+  assert.equal(source.status, 200);
+  error(await write('forbidden', null, oldText, 'editor-east'), 403, 'FORBIDDEN');
+  error(await write('no-clauses', null, '非编号正文'), 400, 'BAD_REQUEST');
+  error(await write('duplicate', null, '4.2 条款\n4.2 重复'), 400, 'BAD_REQUEST');
+  error(await write('huge', null, '4.2 条款\n' + '大'.repeat(24000)), 413, 'BODY_TOO_LARGE');
+  const first = await write('sop-1', null, oldText);
+  assert.equal((await request(t4Path + '/sources/inventory-east/scan', { subject: dataOwner,
+    body: { operationId: 'source-2', expectedSourceRevision: 1 } })).status, 200);
+  const second = await write('sop-2', 1, newText);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.deepEqual(second.data.sop.revisions.map(({ revision }) => revision), [2, 1]);
+  assert.notEqual(first.data.sop.contentSha256, second.data.sop.contentSha256);
+  assert.equal((await write('sop-1', null, oldText)).data.replayed, true);
+  error(await write('stale', 1, oldText), 409, 'REVISION_CONFLICT');
+
+  const restarted = await service(t, fixture.opts);
+  const history = revision => t4Path + '/sops/' + id + '/revisions/' + revision;
+  const old = await restarted.request(history(1), { subject: 'editor-east' });
+  const next = await restarted.request(history(2), { subject: 'editor-east' });
+  error(await restarted.request(history(3), { subject: 'editor-east' }), 404, 'NOT_FOUND');
+  error(await restarted.request(history(1), { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  assert.equal(old.data.sop.text, oldText);
+  assert.equal(next.data.sop.text, newText);
+  assert.deepEqual(old.data.sop.clauses, [{ number: '4.2', heading: '华东库存', text: '历史条款。', line: 2 }]);
+  assert.equal(next.data.sop.clauses[0].text, '新条款。');
+  assert.equal(next.data.sop.clauses[1].number, '5');
+  for (const { data } of [old, next]) {
+    assert.equal(data.manifest.sops[0].revision, data.sop.revision);
+    assert.equal(data.manifest.sops[0].contentSha256, data.sop.contentSha256);
+    assert.equal(data.manifest.id, data.sop.manifestId);
+    assert.equal(data.manifest.kind, 't4-source-artifacts');
+  }
+  assert.notEqual(old.data.manifest.id, next.data.manifest.id);
+  assert.equal(old.data.manifest.sources[0].sourceRevision, 1);
+  assert.equal(next.data.manifest.sources[0].sourceRevision, 2);
+  assert.notEqual(old.data.manifest.sources[0].sha256, next.data.manifest.sources[0].sha256);
+  assert.doesNotMatch(JSON.stringify(traces), /历史条款|新条款|补货 SOP/);
+
+  const indexedArtifact = 'replenishment/EAST/clauses/' + old.data.manifest.sops[0].clausesSha256;
+  fixture.artifacts.set(indexedArtifact, '[]');
+  error(await restarted.request(history(1), { subject: 'editor-east' }), 503, 'TOOL_UNAVAILABLE');
+  assert.equal((await restarted.request(history(2), { subject: 'editor-east' })).status, 200);
+});

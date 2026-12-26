@@ -64,7 +64,7 @@ async function withBrowser(subject, check) {
   try {
     const base = await Promise.race([
       new Promise(resolve => lines.on('line', line => {
-        const match = line.match(/^SAGE T3 \([a-z-]+\) (http:\/\/127\.0\.0\.1:\d+\/)/);
+        const match = line.match(/(?:^|\s)(http:\/\/127\.0\.0\.1:\d+\/)(?=\s|$)/);
         if (match) resolve(match[1]);
       })),
       closed.then(([code]) => { throw new Error(`T3 launcher exited (${subject}, ${code}).`); }),
@@ -205,7 +205,9 @@ async function editor(ui) {
   for (const [module, list, detail] of [['sources', '数据源', 'Glue 表'], ['ontologies', '本体', '制品信息'], ['metrics', '指标', '指标定义']]) {
     await click(`#navigation a[href="/${module}"]`);
     await wait(list);
-    const selector = `main a[href^="/${module}/"]`;
+    const selector = module === 'sources'
+      ? 'main a[href^="/sources/stock?"]'
+      : `main a[href^="/${module}/"]`;
     await ui.run('wait', '--selector', selector);
     await click(selector);
     await wait(detail);

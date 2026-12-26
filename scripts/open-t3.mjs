@@ -4,7 +4,7 @@ import { createServer, request } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { signTestIdentity, signerKeyArn } from './t2-identity.mjs';
 
@@ -12,8 +12,11 @@ const exec = promisify(execFile);
 const loopback = '127.0.0.1';
 const remoteHost = 'api.domains.sage.internal';
 const region = 'cn-northwest-1';
-const subjects = ['planner-east', 'planner-south', 'editor-east', 'reviewer-east', 'publisher-east', 'admin', 'anonymous'];
-const limits = { upstreamTimeout: 15_000, startupTimeout: 60_000, bodyBytes: 8_192 };
+const subjects = ['planner-east', 'planner-south', 'editor-east', 'reviewer-east', 'publisher-east', 'data-owner-east', 'admin', 'anonymous'];
+const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, startupTimeout: 60_000, bodyBytes: 8_192,
+  sopBodyBytes: 128 * 1024 };
+const t4WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/(sources|sops|sources\/[a-z0-9][a-z0-9.-]{0,63}\/scan)$/;
+const t4WriteDomains = new Map([['data-owner-east', ['replenishment']], ['admin', ['replenishment', 'quality']]]);
 const responseHeaders = new Set([
   'allow', 'content-type', 'content-encoding', 'content-length', 'content-security-policy',
   'referrer-policy', 'x-content-type-options', 'x-request-id',
@@ -43,7 +46,7 @@ function fixtureIdentity(key, subject) {
   };
 }
 
-function proxy(upstreamPort, identity) {
+export function proxy(upstreamPort, identity, subject) {
   const server = createServer((req, res) => {
     const host = `${loopback}:${server.address().port}`;
     const origin = `http://${host}`;
@@ -64,19 +67,21 @@ function proxy(upstreamPort, identity) {
     const path = req.url.split('?')[0];
     const api = path.startsWith('/v1/');
     const post = req.method === 'POST';
+    const t4Domain = post && path === req.url && t4WritePath.exec(path)?.[1];
+    const t4Write = t4Domain && t4WriteDomains.get(subject)?.includes(t4Domain);
     if (api && (site !== 'same-origin' || (post && req.headers.origin !== origin))) {
       return errorResponse(res, 403, 'FORBIDDEN', '请在同一工作台页面发起操作。');
     }
     if (!(req.method === 'GET' || (!api && req.method === 'HEAD') ||
-        (post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path)))) {
-      return errorResponse(res, 405, 'METHOD_NOT_ALLOWED', '此工作台入口支持读取和试问。');
+        t4Write || (post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path)))) {
+      return errorResponse(res, 405, 'METHOD_NOT_ALLOWED', '此工作台入口禁止执行该写入操作。');
     }
     const size = Number(req.headers['content-length'] ?? 0);
     if (req.headers['transfer-encoding'] || (post ? size < 1 : size !== 0)) {
       return errorResponse(res, 400, 'BAD_REQUEST', '请求正文格式无效。');
     }
-    if (size > limits.bodyBytes) {
-      return errorResponse(res, 413, 'BODY_TOO_LARGE', '问题内容超过长度限制。');
+    if (size > (t4Write && path.endsWith('/sops') ? limits.sopBodyBytes : limits.bodyBytes)) {
+      return errorResponse(res, 413, 'BODY_TOO_LARGE', '请求内容超过长度限制。');
     }
     if (post && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
       return errorResponse(res, 415, 'UNSUPPORTED_MEDIA_TYPE', '请使用 JSON 请求正文。');
@@ -111,7 +116,7 @@ function proxy(upstreamPort, identity) {
       reply.on('error', () => res.destroy());
       reply.pipe(res);
     });
-    upstream.setTimeout(limits.upstreamTimeout, () => upstream.destroy());
+    upstream.setTimeout(t4Write ? limits.t4Timeout : limits.upstreamTimeout, () => upstream.destroy());
     upstream.on('error', () => {
       if (res.headersSent) res.destroy();
       else errorResponse(res, 503, 'UPSTREAM_UNAVAILABLE', '宁夏工作台暂时无法连接，请重试。');
@@ -182,7 +187,7 @@ async function main() {
   const upstreamPort = await availablePort();
   const tunnel = spawn('bash', [fileURLToPath(new URL('./t2-ningxia.sh', import.meta.url)), 'tunnel', String(upstreamPort)],
     { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const server = proxy(upstreamPort, identity);
+  const server = proxy(upstreamPort, identity, subject);
   let sessionId;
   let logTail = '';
   let stopping = false;
@@ -237,7 +242,7 @@ async function main() {
     server.listen(localPort, loopback);
     await once(server, 'listening');
     const url = `http://${loopback}:${server.address().port}/`;
-    console.log(`SAGE T3 (${subject}) ${url}  按 Ctrl-C 关闭入口与 SSM 会话。`);
+    console.log(`SAGE 工作台 (${subject}) ${url}  按 Ctrl-C 关闭入口与 SSM 会话。`);
     if (!values['no-open']) {
       const opener = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore' });
       opener.on('error', () => console.error('请在浏览器手动打开上方地址。'));
@@ -248,9 +253,11 @@ async function main() {
   }
 }
 
-main().catch(error => {
-  // Child-process errors can include argv or captured output. Report only local diagnostics.
-  console.error(error.constructor === Error && !error.code && !error.cause
-    ? error.message : '无法启动宁夏 T3。请检查本机端口、AWS 配置和宁夏 SageDomains 状态。');
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => {
+    // Child-process errors can include argv or captured output. Report only local diagnostics.
+    console.error(error.constructor === Error && !error.code && !error.cause
+      ? error.message : '无法启动宁夏工作台。请检查本机端口、AWS 配置和宁夏 SageDomains 状态。');
+    process.exitCode = 1;
+  });
+}

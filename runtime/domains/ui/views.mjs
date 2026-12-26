@@ -9,7 +9,7 @@ const plants = ids => ids?.map(plantName).join('、');
 const outcome = value => ({ passed: '通过', failed: '未通过', approved: '已批准',
   changes_requested: '要求修改' })[value] ?? value;
 const toolName = kind => ({ cube: 'Cube', ontop: 'Ontop' })[kind] ?? kind;
-const timestamp = value => value ? new Intl.DateTimeFormat('zh-CN', {
+export const timestamp = value => value ? new Intl.DateTimeFormat('zh-CN', {
   dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Shanghai'
 }).format(new Date(value)) + '（北京时间）' : null;
 
@@ -69,7 +69,12 @@ const errors = {
   IDENTITY_UNAVAILABLE: ['暂时无法验证身份', '请稍后重试。'],
   TOOL_UNAVAILABLE: ['暂时无法读取业务数据', '请稍后重试。'],
   BAD_REQUEST: ['请求格式有误', '请检查输入后重试。'],
-  BODY_TOO_LARGE: ['问题过长', '请缩短问题后重试。']
+  BODY_TOO_LARGE: ['请求内容过长', '请缩短后重试。'],
+  REVISION_CONFLICT: ['已保存的修订已更新', '请加载最新修订后再提交。'],
+  OPERATION_CONFLICT: ['操作已登记', '请重新加载页面并检查操作结果。'],
+  SCOPE_CONFLICT: ['无法确定工厂范围', '请联系业务管理员检查工厂授权。'],
+  LIMIT_EXCEEDED: ['已达到存储上限', '请联系业务管理员。'],
+  NOT_IMPLEMENTED: ['此功能尚未接入', '请联系业务管理员确认部署状态。']
 };
 
 export function problem(error, retry) {

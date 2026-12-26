@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { configureIdentity, permits } from './auth.mjs';
 import { fixtureMetadata, loadRegistry, queryFixture } from './registry.mjs';
+import { T4Error } from './t4-aws.mjs';
+import { configureT4 } from './t4.mjs';
 import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
@@ -12,6 +14,10 @@ const messages = {
   NOT_FOUND: [404, '未找到请求的资源。'],
   BAD_REQUEST: [400, '请求格式或参数无效。'],
   NO_ACTIVE_RELEASE: [409, '该业务范围尚无已生效的发布。'],
+  REVISION_CONFLICT: [409, '当前修订已变化，请刷新后重试。'],
+  OPERATION_CONFLICT: [409, '该操作编号已用于其他请求。'],
+  SCOPE_CONFLICT: [409, '当前请求无法确定唯一的工厂范围。'],
+  LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
   IDENTITY_UNAVAILABLE: [503, '当前无法验证登录身份，请稍后重试。'],
@@ -33,9 +39,11 @@ const maintenance = [
   route('POST', 'preview', 'preview'),
   route('GET', 'manifest', 'manifest'),
   route('GET', 'sources', 'sources.read'),
+  route('GET', 'source-options', 'sources.read', 'sources.options'),
   route('POST', 'sources', 'sources.write', 'sources.register'),
   route('POST', 'sources/:id/scan', 'sources.write', 'sources.scan'),
   route('POST', 'sops', 'sources.write', 'sops.register'),
+  route('GET', 'sops/:id/revisions/:revision', 'sources.read', 'sops.revision'),
   route('GET', 'ontologies', 'ontologies.read'),
   route('POST', 'ontologies', 'ontologies.write', 'ontologies.import'),
   route('GET', 'metrics', 'metrics.read'),
@@ -49,27 +57,36 @@ const maintenance = [
   route('POST', 'candidates/:id/review', 'candidates.review'),
   route('POST', 'candidates/:id/publish', 'release.write', 'release.publish'),
   route('POST', 'releases/:id/rollback', 'release.write', 'release.rollback')
-].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':id', '([a-z0-9.-]+)') + '$') }));
+].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':id', '([a-z0-9.-]+)')
+  .replace(':revision', '([0-9]+)') + '$') }));
+
+const t4Fields = {
+  'sources.options': null,
+  'sources.register': ['operationId', 'sourceBinding'],
+  'sources.scan': ['operationId', 'expectedSourceRevision'],
+  'sops.register': ['operationId', 'sop'],
+  'sops.revision': null
+};
 
 function jsonResponse(res, status, body) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(body));
 }
 
-async function readBody(req, fields) {
+async function readBody(req, fields, limit = MAX_BODY) {
   const contentType = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
   if (contentType !== 'application/json') reject('BAD_REQUEST');
-  if (Number(req.headers['content-length']) > MAX_BODY) reject('BODY_TOO_LARGE');
+  if (Number(req.headers['content-length']) > limit) reject('BODY_TOO_LARGE');
   const chunks = [];
   let length = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
-    if (length > MAX_BODY) reject('BODY_TOO_LARGE');
+    if (length > limit) reject('BODY_TOO_LARGE');
     chunks.push(chunk);
   }
   let payload;
   try {
-    payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
   } catch {
     reject('BAD_REQUEST');
   }
@@ -78,6 +95,11 @@ async function readBody(req, fields) {
     if (fields.includes(key)) continue;
     reject(scopeSelectors.includes(key) ? 'FORBIDDEN' : 'BAD_REQUEST');
   }
+  return payload;
+}
+
+async function readQuestion(req, fields) {
+  const payload = await readBody(req, fields);
   if (typeof payload.question !== 'string' || !payload.question.trim() || payload.question.length > 2000) {
     reject('BAD_REQUEST');
   }
@@ -144,9 +166,10 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 }
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
-  registry = loadRegistry(), execute = queryFixture } = {}) {
+  registry = loadRegistry(), execute = queryFixture, t4Dependencies } = {}) {
   const { catalog, getManifest } = registry;
   const authenticate = configureIdentity(env, catalog);
+  const t4 = configureT4(env, catalog, t4Dependencies);
 
   return createServer(async (req, res) => {
     const requestId = randomUUID();
@@ -162,7 +185,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (serveUi(req, res, url.pathname)) return;
       body = await handle(url);
     } catch (error) {
-      const code = error instanceof ApiError ? error.code : 'INTERNAL_ERROR';
+      const code = error instanceof ApiError || error instanceof T4Error ? error.code : 'INTERNAL_ERROR';
       const [errorStatus, message] = messages[code];
       status = errorStatus;
       trace.errorCode = code;
@@ -201,7 +224,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (pathname === '/v1/ask' && req.method === 'POST') {
         trace.action = 'ask';
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
-        const { question } = await readBody(req, ['question']);
+        const { question } = await readQuestion(req, ['question']);
         return answer(question, 'ask', grants);
       }
 
@@ -210,12 +233,25 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (!endpoint) reject('NOT_FOUND');
 
       const [, domainId, tail] = path;
-      const [, resourceId] = endpoint.path.exec(tail);
+      const [, resourceId, pathRevision] = endpoint.path.exec(tail);
       trace.action = endpoint.action;
       const plants = plantAccess(grants, domainId, endpoint.permission);
       if (plants.length === 0) reject('FORBIDDEN');
       const domain = catalog.domains.find(({ id }) => id === domainId);
       trace.domainId = domainId;
+      const t4Context = { action: endpoint.action, domainId, plants, actor: { issuer, subject },
+        resourceId, revision: Number(pathRevision),
+        audit: probe => (trace.t4Probes ??= []).push(probe) };
+      if (Object.hasOwn(t4Fields, endpoint.action)) {
+        if (!t4) reject('NOT_IMPLEMENTED');
+        const fields = t4Fields[endpoint.action];
+        const limit = endpoint.action === 'sops.register' ? 128 * 1024 : MAX_BODY;
+        const payload = fields ? await readBody(req, fields, limit) : undefined;
+        const result = await t4({ ...t4Context, payload });
+        const plant = result.source?.plant ?? result.sop?.plant;
+        if (plant) trace.plant = plant;
+        return { domainId, ...result };
+      }
       const releasedMetadata = {
         manifest: manifest => ({ manifest }),
         'sources.read': ({ sources, sops }) => ({ sources, sops }),
@@ -233,10 +269,12 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const manifest = guardManifest(getManifest(domain.activeReleaseId), domainId, plants, 'NO_ACTIVE_RELEASE');
         if (manifest.state !== 'effective') reject('NO_ACTIVE_RELEASE');
         trace.releaseId = manifest.releaseId;
-        return { domainId, releaseId: manifest.releaseId, kind: manifest.kind, ...releasedMetadata[endpoint.action](manifest) };
+        const managed = endpoint.action === 'sources.read'
+          ? (t4 ? await t4(t4Context) : { managedSources: [], managedSops: [] }) : {};
+        return { domainId, releaseId: manifest.releaseId, kind: manifest.kind, ...releasedMetadata[endpoint.action](manifest), ...managed };
       }
       if (endpoint.action === 'preview') {
-        const { question, candidateId } = await readBody(req, ['question', 'candidateId']);
+        const { question, candidateId } = await readQuestion(req, ['question', 'candidateId']);
         if (typeof candidateId !== 'string' || !/^[a-z0-9.-]{1,128}$/.test(candidateId)) reject('BAD_REQUEST');
         return answer(question, 'preview', grants, domain, candidateId);
       }

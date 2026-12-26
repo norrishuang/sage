@@ -10,6 +10,7 @@ export const modules = {
 
 const moduleRoute = /^\/(playground|sources|ontologies|metrics|validation|releases)\/?$/;
 const detailRoute = /^\/(sources|ontologies|metrics|releases)\/([a-z0-9.-]{1,128})\/?$/;
+const managedRoute = /^\/sources\/(glue|sop)\/([a-z0-9][a-z0-9.-]{0,63})(?:\/revisions\/([1-9]\d{0,15}))?\/?$/;
 const previewRoute = /^\/releases\/([a-z0-9.-]{1,128})\/preview\/?$/;
 const legacy = new Map(Object.entries({
   playground: 'playground', serve: 'playground', source: 'sources', sources: 'sources',
@@ -21,6 +22,10 @@ export function parseRoute(pathname) {
   if (pathname === '/') return { module: 'home' };
   const moduleMatch = moduleRoute.exec(pathname);
   if (moduleMatch) return { module: moduleMatch[1] };
+  const managed = managedRoute.exec(pathname);
+  if (managed && (managed[1] === 'sop' || !managed[3])) {
+    return { module: 'sources', kind: managed[1], id: managed[2], revision: managed[3] };
+  }
   const detail = detailRoute.exec(pathname);
   if (detail && !['.', '..'].includes(detail[2])) return { module: detail[1], id: detail[2] };
   const preview = previewRoute.exec(pathname);
@@ -47,4 +52,10 @@ export function pagePath(module, id, domain) {
   const path = module === 'preview' ? '/releases/' + encodeURIComponent(id) + '/preview'
     : '/' + module + (id ? '/' + encodeURIComponent(id) : '');
   return domain ? path + '?' + new URLSearchParams({ domain }) : path;
+}
+
+export function managedPath(kind, id, domain, revision) {
+  const path = '/sources/' + kind + '/' + encodeURIComponent(id) +
+    (revision ? '/revisions/' + encodeURIComponent(revision) : '');
+  return path + '?' + new URLSearchParams({ domain });
 }

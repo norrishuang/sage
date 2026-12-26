@@ -107,6 +107,20 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .problem p { margin: 4px 0 8px; font-size: .9rem; }
 .problem small { display: block; margin-top: 7px; color: #765745; }
 .loading { color: var(--muted); }
+.source-group { margin-bottom: 23px; }
+.source-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 12px; }
+.source-fields label { min-width: 0; display: grid; gap: 6px; font-size: .86rem; font-weight: 650; }
+.source-fields input, .source-fields select { font: inherit; font-weight: 400; min-width: 0; width: 100%; min-height: 40px; padding: 7px 9px; color: var(--ink); background: #fafcfb; border: 1px solid var(--line); border-radius: 8px; }
+.source-form button:disabled { opacity: .65; cursor: wait; }
+.source-form .form-actions { flex-wrap: wrap; }
+.source-form .query-status:empty { display: none; }
+.scan-form { margin-bottom: 14px; }
+.source-list, .sop-clauses { padding-left: 23px; margin: 0; overflow-wrap: anywhere; }
+.source-list li { padding: 6px 0; font-size: .9rem; }
+.sop-clauses { list-style: none; padding-left: 0; }
+.sop-clauses li { padding-top: 12px; border-top: 1px solid var(--line); }
+.sop-clauses h3 { margin: 0 0 4px; font-size: 1rem; }
+.sop-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
 @media (max-width: 740px) {
   .layout { display: block; }
   .sidebar { padding: 13px 15px; gap: 10px; }

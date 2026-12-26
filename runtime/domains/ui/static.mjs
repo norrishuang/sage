@@ -10,6 +10,7 @@ const assets = new Map([
   ['/sage-ui/style.css', asset('style.css', 'text/css; charset=utf-8')],
   ['/sage-ui/app.mjs', asset('app.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/views.mjs', asset('views.mjs', 'text/javascript; charset=utf-8')],
+  ['/sage-ui/sources.mjs', asset('sources.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/routes.mjs', asset('routes.mjs', 'text/javascript; charset=utf-8')]
 ]);
 
