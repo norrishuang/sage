@@ -22,6 +22,7 @@ COPY runtime/domains/package.json runtime/domains/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY runtime/domains/server.mjs runtime/domains/auth.mjs runtime/domains/registry.mjs runtime/domains/catalog.json runtime/domains/manifest.schema.json ./
 COPY runtime/domains/t4.mjs runtime/domains/t4-aws.mjs runtime/domains/t5.mjs runtime/domains/t5-mapping.mjs runtime/domains/t5-vocbench.mjs runtime/domains/t5-vocbench-client.mjs ./
+COPY runtime/domains/t6.mjs runtime/domains/t6-sample.mjs runtime/domains/t6-rdf4j.mjs ./
 COPY runtime/domains/manifests/ ./manifests/
 COPY runtime/domains/ui/ ./ui/
 COPY deploy/t5-runtime/sma.toml deploy/t5-runtime/launch.py /opt/t5/

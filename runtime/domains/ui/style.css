@@ -147,3 +147,10 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
   .topbar { min-height: 47px; }
   .playground .page-head { padding-top: 0; }
 }
+
+.validation-issues { padding-inline-start: 23px; }
+.validation-issues > li + li { margin-top: 16px; }
+.validation-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 17px; margin-block: 9px; }
+.validation-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 12px 20px; }
+.validation-id { overflow-wrap: anywhere; }
+.validation-legacy > summary { margin-bottom: 8px; }

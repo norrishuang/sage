@@ -28,7 +28,7 @@ const classIri = baseIri + '#ServicePart';
 const result = value => Response.json({ result: value });
 const statement = (s, p, o) => ({ subject: { '@id': s }, predicate: { '@id': p }, object: { '@id': o } });
 
-function rig({ loseSealReply = false } = {}) {
+function rig({ loseSealReply = false, reasserted = false, differentHistory = false } = {}) {
   const calls = [];
   const pending = [];
   const approved = [];
@@ -68,6 +68,11 @@ function rig({ loseSealReply = false } = {}) {
       case 'SPARQL/evaluateQuery': {
         assert.ok(params.get('query').includes('GRAPH <' + baseIri + '>'));
         assert.equal(params.get('includeInferred'), 'false');
+        if (params.get('query').startsWith('SELECT ?i ')) {
+          assert.equal(role, 'reviewer');
+          return result({ resultType: 'tuple', sparql: { results: { bindings: reasserted
+            ? [{ i: { type: 'literal', value: '0' } }] : [] } } });
+        }
         const isResourceQuery = params.get('query').includes('SELECT DISTINCT ?iri');
         const cell = value => ({ type: 'uri', value });
         return result({ resultType: 'tuple', sparql: { results: { bindings: isResourceQuery
@@ -89,7 +94,11 @@ function rig({ loseSealReply = false } = {}) {
         const commit = baseIri + '/pending-' + ++sequence;
         pending.push({ commit, user: { '@id': userIri('editor') }, endTime: '2026-12-26T00:00:00Z' });
         const resource = params.get('newClass')?.slice(1, -1) ?? classIri;
-        deltas.set(commit, [statement(resource, 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type', owl + '#Class')]);
+        const type = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
+        deltas.set(commit, [
+          ...(reasserted ? [statement(baseIri + '#ExistingClass', type, owl + '#Class')] : []),
+          statement(resource, type, owl + '#Class'),
+        ]);
         return result(null);
       }
       case 'History/getCommitSummary':
@@ -109,7 +118,9 @@ function rig({ loseSealReply = false } = {}) {
         if (operation.endsWith('accept')) {
           const commit = baseIri + '/approved-' + sequence;
           approved.push({ ...stagedCommit, commit, endTime: '2026-12-26T00:01:00Z' });
-          deltas.set(commit, deltas.get(staged));
+          const effective = reasserted ? deltas.get(staged).slice(1) : deltas.get(staged);
+          if (differentHistory) effective[0] = statement(baseIri + '#Unexpected', effective[0].predicate['@id'], owl + '#Class');
+          deltas.set(commit, effective);
         }
         return result(null);
       }
@@ -208,6 +219,32 @@ test('reconciles a lost seal response against the locked graph without accepting
   assert.equal(version.shardName, 'version-sage-t5-' + 'c'.repeat(40));
   assert.equal(calls.filter(({ operation }) => operation === 'Validation/accept').length, 1);
   assert.equal(calls.filter(({ operation }) => operation === 'Versions/createVersionDumpUsingRepository').length, 1);
+});
+
+test('reconciles only reassertions proven in the main graph and preserves the staged digest on replay', async () => {
+  const { adapter, calls } = rig({ reasserted: true, loseSealReply: true });
+  const { changes } = await adapter.importOntology(context(editor), { format: 'rdfxml', bytes: rawOwl });
+  let journal;
+  const saveJournal = async value => { journal = structuredClone(value); };
+  const options = { editor, changeIds: changes.map(change => change.id), decision: 'approved',
+    reviewId: 'd'.repeat(40), saveJournal };
+  await assert.rejects(adapter.review(context(reviewer), options), { code: 'TOOL_UNAVAILABLE' });
+  assert.equal(journal.sealStarted, true);
+  assert.equal(journal.changes[0].patchSha256, changes[0].patchSha256);
+  assert.notEqual(journal.changes[0].effectivePatchSha256, changes[0].patchSha256);
+  const recovered = await adapter.review(context(reviewer), { ...options, journal });
+  assert.equal(recovered.approvals.length, 1);
+  assert.equal(calls.filter(({ operation }) => operation === 'Validation/accept').length, 1);
+});
+
+test('refuses to seal a History delta with an unexpected addition after discarding a proven reassertion', async () => {
+  const { adapter, calls } = rig({ reasserted: true, differentHistory: true });
+  const { changes } = await adapter.importOntology(context(editor), { format: 'rdfxml', bytes: rawOwl });
+  await assert.rejects(adapter.review(context(reviewer), {
+    editor, changeIds: changes.map(change => change.id), decision: 'approved',
+    reviewId: 'e'.repeat(40), saveJournal: async () => {},
+  }), { code: 'TOOL_UNAVAILABLE' });
+  assert(!calls.some(({ operation }) => operation === 'Versions/createVersionDumpUsingRepository'));
 });
 
 test('rejects HTTP 200 service errors and unexpected current users', async () => {

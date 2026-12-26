@@ -3,6 +3,7 @@ import { aws_ec2 as ec2, aws_ecs as ecs, aws_iam as iam, aws_kms as kms, aws_ser
 import { T4Data, t4ServiceConfig } from '../deploy/t4-data.js';
 import { DomainService, type OidcConfiguration } from '../deploy/domains.js';
 import { t5ServiceConfig } from '../deploy/t5-config.js';
+import { T6Data, t6ServiceEnvironment } from '../deploy/t6-data.js';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -16,6 +17,7 @@ const region = process.env.AWS_REGION ?? 'cn-northwest-1';
 if (!['cn-northwest-1', 'cn-north-1'].includes(region)) throw new Error('Select an AWS China region.');
 const env = { account, region };
 const t4Mode = app.node.tryGetContext('domainsT4');
+const t6Mode = app.node.tryGetContext('domainsT6');
 
 if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   const signer = required('SAGE_T2_SIGNER_ARN');
@@ -37,9 +39,12 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   new cdk.CfnOutput(signing, 'SigningKeyArn', { value: key.keyArn });
 } else if (t4Mode === 'fixture') {
   new T4Data(app, 'SageT4Data', { env });
+} else if (t6Mode === 'fixture') {
+  if (region !== 'cn-northwest-1') throw new Error('The T6 fixture requires Ningxia.');
+  new T6Data(app, 'SageT6Data', { env, terminationProtection: true });
 } else {
   const stack = new cdk.Stack(app, 'SageDomains', { env });
-  const t4 = t4Mode === 'true' ? t4ServiceConfig(stack) : undefined;
+  const t4 = t4Mode === 'true' ? t4ServiceConfig(stack, t6Mode === 'true') : undefined;
   const vpc = ec2.Vpc.fromVpcAttributes(stack, 'Vpc', {
     vpcId: required('SAGE_T2_VPC_ID'),
     availabilityZones: required('SAGE_T2_AZS').split(','),
@@ -61,8 +66,13 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
     throw new Error('The T5 Ningxia fixture requires T4 and isolated OIDC test mode.');
   }
   const t5 = enableT5 && t4 ? t5ServiceConfig(stack, issuer, t4.taskRole) : undefined;
+  if (t6Mode === 'true' && !t5) throw new Error('The T6 Ningxia fixture requires T4 and T5.');
+  const t6 = t6Mode === 'true' ? {
+    taskEnvironment: t6ServiceEnvironment(),
+    rdf4jSecurityGroupId: required('SAGE_T6_RDF4J_SG'),
+  } : undefined;
   const domains = new DomainService(stack, 'Domains', {
-    cluster, namespace, oidc, t4, t5,
+    cluster, namespace, oidc, t4, t5, t6,
     subnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
     connectorSecurityGroupId: required('SAGE_T2_CONNECTOR_SG'),
   });

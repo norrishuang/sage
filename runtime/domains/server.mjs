@@ -6,6 +6,7 @@ import { fixtureMetadata, loadRegistry, queryFixture } from './registry.mjs';
 import { T4Error } from './t4-aws.mjs';
 import { configureT4 } from './t4.mjs';
 import { configureT5 } from './t5.mjs';
+import { configureT6 } from './t6.mjs';
 import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
@@ -21,6 +22,10 @@ const messages = {
   WORKFLOW_CONFLICT: [409, '当前本体状态或待审核差异与操作不匹配。'],
   WORKFLOW_BUSY: [409, '本体操作仍在处理中，请使用相同的操作编号和请求重试。'],
   INVALID_MAPPING_BINDING: [409, '映射引用的来源修订、表或列当前不可用。'],
+  VALIDATION_BUSY: [409, '该候选已有校验正在运行，请稍后查询或重试。'],
+  VALIDATION_REQUIRED: [409, '发布前需完成候选资质校验。'],
+  VALIDATION_FAILED: [409, '最新资质校验未通过，发布已阻止。'],
+  VALIDATION_STALE: [409, '候选输入或资质样本已变化，请重新运行校验。'],
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
@@ -72,6 +77,8 @@ const maintenance = [
   route('PUT', 'candidates/:id/metrics', 'metrics.write'),
   route('GET', 'validation', 'validation.read'),
   route('POST', 'candidates/:id/validation', 'validation.run'),
+  route('GET', 'candidates/:id/validation', 'validation.read', 'validation.candidate'),
+  route('GET', 'candidates/:id/validation/:reportId', 'validation.read', 'validation.report'),
   route('GET', 'candidates', 'candidates.read', 'candidates.list'),
   route('GET', 'candidates/:id', 'candidates.read'),
   route('POST', 'candidates', 'candidates.write'),
@@ -80,7 +87,7 @@ const maintenance = [
   route('POST', 'candidates/:id/publish', 'release.write', 'release.publish'),
   route('POST', 'releases/:id/rollback', 'release.write', 'release.rollback')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':id', '([a-z0-9.-]+)')
-  .replace(':revision', '([0-9]+)') + '$') }));
+  .replace(':revision', '([0-9]+)').replace(':reportId', '([a-f0-9]{64})') + '$') }));
 
 const t4Fields = {
   'sources.options': null,
@@ -188,11 +195,12 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 }
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
-  registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies } = {}) {
+  registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies } = {}) {
   const { catalog, getManifest } = registry;
   const authenticate = configureIdentity(env, catalog);
   const t4 = configureT4(env, catalog, t4Dependencies);
   const t5 = configureT5(env, catalog, t4, t5Dependencies);
+  const t6 = configureT6(env, catalog, t4, t5, t6Dependencies);
 
   return createServer(async (req, res) => {
     const requestId = randomUUID();
@@ -208,7 +216,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (serveUi(req, res, url.pathname)) return;
       body = await handle(url);
     } catch (error) {
-      const code = error instanceof ApiError || error instanceof T4Error ? error.code : 'INTERNAL_ERROR';
+      const code = (error instanceof ApiError || error instanceof T4Error) && Object.hasOwn(messages, error.code)
+        ? error.code : 'INTERNAL_ERROR';
       const [errorStatus, message] = messages[code];
       status = errorStatus;
       trace.errorCode = code;
@@ -294,6 +303,30 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         if (plant) trace.plant = plant;
         return { domainId, ...result };
       }
+      const qualityScope = t6?.scope(domainId, resourceId);
+      if (qualityScope && ['validation.run', 'validation.candidate', 'validation.report', 'release.publish', 'candidates.read']
+        .includes(endpoint.action)) {
+        if (!plants.includes(qualityScope.plant)) reject('FORBIDDEN');
+        trace.policyDecision = 'allowed';
+        trace.plant = qualityScope.plant;
+        trace.candidateId = resourceId;
+        const payload = endpoint.action === 'validation.run'
+          ? await readBody(req, ['operationId', 'expectedRevision', 'sampleId']) : undefined;
+        if (endpoint.action === 'release.publish' && (req.headers['content-length'] || req.headers['transfer-encoding'])) {
+          if (req.headers['content-length'] !== '0') await readBody(req, []);
+        }
+        const result = await t6.handle({ scope: qualityScope, action: endpoint.action, actor: { issuer, subject },
+          payload, reportId: pathRevision, probes: probe => (trace.t6Probes ??= []).push(probe),
+          auditResult: details => { trace.t6 = details; } });
+        if (endpoint.action === 'release.publish') reject('NOT_IMPLEMENTED');
+        return { domainId, ...result };
+      }
+      if (t6?.managesDomain(domainId) && endpoint.action === 'release.publish') {
+        const ref = domain.candidates.find(({ id }) => id === resourceId);
+        guardManifest(getManifest(ref?.revisionId), domainId, plants, 'NOT_FOUND');
+        reject('VALIDATION_REQUIRED');
+      }
+      if (t6 && ['validation.candidate', 'validation.report'].includes(endpoint.action)) reject('NOT_FOUND');
       const releasedMetadata = {
         manifest: manifest => ({ manifest }),
         'sources.read': ({ sources, sops }) => ({ sources, sops }),
@@ -313,7 +346,10 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         trace.releaseId = manifest.releaseId;
         const managed = endpoint.action === 'sources.read'
           ? (t4 ? await t4(t4Context) : { managedSources: [], managedSops: [] }) : {};
-        return { domainId, releaseId: manifest.releaseId, kind: manifest.kind, ...releasedMetadata[endpoint.action](manifest), ...managed };
+        const quality = endpoint.action === 'validation.read' && t6
+          ? { validationCandidates: await t6.list(domainId, plants) } : {};
+        return { domainId, releaseId: manifest.releaseId, kind: manifest.kind,
+          ...releasedMetadata[endpoint.action](manifest), ...managed, ...quality };
       }
       if (endpoint.action === 'preview') {
         const { question, candidateId } = await readQuestion(req, ['question', 'candidateId']);
@@ -325,7 +361,10 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           .filter(({ manifest }) => manifest.scope.plants.every(plant => plants.includes(plant)))
           .map(({ id, manifest }) => ({ candidateId: id, releaseId: manifest.releaseId,
             contentSha256: manifest.contentSha256, scope: manifest.scope }));
-        return { domainId, candidates };
+        const managed = t6 ? await t6.list(domainId, plants) : [];
+        return { domainId, candidates: [...candidates, ...managed.map(({ candidateId, plant }) => (
+          { candidateId, scope: { domainId, plants: [plant] }, validationManaged: true }
+        ))] };
       }
       if (endpoint.action === 'candidates.read') {
         const candidate = guardManifest(getManifest(domain.candidates.find(({ id }) => id === resourceId)?.revisionId), domainId, plants, 'NOT_FOUND');

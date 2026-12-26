@@ -6,6 +6,7 @@ import {
 const rdfXml = 'application/rdf+xml';
 const maxChanges = 20;
 const maxStatements = 2000;
+const maxReconciledAdditions = 128;
 const reviewKey = /^[a-f0-9]{40}$/;
 const versionPattern = /^sage-t5-[a-f0-9]{40}$/;
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -32,6 +33,13 @@ function statements(values) {
   }));
 }
 
+function patchDigest(additions, removals) {
+  // Graph names can differ between staging and main.
+  const signature = list => list.map(({ subject, predicate, object }) =>
+    JSON.stringify([subject, predicate, object])).sort();
+  return digest(JSON.stringify([signature(additions), signature(removals)]));
+}
+
 async function changeFrom(session, commit) {
   const id = commit?.commit;
   const authorIri = commit?.user?.['@id'];
@@ -43,11 +51,37 @@ async function changeFrom(session, commit) {
   const additions = statements(delta?.additions);
   const removals = statements(delta?.removals);
   if (!additions.length && !removals.length) fail();
-  // Validation keeps the original patch in History. Graph names can differ between staging and main.
-  const signature = list => list.map(({ subject, predicate, object }) =>
-    JSON.stringify([subject, predicate, object])).sort();
-  const patchSha256 = digest(JSON.stringify([signature(additions), signature(removals)]));
+  const patchSha256 = patchDigest(additions, removals);
   return { id, authorIri, submittedAt: commit.endTime, additions, removals, patchSha256 };
+}
+
+async function effectiveAdditionDigest(session, project, pending) {
+  // Semantic Turkey records the effective graph inserted on acceptance. For a
+  // single ground additions-only commit, record any proven no-ops before accepting.
+  const [change] = pending;
+  if (pending.length !== 1 || change.removals.length || change.additions.length > maxReconciledAdditions) return;
+  const terms = change.additions.map(({ subject, predicate, object }) => [subject, predicate, object]);
+  if (!terms.every(triple => triple.every(value => Object.keys(value).length === 1 && value['@id']))) return;
+  let values;
+  try {
+    values = terms.map((triple, index) => '(' + index + ' ' + triple.map(value => iri(value['@id'])).join(' ') + ')').join(' ');
+  } catch {
+    return;
+  }
+  if (Buffer.byteLength(values) > 32 * 1024) return;
+  const rows = readRows(await session.call('SPARQL/evaluateQuery', {
+    includeInferred: 'false', maxExecTime: '6',
+    query: 'SELECT ?i WHERE { VALUES (?i ?s ?p ?o) { ' + values + ' } '
+      + 'GRAPH ' + iri(project.baseIri) + ' { ?s ?p ?o } }',
+  }, { post: true }));
+  const known = new Set(rows.map(({ i }) => {
+    if (typeof i?.value !== 'string' || !/^\d+$/.test(i.value) || Number(i.value) >= terms.length) fail();
+    return Number(i.value);
+  }));
+  if (!known.size) return;
+  const remaining = change.additions.filter((_, index) => !known.has(index));
+  if (!remaining.length) fail('WORKFLOW_CONFLICT');
+  return patchDigest(remaining, []);
 }
 
 async function changesFor(session, actingUser, role) {
@@ -87,8 +121,9 @@ async function approvedChanges(session, journal, expected) {
   const approvals = await Promise.all(commits.map(commit => changeFrom(session, commit)));
   const remaining = [...approvals];
   return expected.map(change => {
+    const expectedDigest = change.effectivePatchSha256 ?? change.patchSha256;
     const index = remaining.findIndex(approval => approval.authorIri === journal.editorIri
-      && approval.patchSha256 === change.patchSha256 && Date.parse(approval.submittedAt) >= Date.parse(change.submittedAt));
+      && approval.patchSha256 === expectedDigest && Date.parse(approval.submittedAt) >= Date.parse(change.submittedAt));
     if (index === -1) fail();
     return remaining.splice(index, 1)[0].id;
   });
@@ -226,9 +261,11 @@ export function createVocbenchAdapter({ env = process.env, fetchImpl = fetch } =
             || pending.some(change => change.authorIri !== editorIri)) fail('WORKFLOW_CONFLICT');
           const [summary, filtered] = await Promise.all([historySummary(session),
             historySummary(session, { performerFilter: iri(editorIri), validatorFilter: iri(reviewer.iri) })]);
+          const effectivePatchSha256 = decision === 'approved' ? await effectiveAdditionDigest(session, project, pending) : undefined;
           journal = { reviewId, decision, editorIri, reviewerIri: reviewer.iri, historyCount: summary.commitCount,
             filteredHistoryCount: filtered.commitCount,
-            changes: pending.map(({ id, submittedAt, patchSha256 }) => ({ id, submittedAt, patchSha256 })) };
+            changes: pending.map(({ id, submittedAt, patchSha256 }) => ({ id, submittedAt, patchSha256,
+              ...(effectivePatchSha256 && { effectivePatchSha256 }) })) };
           await saveJournal(journal);
         }
         if (journal.reviewId !== reviewId || journal.decision !== decision || journal.editorIri !== editorIri

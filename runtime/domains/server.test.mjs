@@ -607,3 +607,190 @@ test('T5 connects scoped staging, independent review, fixed-shard export and his
   assert.equal(manifest.data.releaseId, 'replenishment-2026-12-26.1');
   assert.ok(!JSON.stringify([...firstService.traces, ...secondService.traces]).includes('Please fix the class.'));
 });
+
+test('T6 scopes quality batches, retains reports, and blocks stale or unqualified release requests', async t => {
+  const fixture = t4Fixture();
+  const root = t4Path + '/candidates/ontology';
+  const validation = root + '/validation';
+  const quality = 'quality-owner-east';
+  const publishedRelease = 'replenishment-2026-12-26.1';
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const rulesSha256 = hash('rules');
+  const owl = Buffer.from('sealed owl');
+  const mappingTurtle = 'sealed mapping';
+  const mapping = { revision: 7, sha256: hash(mappingTurtle), bindings: [
+    { sourceId: 'inventory-east', sourceRevision: 1, columns: ['component_id'] }
+  ] };
+  const artifact = { sha256: hash(owl), project: 't6-unit-project', versionId: 'fixed-version' };
+  const sealed = { revision: 10, status: 'exported', mapping, artifact };
+  let current = sealed;
+  const ontologyStore = {
+    async load() {
+      return { state: { project: artifact.project, candidateId: 'ontology', current, intent: null } };
+    },
+    async getArtifact(_scope, kind, key) {
+      assert.equal(key, kind === 'owl' ? hash(JSON.stringify([artifact.project, artifact.versionId])) : mapping.sha256);
+      return kind === 'owl' ? owl : mappingTurtle;
+    }
+  };
+
+  let state = { revision: 0, pending: null, reports: [], operations: {} };
+  let etag = 0;
+  let loseCompletionResponse = false;
+  const artifacts = new Map();
+  const reportStore = {
+    async load({ plant }) {
+      assert.equal(plant, 'EAST/ontology');
+      return { state: structuredClone(state), etag };
+    },
+    async save(_scope, expected, next) {
+      if (etag !== expected) return false;
+      etag++;
+      state = structuredClone(next);
+      if (loseCompletionResponse && !state.pending) {
+        loseCompletionResponse = false;
+        throw new Error('simulated response loss after commit');
+      }
+      return true;
+    },
+    async putArtifact(_scope, _kind, digest, body) {
+      if (artifacts.has(digest)) assert.equal(artifacts.get(digest), body);
+      artifacts.set(digest, body);
+    },
+    async getArtifact(_scope, _kind, digest) { return artifacts.get(digest); }
+  };
+
+  let samples = 0;
+  let rowData = 'initial';
+  let validatorResult = 'passed';
+  let releaseSampler;
+  let samplerStarted;
+  let denySample = false;
+  const sampler = async ({ domainId, plant, source, sampleId }, audit) => {
+    samples++;
+    const queryExecutionId = 'unit-execution-' + samples;
+    audit({ queryExecutionId, state: denySample ? 'FAILED' : 'SUCCEEDED' });
+    if (denySample) throw Object.assign(new Error('private AWS response'), { code: 'T6_SOURCE_UNREADABLE' });
+    if (sampleId === 'empty') throw Object.assign(new Error('empty'), { code: 'T6_SAMPLE_EMPTY' });
+    if (releaseSampler) {
+      samplerStarted();
+      await releaseSampler;
+    }
+    const rows = [{ id: 'synthetic', validFrom: rowData }];
+    return { rows, evidence: { domainId, plant, sourceId: source.id, sourceRevision: source.sourceRevision,
+      database: source.database, table: source.table, snapshotId: sampleId, sampleCount: 1, sampleLimit: 100,
+      snapshotAt: '2026-06-15T01:00:00.000Z', queriedAt: '2026-06-15T01:02:00.000Z',
+      sampleSha256: hash(JSON.stringify(rows)), queryExecutionId } };
+  };
+  const validator = async ({ owlBytes, owlSha256, mappingTurtle: turtle, mappingSha256 }) => {
+    assert.deepEqual(owlBytes, owl);
+    assert.equal(owlSha256, artifact.sha256);
+    assert.equal(turtle, mappingTurtle);
+    assert.equal(mappingSha256, mapping.sha256);
+    const issues = validatorResult === 'failed' ? [
+      { object: 'https://example.org/synthetic', path: 'https://example.org#validTo',
+        rule: 'http://www.w3.org/ns/shacl#MinCountConstraintComponent', sourceField: 'valid_to' }
+    ] : [];
+    return { conforms: issues.length === 0, targetCount: validatorResult === 'no-targets' ? 0 : 1,
+      issues, rulesSha256 };
+  };
+  const options = { ...fixture.opts, env: { ...fixture.opts.env,
+    SAGE_T5_BUCKET: 'local-t5', SAGE_T5_WORKSPACES_JSON: JSON.stringify([
+      { domainId: 'replenishment', plant: 'EAST', project: artifact.project }]),
+    SAGE_T6_BUCKET: 'local-t6', SAGE_T6_CANDIDATES_JSON: JSON.stringify([
+      { domainId: 'replenishment', plant: 'EAST', candidateId: 'ontology', sourceId: 'inventory-east',
+        sampleIds: ['fixed', 'empty'], defaultSampleId: 'fixed' }])
+  }, t5Dependencies: { store: ontologyStore, adapter: {} },
+  t6Dependencies: { store: reportStore, sampler, validator, rulesSha256 } };
+  const first = await service(t, options);
+  let request = first.request;
+  const publish = (subject = 'publisher-east', body = {}) => request(root + '/publish', { subject, body });
+  const run = (operationId, expectedRevision, extra = {}, subject = quality) =>
+    request(validation, { subject, body: { operationId, expectedRevision, ...extra } });
+  const get = (path = validation, subject = 'editor-east') => request(path, { subject });
+
+  assert.equal((await get(t4Path + '/validation')).data.validationCandidates[0].gateStatus, 'missing');
+  assert.equal((await get(t4Path + '/candidates')).data.candidates.find(item => item.candidateId === 'ontology').validationManaged, true);
+  error(await publish(), 409, 'VALIDATION_REQUIRED');
+  error(await request(t4Path + '/candidates/replenishment-draft/publish',
+    { subject: 'publisher-east', body: {} }), 409, 'VALIDATION_REQUIRED');
+  error(await request(t4Path + '/candidates/missing/publish', { subject: 'publisher-east', body: {} }), 404, 'NOT_FOUND');
+  error(await publish(quality), 403, 'FORBIDDEN');
+  error(await run('editor-forbidden', 0, {}, 'editor-east'), 403, 'FORBIDDEN');
+  error(await run('other-scope', 0, {}, 'quality-owner-south'), 403, 'FORBIDDEN');
+  error(await run('unmapped-sample', 0, { sampleId: 'injected' }), 400, 'BAD_REQUEST');
+  error(await run('spoof', 0, { plant: 'SOUTH' }), 403, 'FORBIDDEN');
+  assert.equal((await request(t4Path + '/sources', { subject: dataOwner, body: {
+    operationId: 't6-registered', sourceBinding: { id: 'inventory-east', ...fixture.binding }
+  } })).status, 200);
+  let allowSample;
+  releaseSampler = new Promise(resolve => { allowSample = resolve; });
+  const started = new Promise(resolve => { samplerStarted = resolve; });
+  const running = run('same-operation', 0);
+  await started;
+  error(await run('same-operation', 0), 409, 'VALIDATION_BUSY');
+  error(await publish(), 409, 'VALIDATION_BUSY');
+  assert.equal((await get()).data.candidate.gateStatus, 'running');
+  releaseSampler = null;
+  allowSample();
+  const pass = await running;
+  assert.equal(pass.status, 200);
+  assert.equal(pass.data.report.status, 'passed');
+  assert.equal(pass.data.report.input.source.revision, 1);
+  assert.equal(pass.data.report.input.ontology.revision, 10);
+  assert.equal(pass.data.report.input.mapping.sha256, mapping.sha256);
+  assert.equal(pass.data.report.input.sample.range.limit, 100);
+  const passedId = pass.data.report.reportId;
+  assert.equal((await run('same-operation', 0)).data.report.reportId, passedId);
+  assert.equal(samples, 1);
+  error(await run('same-operation', 0, { sampleId: 'empty' }), 409, 'OPERATION_CONFLICT');
+  error(await run('stale-client', 0), 409, 'REVISION_CONFLICT');
+  error(await publish(), 501, 'NOT_IMPLEMENTED');
+  assert.equal(first.traces.at(-1).t6.gate, 'passed');
+  assert.equal(samples, 2);
+
+  rowData = 'different-row-with-the-same-structure';
+  error(await publish(), 409, 'VALIDATION_STALE');
+  assert.equal((await get()).data.candidate.gateStatus, 'stale');
+  rowData = 'initial';
+  error(await publish(), 409, 'VALIDATION_STALE');
+  validatorResult = 'failed';
+  const rejected = await run('failed', 1);
+  assert.equal(rejected.data.report.status, 'failed');
+  assert.equal(rejected.data.report.violations[0].sourceHref, '/sources/glue/inventory-east?domain=replenishment');
+  assert.match(rejected.data.report.violations[0].termHref, /\/artifacts\/[a-f0-9]{64}\?domain=replenishment$/);
+  error(await publish(), 409, 'VALIDATION_FAILED');
+
+  const empty = await run('empty', 2, { sampleId: 'empty' });
+  assert.equal(empty.data.report.status, 'error');
+  assert.equal(empty.data.report.error.code, 'EMPTY_SAMPLE');
+  assert.equal(empty.data.report.sampleCount, 0);
+  assert.equal(empty.data.report.input.sample.snapshotId, 'empty');
+  error(await publish(), 409, 'VALIDATION_FAILED');
+
+  validatorResult = 'no-targets';
+  assert.equal((await run('no-targets', 3)).data.report.error.code, 'NO_TARGETS');
+  denySample = true;
+  assert.equal((await run('unreadable', 4)).data.report.error.code, 'SOURCE_UNAVAILABLE');
+  assert.doesNotMatch(JSON.stringify(first.traces), /private AWS response|different-row/);
+  denySample = false;
+  validatorResult = 'passed';
+  loseCompletionResponse = true;
+  error(await run('lost', 5), 503, 'TOOL_UNAVAILABLE');
+  const restarted = await service(t, options);
+  request = restarted.request;
+  assert.equal((await run('lost', 5)).data.replayed, true);
+  assert.deepEqual((await get(validation + '/' + passedId)).data.report, pass.data.report);
+  assert.equal((await get()).data.batches.length, 6);
+  error(await get(validation + '/' + passedId, 'quality-owner-south'), 403, 'FORBIDDEN');
+  assert.equal((await get(manifestPath)).data.releaseId, publishedRelease);
+
+  current = { ...sealed, revision: sealed.revision + 1 };
+  assert.equal((await get()).data.candidate.gateStatus, 'stale');
+  error(await publish(), 409, 'VALIDATION_STALE');
+  assert.equal((await run('new-ontology-version', 6)).data.report.status, 'passed');
+  assert.equal((await request(t4Path + '/sources/inventory-east/scan', { subject: dataOwner,
+    body: { operationId: 't6-rescan', expectedSourceRevision: 1 } })).status, 200);
+  error(await publish(), 409, 'VALIDATION_STALE');
+  assert.equal((await run('new-source-revision', 7)).data.report.error.code, 'SOURCE_UNAVAILABLE');
+});

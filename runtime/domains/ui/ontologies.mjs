@@ -338,12 +338,14 @@ function artifactPage(data, digest, signal) {
   const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
   signal.addEventListener('abort', () => URL.revokeObjectURL(url), { once: true });
   const download = el('a', { href: url, download: digest + '.owl', class: 'button' }, '下载原始 OWL');
+  const mappingDigest = new URLSearchParams(location.search).get('mapping');
   return [panel('OWL 制品', artifactFacts(data.artifact), download),
     data.revisions.map(item => panel('关联修订 ' + item.revision, reviewInfo(item.review),
       item.artifact && facts([['封存版本', code(item.artifact.versionId)],
         ['只读分片', code(item.artifact.shardName)]]), mappingInfo(item.mapping))),
     data.mappings?.length && panel('归档 R2RML 原文', data.mappings.map(mapping =>
-      details('R2RML · ' + mapping.sha256, pre(mapping.turtle))))];
+      el('details', { class: 'expandable', open: mapping.sha256 === mappingDigest },
+        el('summary', {}, 'R2RML · ' + mapping.sha256), pre(mapping.turtle))))];
 }
 
 export async function ontologyWorkspace(route, domain, identity, actions) {

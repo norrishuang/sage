@@ -6,6 +6,7 @@ const rolePermissions = {
   editor: ['ask', 'manifest', 'metrics.read', 'metrics.write', 'sources.read', 'ontologies.read',
     'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit', 'preview', 'validation.read'],
   reviewer: ['manifest', 'ontologies.read', 'candidates.read', 'candidates.review', 'validation.read'],
+  quality_owner: ['manifest', 'sources.read', 'ontologies.read', 'candidates.read', 'validation.read', 'validation.run'],
   publisher: ['manifest', 'candidates.read', 'validation.read', 'release.write'],
   admin: ['ask', 'manifest', 'metrics.read', 'metrics.write', 'sources.read', 'sources.write',
     'ontologies.read', 'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit',
@@ -18,6 +19,8 @@ const testBindings = {
   'editor-east': [{ role: 'editor', domainId: 'replenishment', plants: ['EAST'] }],
   'data-owner-east': [{ role: 'data_owner', domainId: 'replenishment', plants: ['EAST'] }],
   'reviewer-east': [{ role: 'reviewer', domainId: 'replenishment', plants: ['EAST'] }],
+  'quality-owner-east': [{ role: 'quality_owner', domainId: 'replenishment', plants: ['EAST'] }],
+  'quality-owner-south': [{ role: 'quality_owner', domainId: 'quality', plants: ['SOUTH'] }],
   'publisher-east': [{ role: 'publisher', domainId: 'replenishment', plants: ['EAST'] }],
   admin: [
     { role: 'admin', domainId: 'replenishment', plants: ['EAST', 'SOUTH'] },

@@ -2,7 +2,7 @@ import { modules, pagePath } from './routes.mjs';
 
 export const roleNames = {
   planner: '计划员', data_owner: '数据负责人', editor: '编辑者',
-  reviewer: '审核者', publisher: '发布者', admin: '管理员'
+  reviewer: '审核者', publisher: '发布者', quality_owner: '质量负责人', admin: '管理员'
 };
 export const plantName = id => ({ EAST: '华东工厂', SOUTH: '华南工厂' })[id] ?? id;
 const plants = ids => ids?.map(plantName).join('、');
@@ -81,6 +81,10 @@ const errors = {
   OPERATION_CONFLICT: ['操作已登记', '请重新加载页面并检查操作结果。'],
   SCOPE_CONFLICT: ['无法确定工厂范围', '请联系业务管理员检查工厂授权。'],
   LIMIT_EXCEEDED: ['已达到存储上限', '请联系业务管理员。'],
+  VALIDATION_BUSY: ['当前校验尚未完成', '请等待校验完成后再次尝试。'],
+  VALIDATION_REQUIRED: ['缺少校验报告', '请先运行校验。'],
+  VALIDATION_STALE: ['校验已失效', '候选或校验输入已变化，请重新运行校验。'],
+  VALIDATION_FAILED: ['当前校验未通过', '请检查报告并在修复后重新校验。'],
   NOT_IMPLEMENTED: ['此功能尚未接入', '请联系业务管理员确认部署状态。']
 };
 
@@ -155,7 +159,8 @@ export function recordsFor(module, data) {
     case 'metrics': return data.tools.map(tool => ({ ...tool, title: measureNames[data.metadata?.measure] ?? data.metadata?.measure ?? tool.operationId }));
     case 'releases': return [
       ...(data.active ? [{ id: data.active.releaseId, title: data.active.releaseId, state: '已生效' }] : []),
-      ...data.candidates.map(item => ({ id: item.candidateId, title: item.candidateId, subtitle: plants(item.scope.plants), state: '草稿' }))
+      ...data.candidates.map(item => ({ id: item.candidateId, title: item.candidateId, subtitle: plants(item.scope.plants),
+      state: '草稿', validationManaged: item.validationManaged }))
     ];
     default: return [];
   }

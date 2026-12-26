@@ -324,6 +324,16 @@ export function configureT4(env, catalog, { store, probe, now = () => new Date()
     const scopes = (domains.get(domainId) ?? []).filter(scope => plants.includes(scope.plant));
     try {
       if (action === 'sources.read') return await list(scopes);
+      if (action === 't6.source') {
+        if (scopes.length !== 1) fail('INVALID_MAPPING_BINDING');
+        const [scope] = scopes;
+        const { state } = await store.load(scope);
+        const entry = state.sources.find(item => item.id === resourceId);
+        if (!entry || !publicSource(scope, entry.source).scan.readable) fail('INVALID_MAPPING_BINDING');
+        const source = await get(scope, 'sources', entry.artifact);
+        if (sha256(JSON.stringify(entry.source)) !== entry.artifact) fail('TOOL_UNAVAILABLE');
+        return { source, sha256: entry.artifact };
+      }
       if (action === 't5.mappingSources') return await mappingSources(scopes[0], payload, audit);
       if (action === 'sources.options') return await candidateOptions(scopes, audit);
       if (action === 'sops.revision') {

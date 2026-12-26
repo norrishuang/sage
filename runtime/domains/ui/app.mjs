@@ -1,8 +1,9 @@
-import { allowedDomains, homeModule, legacyPath, modules, pagePath, parseRoute } from './routes.mjs';
+import { allowedDomains, homeModule, legacyPath, managedPath, modules, pagePath, parseRoute } from './routes.mjs';
 import { answerView, detailView, domainPicker, domainSection, el, facts, heading, icon, link,
   plantName, problem, recordsFor, roleNames, state } from './views.mjs';
 import { managedSection, managedDetail } from './sources.mjs';
 import { ontologySection, ontologyWorkspace } from './ontologies.mjs';
+import { releaseValidation, validationDetail, validationSection } from './validation.mjs';
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
@@ -13,10 +14,11 @@ let identity;
 let navigation;
 
 class RequestError extends Error {
-  constructor(code, requestId) {
+  constructor(code, requestId, status) {
     super(code);
     this.code = code;
     this.requestId = requestId;
+    this.status = status;
   }
 }
 
@@ -29,7 +31,7 @@ async function api(path, signal, body, method = 'POST') {
   const data = await response.json().catch(() => null);
   if (response.ok && data && typeof data === 'object') return data;
   const code = data?.error?.code ?? ({ 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND' })[response.status];
-  throw new RequestError(code, response.headers.get('x-request-id'));
+  throw new RequestError(code, response.headers.get('x-request-id'), response.status);
 }
 
 const domainApi = (domain, path) => '/v1/domains/' + encodeURIComponent(domain.id) + '/' + path;
@@ -106,7 +108,7 @@ const metadataDescription = {
   sources: '查看 Glue 表的扫描结果和 SOP 的历史条款。',
   ontologies: '维护工作中的 OWL 本体与 R2RML 映射，查阅生效制品。',
   metrics: '按业务域查看指标口径和 Cube 模型。',
-  validation: '查看生效清单关联的校验结果和覆盖范围。',
+  validation: '查看候选的 RDF4J 校验批次、覆盖范围及发布门槛。',
   releases: '查看生效清单、候选修订与审批证据。'
 };
 
@@ -157,9 +159,39 @@ async function detailPage(route, results, signal) {
   if (kind) return managedDetail(route, domain, record, domainActions(route, domain, signal));
   if (module === 'releases' && record.state === '草稿') {
     data.candidate = await api(domainApi(domain, 'candidates/' + encodeURIComponent(id)), signal);
+    if (record.validationManaged) {
+      const candidate = data.candidate.candidate;
+      return [link(pagePath('releases', null, domain.id), '← 返回发布', 'back'),
+        heading(record.title, domain.name, record.state),
+        releaseValidation(domain, candidate, domainActions(route, domain, signal))];
+    }
   }
   const canPreview = data.candidate && canPreviewScope(domain, data.candidate.manifest.scope);
   return detailView(module, domain, record, data, canPreview);
+}
+
+async function validationPage(route, domains, filtered, signal, selected) {
+  const requested = new URLSearchParams(location.search).get('candidate');
+  if (route.id && !/^[a-f0-9]{64}$/.test(route.id)) throw new RequestError('NOT_FOUND');
+  const actions = domain => domainActions(route, domain, signal);
+  if (route.id && requested && /^[a-z0-9][a-z0-9.-]{0,127}$/.test(requested) && selected) {
+    return validationDetail(filtered[0], route, actions(filtered[0]), requested);
+  }
+  if (route.id) throw new RequestError('NOT_FOUND');
+  const results = await readScope('validation', filtered, signal);
+  const sections = await Promise.all(results.map(async ({ domain, data, error }) => {
+    if (error) return el('section', { class: 'panel' }, el('h2', {}, domain.name), recover(error, route, () => show()));
+    const candidateData = requested
+      ? { ...data, validationCandidates: data.validationCandidates?.filter(item => item.candidateId === requested) }
+      : data;
+    return [
+      await validationSection(domain, candidateData, actions(domain)),
+      data.validation && el('details', { class: 'validation-legacy' },
+        el('summary', {}, '查看生效清单的历史校验记录'), domainSection('validation', domain, data))
+    ];
+  }));
+  return [heading('校验', metadataDescription.validation), domainPicker('validation', domains, selected ?? undefined),
+    el('div', { class: 'stack' }, sections)];
 }
 
 async function previewPage(route, domains, signal) {
@@ -325,6 +357,8 @@ async function show({ focus = false } = {}) {
 
       if (route.module === 'playground') {
         content = questionPage(route, filtered, signal);
+      } else if (route.module === 'validation') {
+        content = await validationPage(route, domains, filtered, signal, selected);
       } else if (route.module === 'preview') {
         content = await previewPage(route, filtered, signal);
       } else if (route.plant) {

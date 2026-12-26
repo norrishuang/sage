@@ -183,7 +183,7 @@ const probeReasons = {
 const columnSpec = column => column.type + (column.partitionKey ? ' · 分区列' : '');
 const columnLabel = column => el('span', {}, el('strong', {}, column.name), ' · ' + columnSpec(column));
 
-function scanReport(source) {
+function scanReport(source, field) {
   const { scan } = source;
   return [
     panel('读取状态', facts([['结果', statusLabel(scan)], ['工厂', plantName(source.plant)],
@@ -191,7 +191,8 @@ function scanReport(source) {
       ['扫描时间', checkedAt(scan?.checkedAt)]]),
     scan?.reason && muted(probeReasons[scan.reason] ?? '探测暂时不可用。')),
     scan?.readable && panel('表列', el('ul', { class: 'source-list' },
-      scan.columns.map(column => el('li', {}, columnLabel(column))))),
+      scan.columns.map(column => el('li', {}, column.name === field
+        ? el('mark', {}, columnLabel(column)) : columnLabel(column))))),
     scan?.changes && schemaChanges(scan.changes),
     scan?.readable && panel('受影响的映射与指标', scan.impact.length
       ? el('ul', { class: 'source-list' }, scan.impact.map(({ kind, id, columns }) =>
@@ -214,7 +215,8 @@ function schemaChanges({ added, removed, changed, possibleRenames }) {
 
 function glueDetail(domain, record, actions) {
   let current = record;
-  const report = el('div', {}, scanReport(current));
+  const field = new URLSearchParams(location.search).get('field');
+  const report = el('div', {}, scanReport(current, field));
   const controls = canWrite(domain, current.plant) && writeControls(actions, '重新扫描', '正在扫描…');
   return [heading(record.database + '.' + record.table, domain.name),
     controls && el('form', { class: 'source-form scan-form', onsubmit: event => {
@@ -222,7 +224,7 @@ function glueDetail(domain, record, actions) {
       controls.submit('sources/' + encodeURIComponent(current.id) + '/scan',
         { expectedSourceRevision: current.sourceRevision }, ({ source }, notice) => {
           current = source;
-          report.replaceChildren(...scanReport(current).filter(Boolean));
+          report.replaceChildren(...scanReport(current, field).filter(Boolean));
           notice.textContent = '扫描完成。' + statusLabel(current.scan) + '。';
         });
     } }, controls.nodes), report];

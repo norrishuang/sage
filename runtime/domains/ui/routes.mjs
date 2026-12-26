@@ -1,15 +1,15 @@
 export const modules = {
   playground: { label: 'Playground', icon: 'chat', roles: ['planner', 'editor', 'admin'] },
-  sources: { label: '数据源', icon: 'database', roles: ['data_owner', 'editor', 'admin'] },
-  ontologies: { label: '本体', icon: 'network', roles: ['editor', 'reviewer', 'admin'] },
+  sources: { label: '数据源', icon: 'database', roles: ['data_owner', 'editor', 'quality_owner', 'admin'] },
+  ontologies: { label: '本体', icon: 'network', roles: ['editor', 'reviewer', 'quality_owner', 'admin'] },
   metrics: { label: '指标', icon: 'chart', roles: ['planner', 'editor', 'admin'] },
-  validation: { label: '校验', icon: 'check', roles: ['editor', 'reviewer', 'publisher', 'admin'] },
-  releases: { label: '发布', icon: 'layers', roles: ['editor', 'reviewer', 'publisher', 'admin'] },
+  validation: { label: '校验', icon: 'check', roles: ['editor', 'reviewer', 'publisher', 'quality_owner', 'admin'] },
+  releases: { label: '发布', icon: 'layers', roles: ['editor', 'reviewer', 'publisher', 'quality_owner', 'admin'] },
   preview: { label: '草稿预览', roles: ['editor', 'admin'] }
 };
 
 const moduleRoute = /^\/(playground|sources|ontologies|metrics|validation|releases)\/?$/;
-const detailRoute = /^\/(sources|ontologies|metrics|releases)\/([a-z0-9.-]{1,128})\/?$/;
+const detailRoute = /^\/(sources|ontologies|metrics|validation|releases)\/([a-z0-9.-]{1,128})\/?$/;
 const managedRoute = /^\/sources\/(glue|sop)\/([a-z0-9][a-z0-9.-]{0,63})(?:\/revisions\/([1-9]\d{0,15}))?\/?$/;
 const previewRoute = /^\/releases\/([a-z0-9.-]{1,128})\/preview\/?$/;
 const ontologyWorkspaceRoute = /^\/ontologies\/workspaces\/([A-Z][A-Z0-9_-]{0,31})(?:\/(editor|history)|\/artifacts\/([a-f0-9]{64}))?\/?$/;

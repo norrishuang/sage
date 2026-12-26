@@ -372,7 +372,7 @@ export function configureT5(env, catalog, t4, { adapter, store, now = Date.now, 
     }
   }
 
-  return async function handleT5({ action, domainId, plant, plants, actor, payload, digest, audit, auditResult }) {
+  return async function handleT5({ action, domainId, plant, plants, actor, payload, digest, candidateId, audit, auditResult }) {
     try {
       if (action === 'list') {
         const visible = [...scopes.values()].filter(scope => scope.domainId === domainId && plants.includes(scope.plant));
@@ -381,6 +381,20 @@ export function configureT5(env, catalog, t4, { adapter, store, now = Date.now, 
       if (!plants.includes(plant)) fail('FORBIDDEN');
       const scope = scopes.get(domainId + '/' + plant);
       if (!scope) fail('NOT_FOUND');
+      if (action === 't6.sealed') {
+        if (candidateId !== scope.candidateId) fail('VALIDATION_INPUT_UNAVAILABLE');
+        const { state } = await load(scope);
+        const { current, intent } = state;
+        if (intent || current.status !== 'exported' || !current.artifact || !current.mapping) {
+          fail('VALIDATION_INPUT_UNAVAILABLE');
+        }
+        const { revision, artifact, mapping } = current;
+        const [owlBytes, mappingTurtle] = await Promise.all([
+          checkedArtifact(scope, 'owl', artifact.sha256, sealedObject(artifact)),
+          checkedArtifact(scope, 'mapping', mapping.sha256)
+        ]);
+        return { revision, artifact, mapping, owlBytes, mappingTurtle };
+      }
       const result = payload ? await write(action, scope, actor, payload, audit)
         : await read(action, scope, (await load(scope)).state, actor, digest);
       auditResult?.({ plant, project: scope.project, revision: result.workspace.revision, status: result.workspace.status,
