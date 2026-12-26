@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { configureIdentity, permits } from './auth.mjs';
-import { loadRegistry, queryFixture } from './registry.mjs';
+import { fixtureMetadata, loadRegistry, queryFixture } from './registry.mjs';
+import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
 const messages = {
@@ -157,7 +158,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
     let status = 200;
     let body;
     try {
-      body = await handle();
+      const url = new URL(req.url, 'http://localhost');
+      if (serveUi(req, res, url.pathname)) return;
+      body = await handle(url);
     } catch (error) {
       const code = error instanceof ApiError ? error.code : 'INTERNAL_ERROR';
       const [errorStatus, message] = messages[code];
@@ -173,8 +176,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
     if (trace.action !== 'health') audit(trace);
     jsonResponse(res, status, { requestId, ...body });
 
-    async function handle() {
-      const url = new URL(req.url, 'http://localhost');
+    async function handle(url) {
       const { pathname } = url;
       if (req.method === 'GET' && pathname === '/health' && !url.search) {
         trace.action = 'health';
@@ -217,16 +219,21 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const releasedMetadata = {
         manifest: manifest => ({ manifest }),
         'sources.read': ({ sources, sops }) => ({ sources, sops }),
-        'ontologies.read': ({ ontology, mapping, t1References }) =>
-          ({ ontology, mapping, vocbench: t1References.vocbench ?? null }),
-        'metrics.read': ({ cubeModel, tools }) => ({ cubeModel, tools: tools.filter(tool => tool.kind === 'cube') }),
+        'ontologies.read': manifest => ({
+          ontology: manifest.ontology, mapping: manifest.mapping, vocbench: manifest.t1References.vocbench ?? null,
+          metadata: fixtureMetadata(manifest, 'ontologies')
+        }),
+        'metrics.read': manifest => ({
+          cubeModel: manifest.cubeModel, tools: manifest.tools.filter(tool => tool.kind === 'cube'),
+          metadata: fixtureMetadata(manifest, 'metrics')
+        }),
         'validation.read': ({ governance }) => ({ validation: governance.validation })
       };
       if (Object.hasOwn(releasedMetadata, endpoint.action)) {
         const manifest = guardManifest(getManifest(domain.activeReleaseId), domainId, plants, 'NO_ACTIVE_RELEASE');
         if (manifest.state !== 'effective') reject('NO_ACTIVE_RELEASE');
         trace.releaseId = manifest.releaseId;
-        return { domainId, releaseId: manifest.releaseId, ...releasedMetadata[endpoint.action](manifest) };
+        return { domainId, releaseId: manifest.releaseId, kind: manifest.kind, ...releasedMetadata[endpoint.action](manifest) };
       }
       if (endpoint.action === 'preview') {
         const { question, candidateId } = await readBody(req, ['question', 'candidateId']);

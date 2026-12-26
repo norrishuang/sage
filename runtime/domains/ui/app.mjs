@@ -1,0 +1,338 @@
+import { allowedDomains, homeModule, legacyPath, modules, pagePath, parseRoute } from './routes.mjs';
+import { answerView, detailView, domainPicker, domainSection, el, facts, heading, icon, link,
+  plantName, problem, recordsFor, roleNames, state } from './views.mjs';
+
+const main = document.querySelector('main');
+const nav = document.querySelector('#navigation');
+const account = document.querySelector('#account');
+const session = document.querySelector('#session');
+const locationLabel = document.querySelector('#location');
+let identity;
+let navigation;
+
+class RequestError extends Error {
+  constructor(code, requestId) {
+    super(code);
+    this.code = code;
+    this.requestId = requestId;
+  }
+}
+
+async function api(path, signal, body) {
+  const response = await fetch(path, {
+    signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
+    headers: body ? { accept: 'application/json', 'content-type': 'application/json' } : { accept: 'application/json' },
+    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {})
+  });
+  const data = await response.json().catch(() => null);
+  if (response.ok && data && typeof data === 'object') return data;
+  const code = data?.error?.code ?? ({ 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND' })[response.status];
+  throw new RequestError(code, response.headers.get('x-request-id'));
+}
+
+const domainApi = (domain, path) => '/v1/domains/' + encodeURIComponent(domain.id) + '/' + path;
+
+function canPreviewScope(domain, scope) {
+  const plants = new Set(domain.grants.filter(grant => modules.preview.roles.includes(grant.role)).flatMap(grant => grant.plants));
+  return scope.plants.every(plant => plants.has(plant));
+}
+
+function renderChrome(route, home) {
+  const domains = identity?.domains ?? [];
+  const active = route?.module === 'preview' ? 'releases' : route?.module;
+  nav.replaceChildren(...Object.entries(modules)
+    .filter(([module]) => module !== 'preview' && allowedDomains(domains, module).length)
+    .map(([module, item]) => {
+      const anchor = link(pagePath(module), [icon(item.icon), item.label]);
+      if (module === active) anchor.setAttribute('aria-current', route.id ? 'location' : 'page');
+      return anchor;
+    }));
+  nav.hidden = !nav.childElementCount;
+  account.replaceChildren();
+  account.hidden = !identity;
+  session.textContent = identity ? identity.roles.map(role => roleNames[role] ?? role).join(' / ') : '';
+  locationLabel.textContent = modules[active]?.label ?? '工作台';
+  document.title = (modules[route?.module]?.label ?? '工作台') + ' · SAGE';
+  document.querySelector('.brand').href = home ? pagePath(home) : '/';
+  if (!identity) return;
+
+  const details = el('details', {}, el('summary', {}, '我的业务权限'));
+  details.append(el('p', { class: 'subject' }, identity.subject), ...domains.map(domain =>
+    el('section', { class: 'grant' }, el('strong', {}, domain.name), el('ul', {}, domain.grants.map(grant =>
+      el('li', {}, (roleNames[grant.role] ?? grant.role) + ' · ' + grant.plants.map(plantName).join('、')))))));
+  if (!domains.length) details.append(el('p', {}, '暂无业务域授权。'));
+  account.append(details);
+}
+
+function clearSession(error, route) {
+  if (error.code === 'UNAUTHENTICATED') {
+    identity = undefined;
+    renderChrome(route);
+  }
+}
+
+function recover(error, route, retry) {
+  clearSession(error, route);
+  return problem(error, retry);
+}
+
+async function releaseData(domain, signal) {
+  const [active, candidates] = await Promise.all([
+    api(domainApi(domain, 'manifest'), signal).catch(error => {
+      if (['FORBIDDEN', 'NO_ACTIVE_RELEASE'].includes(error.code)) return error;
+      throw error;
+    }),
+    api(domainApi(domain, 'candidates'), signal)
+  ]);
+  if (active instanceof RequestError) return { ...candidates, activeError: active };
+  return { ...candidates, active };
+}
+
+async function readDomain(module, domain, signal) {
+  const data = module === 'releases' ? await releaseData(domain, signal) : await api(domainApi(domain, module), signal);
+  return { domain, data };
+}
+
+async function readScope(module, domains, signal) {
+  return Promise.all(domains.map(domain => readDomain(module, domain, signal).catch(error => {
+    if (signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
+    return { domain, error };
+  })));
+}
+
+const metadataDescription = {
+  sources: '查看已登记的 Glue 表和 SOP 文档。',
+  ontologies: '查看生效口径所用的 OWL 本体与 R2RML 映射。',
+  metrics: '按业务域查看指标口径和 Cube 模型。',
+  validation: '查看生效清单关联的校验结果和覆盖范围。',
+  releases: '查看生效清单、候选修订与审批证据。'
+};
+
+function readSection(route, domains, results) {
+  return [heading(modules[route.module].label, metadataDescription[route.module]),
+    domainPicker(route.module, domains, new URLSearchParams(location.search).get('domain') ?? undefined),
+    el('div', { class: 'stack' }, results.map(result => result.error
+      ? el('section', { class: 'panel' }, el('h2', {}, result.domain.name),
+        problem(result.error, () => show()))
+      : domainSection(route.module, result.domain, result.data)))];
+}
+
+function matchesFor(module, id, results) {
+  return results.flatMap(({ domain, data }) =>
+    data ? recordsFor(module, data).filter(record => record.id === id).map(record => ({ domain, data, record })) : []);
+}
+
+async function detailPage(route, results, signal) {
+  const { module, id } = route;
+  const matches = matchesFor(module, id, results);
+  if (matches.length > 1) return [heading(modules[module].label), state('请选择业务域', '此标识存在于多个业务域。',
+    el('ul', {}, matches.map(({ domain }) => el('li', {}, link(pagePath(module, id, domain.id), domain.name)))))];
+  if (!matches.length) {
+    const error = results.find(result => result.error)?.error
+      ?? (results.length === 1 ? results[0].data?.activeError : null) ?? new RequestError('NOT_FOUND');
+    throw error;
+  }
+
+  const { domain, data, record } = matches[0];
+  if (module === 'releases' && record.state === '草稿') {
+    data.candidate = await api(domainApi(domain, 'candidates/' + encodeURIComponent(id)), signal);
+  }
+  const canPreview = data.candidate && canPreviewScope(domain, data.candidate.manifest.scope);
+  return detailView(module, domain, record, data, canPreview);
+}
+
+async function previewPage(route, domains, signal) {
+  const matches = await Promise.all(domains.map(async domain => {
+    try {
+      const result = await api(domainApi(domain, 'candidates/' + encodeURIComponent(route.id)), signal);
+      return { domain, result };
+    } catch (error) {
+      if (error.code === 'NOT_FOUND') return null;
+      throw error;
+    }
+  }));
+  const available = matches.filter(match => match && canPreviewScope(match.domain, match.result.manifest.scope));
+  if (!available.length && matches.some(Boolean)) throw new RequestError('FORBIDDEN');
+  if (!available.length) throw new RequestError('NOT_FOUND');
+  if (available.length > 1) return [heading('草稿预览'), state('请选择业务域', '此候选标识存在于多个业务域。',
+    el('ul', {}, available.map(({ domain }) => el('li', {}, link(pagePath('preview', route.id, domain.id), domain.name)))))];
+  const [{ domain, result }] = available;
+  return questionPage(route, [domain], signal, result.manifest);
+}
+
+function questionPage(route, domains, signal, manifest) {
+  const preview = route.module === 'preview';
+  const domain = domains[0];
+  const title = preview ? '草稿预览' : '你想了解什么？';
+  const description = preview ? domain.name + ' · ' + manifest.releaseId
+    : '用业务语言提问，查看已生效口径和回答依据。';
+  const questions = [...new Set(domains.flatMap(item => item.exampleQuestions))];
+  const input = el('textarea', { id: 'question', name: 'question', maxlength: 2000, rows: 3,
+    placeholder: '输入你的业务问题', required: true });
+  const send = el('button', { type: 'submit', class: 'primary' }, '发送问题', icon('arrow'));
+  const status = el('div', { role: 'status', class: 'query-status' });
+  const output = el('div', { 'aria-live': 'polite', 'aria-relevant': 'additions text' });
+  const form = el('form', { class: 'composer', onsubmit: event => { event.preventDefault(); query(); } },
+    el('label', { for: 'question' }, '业务问题'), input, el('div', { class: 'form-actions' }, status, send));
+  let busy = false;
+
+  function fill(question) {
+    input.value = question;
+    input.focus();
+  }
+
+  async function query() {
+    const question = input.value.trim();
+    if (!question || busy) return;
+    busy = true;
+    output.replaceChildren();
+    send.setAttribute('aria-disabled', 'true');
+    status.textContent = '正在读取业务数据…';
+    try {
+      if (!identity) {
+        identity = await api('/v1/me', signal);
+        if (signal.aborted) return;
+        renderChrome(route, homeModule(identity.domains));
+        const authorized = allowedDomains(identity.domains, route.module);
+        if (!authorized.length || (preview && !authorized.some(item => item.id === domain.id))) {
+          throw new RequestError('FORBIDDEN');
+        }
+      }
+      const result = preview
+        ? await api(domainApi(domain, 'preview'), signal, { question, candidateId: route.id })
+        : await api('/v1/ask', signal, { question });
+      if (signal.aborted) return;
+      const clarification = result.status === 'clarification_required';
+      output.append(el('p', { class: 'asked' }, question), clarification
+        ? panelClarification(result, question) : preview ? compareWithActive(result, question) : answerView(result, domains));
+    } catch (error) {
+      if (!signal.aborted) output.append(recover(error, route, query));
+    } finally {
+      if (!signal.aborted) {
+        busy = false;
+        send.removeAttribute('aria-disabled');
+        status.textContent = '';
+      }
+    }
+  }
+
+  function panelClarification(result, question) {
+    return el('section', { class: 'panel clarification' }, el('h2', {}, '请补充问题范围'),
+      el('p', {}, result.clarification),
+      result.options.length > 0 && el('div', { class: 'suggestions' }, result.options.map(option =>
+        el('button', { type: 'button', class: 'secondary', onclick: () =>
+          fill(option.plantName + option.domainName + '：' + question) }, option.domainName + ' · ' + option.plantName))));
+  }
+
+  function compareWithActive(draft, question) {
+    const activeOutput = el('div', { 'aria-live': 'polite' });
+    const compareButton = el('button', { type: 'button', class: 'secondary', onclick: compare }, '对照生效口径');
+    const draftOutput = el('section', {}, el('h2', {}, '草稿口径'), answerView(draft, domains));
+    const comparison = el('div', { class: 'comparison' }, draftOutput, activeOutput);
+
+    async function compare() {
+      compareButton.disabled = true;
+      activeOutput.replaceChildren(el('p', { role: 'status' }, '正在读取生效口径…'));
+      try {
+        const result = await api('/v1/ask', signal, { question });
+        if (signal.aborted || !comparison.isConnected) return;
+        const aligned = result.domainId === draft.domainId && result.plant === draft.plant
+          && result.dataAsOf === draft.dataAsOf && result.evidence?.[0]?.snapshotId === draft.evidence[0]?.snapshotId;
+        activeOutput.replaceChildren(el('h2', {}, '生效口径'), aligned ? answerView(result, domains)
+          : state('无法直接对照', '请使用包含明确业务域和工厂的同一问题查询同一数据快照。'));
+      } catch (error) {
+        if (!signal.aborted && comparison.isConnected) activeOutput.replaceChildren(recover(error, route, compare));
+      } finally {
+        compareButton.disabled = false;
+      }
+    }
+
+    return el('div', { class: 'preview-result' }, compareButton, comparison);
+  }
+
+  return el('div', { class: 'playground' },
+    preview && link(pagePath('releases', route.id, domain.id), '← 返回候选详情', 'back'),
+    heading(title, description, preview && manifest.kind === 'fixture' ? '合成样例' : null),
+    form,
+    questions.length > 0 && el('section', { class: 'examples', 'aria-labelledby': 'examples-title' },
+      el('h2', { id: 'examples-title' }, '示例问题'),
+      el('div', { class: 'suggestions' }, questions.map(question => el('button', {
+        type: 'button', onclick: () => fill(question)
+      }, question, icon('arrow'))))),
+    output);
+}
+
+async function show({ focus = false } = {}) {
+  navigation?.abort();
+  navigation = new AbortController();
+  const { signal } = navigation;
+  const oldPath = legacyPath(location.hash);
+  if (oldPath) history.replaceState(null, '', oldPath);
+  let route = parseRoute(location.pathname);
+  const waiting = el('p', { role: 'status', class: 'loading' }, '正在加载…');
+  main.setAttribute('aria-busy', 'true');
+  main.replaceChildren(waiting);
+  if (focus) {
+    main.focus();
+    window.scrollTo(0, 0);
+  }
+
+  try {
+    if (!identity) {
+      const sessionData = await api('/v1/me', signal);
+      if (signal.aborted) return;
+      identity = sessionData;
+    }
+    const home = homeModule(identity.domains);
+    if (route?.module === 'home' && home) {
+      history.replaceState(null, '', pagePath(home));
+      route = parseRoute(location.pathname);
+    }
+    renderChrome(route, home);
+
+    let content;
+    if (!route) {
+      throw new RequestError('NOT_FOUND');
+    } else if (!home) {
+      content = [heading('业务工作台'), state('暂无业务访问权限', '请联系业务管理员获取授权。')];
+    } else {
+      const domains = allowedDomains(identity.domains, route.module);
+      if (!domains.length) throw new RequestError('FORBIDDEN');
+      const selected = new URLSearchParams(location.search).get('domain');
+      const filtered = selected === null || route.module === 'playground' ? domains : domains.filter(item => item.id === selected);
+      if (!filtered.length) throw new RequestError('FORBIDDEN');
+
+      if (route.module === 'playground') {
+        content = questionPage(route, filtered, signal);
+      } else if (route.module === 'preview') {
+        content = await previewPage(route, filtered, signal);
+      } else {
+        const results = await readScope(route.module, filtered, signal);
+        if (signal.aborted) return;
+        content = route.id ? await detailPage(route, results, signal) : readSection(route, domains, results);
+      }
+    }
+    if (!signal.aborted) main.replaceChildren(...[content].flat(Infinity).filter(Boolean));
+  } catch (error) {
+    if (!signal.aborted) {
+      const retry = !['FORBIDDEN', 'NOT_FOUND'].includes(error.code) && (() => show({ focus }));
+      const home = identity && homeModule(identity.domains);
+      main.replaceChildren(heading(modules[route?.module]?.label ?? '工作台'), recover(error, route, retry),
+        home && ['FORBIDDEN', 'NOT_FOUND'].includes(error.code)
+          ? link(pagePath(home), '返回首页', 'back') : document.createTextNode(''));
+    }
+  } finally {
+    if (!signal.aborted) main.setAttribute('aria-busy', 'false');
+  }
+}
+
+document.addEventListener('click', event => {
+  const anchor = event.target.closest('a[data-route]');
+  if (!anchor || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (anchor.href !== location.href) history.pushState(null, '', anchor.href);
+  show({ focus: true });
+});
+window.addEventListener('popstate', () => show({ focus: true }));
+window.addEventListener('hashchange', () => { if (legacyPath(location.hash)) show({ focus: true }); });
+show();

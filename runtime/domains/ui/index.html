@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7f5">
+  <title>SAGE 工作台</title>
+  <link rel="stylesheet" href="/sage-ui/style.css">
+  <script src="/sage-ui/app.mjs" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到主要内容</a>
+  <div class="layout">
+    <aside class="sidebar">
+      <a class="brand" href="/" data-route>
+        <span class="brand-icon" aria-hidden="true">S</span>
+        <span><strong>SAGE</strong><small>业务语义工作台</small></span>
+      </a>
+      <nav id="navigation" aria-label="工作台导航" hidden></nav>
+      <div id="account" class="account" hidden></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar"><span id="location">工作台</span><span id="session"></span></header>
+      <main id="main" tabindex="-1" aria-busy="true">
+        <p role="status">正在连接工作台…</p>
+        <noscript>请启用 JavaScript 以使用 SAGE 工作台。</noscript>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

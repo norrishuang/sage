@@ -1,0 +1,256 @@
+#!/usr/bin/env node
+import { execFile, spawn } from 'node:child_process';
+import { createServer, request } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { parseArgs, promisify } from 'node:util';
+import { signTestIdentity, signerKeyArn } from './t2-identity.mjs';
+
+const exec = promisify(execFile);
+const loopback = '127.0.0.1';
+const remoteHost = 'api.domains.sage.internal';
+const region = 'cn-northwest-1';
+const subjects = ['planner-east', 'planner-south', 'editor-east', 'reviewer-east', 'publisher-east', 'admin', 'anonymous'];
+const limits = { upstreamTimeout: 15_000, startupTimeout: 60_000, bodyBytes: 8_192 };
+const responseHeaders = new Set([
+  'allow', 'content-type', 'content-encoding', 'content-length', 'content-security-policy',
+  'referrer-policy', 'x-content-type-options', 'x-request-id',
+]);
+
+function errorResponse(res, status, code, message) {
+  const requestId = randomUUID();
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'x-request-id': requestId,
+    'cache-control': 'no-store',
+  }).end(JSON.stringify({ requestId, error: { code, message } }));
+}
+
+function fixtureIdentity(key, subject) {
+  let bearer;
+  let refreshAt = 0;
+  return () => {
+    if (Date.now() >= refreshAt) {
+      const issuedAt = Date.now();
+      bearer = signTestIdentity(key, subject, {
+        iss: 'https://t2-fixture.sage.invalid', aud: 'sage-t2-ningxia',
+      });
+      refreshAt = issuedAt + 240_000;
+    }
+    return bearer;
+  };
+}
+
+function proxy(upstreamPort, identity) {
+  const server = createServer((req, res) => {
+    const host = `${loopback}:${server.address().port}`;
+    const origin = `http://${host}`;
+    const site = req.headers['sec-fetch-site'];
+    if (req.headers.host !== host || req.headersDistinct.host?.length !== 1) {
+      return errorResponse(res, 421, 'INVALID_HOST', '请使用启动器显示的本机地址。');
+    }
+    if ((req.headers.origin && req.headers.origin !== origin) ||
+        (site && site !== 'same-origin' && site !== 'none') || req.headers.authorization) {
+      return errorResponse(res, 403, 'FORBIDDEN', '此入口只接受工作台同源请求。');
+    }
+
+    // Use origin-form paths with unambiguous segments. The connection destination is fixed below.
+    if (!/^\/(?:[a-zA-Z0-9_.~/-]*)(?:\?[^#]*)?$/.test(req.url) ||
+        /^\/\//.test(req.url) || /(?:^|\/)\.{1,2}(?=\/|\?|$)/.test(req.url.split('?')[0])) {
+      return errorResponse(res, 400, 'BAD_REQUEST', '请求路径无效。');
+    }
+    const path = req.url.split('?')[0];
+    const api = path.startsWith('/v1/');
+    const post = req.method === 'POST';
+    if (api && (site !== 'same-origin' || (post && req.headers.origin !== origin))) {
+      return errorResponse(res, 403, 'FORBIDDEN', '请在同一工作台页面发起操作。');
+    }
+    if (!(req.method === 'GET' || (!api && req.method === 'HEAD') ||
+        (post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path)))) {
+      return errorResponse(res, 405, 'METHOD_NOT_ALLOWED', '此工作台入口支持读取和试问。');
+    }
+    const size = Number(req.headers['content-length'] ?? 0);
+    if (req.headers['transfer-encoding'] || (post ? size < 1 : size !== 0)) {
+      return errorResponse(res, 400, 'BAD_REQUEST', '请求正文格式无效。');
+    }
+    if (size > limits.bodyBytes) {
+      return errorResponse(res, 413, 'BODY_TOO_LARGE', '问题内容超过长度限制。');
+    }
+    if (post && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
+      return errorResponse(res, 415, 'UNSUPPORTED_MEDIA_TYPE', '请使用 JSON 请求正文。');
+    }
+
+    const headers = { host: `${remoteHost}:8080` };
+    if (post) {
+      headers['content-type'] = req.headers['content-type'];
+      headers['content-length'] = String(size);
+    }
+    try {
+      if (api && identity) headers.authorization = `Bearer ${identity()}`;
+    } catch {
+      return errorResponse(res, 503, 'IDENTITY_UNAVAILABLE', '测试会话暂时无法签发，请重试。');
+    }
+
+    const upstream = request({ hostname: loopback, port: upstreamPort, method: req.method, path: req.url, headers, agent: false }, reply => {
+      if (reply.statusCode >= 300 && reply.statusCode < 400) {
+        // Only allow relative SAGE UI redirects. API callers never follow upstream redirects.
+        if (api || !/^\/[a-zA-Z0-9_.~/-]*$/.test(reply.headers.location ?? '') || reply.headers.location.startsWith('//')) {
+          reply.resume();
+          return errorResponse(res, 502, 'UPSTREAM_UNAVAILABLE', '工作台返回了无效的跳转。');
+        }
+        res.setHeader('location', reply.headers.location);
+      }
+      for (const [name, value] of Object.entries(reply.headers)) {
+        if (responseHeaders.has(name)) res.setHeader(name, value);
+      }
+      res.setHeader('cache-control', 'no-store');
+      res.setHeader('x-frame-options', 'DENY');
+      res.writeHead(reply.statusCode);
+      reply.on('error', () => res.destroy());
+      reply.pipe(res);
+    });
+    upstream.setTimeout(limits.upstreamTimeout, () => upstream.destroy());
+    upstream.on('error', () => {
+      if (res.headersSent) res.destroy();
+      else errorResponse(res, 503, 'UPSTREAM_UNAVAILABLE', '宁夏工作台暂时无法连接，请重试。');
+    });
+    req.on('error', () => upstream.destroy());
+    res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });
+    req.pipe(upstream);
+  });
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 20_000;
+  return server;
+}
+
+async function availablePort() {
+  const reservation = createServer().listen(0, loopback);
+  await once(reservation, 'listening');
+  const { port } = reservation.address();
+  await promisify(reservation.close.bind(reservation))();
+  return port;
+}
+
+function checkWorkbench(port) {
+  return new Promise((resolve, reject) => {
+    const fail = () => reject(new Error('宁夏 SageDomains 工作台未就绪，请确认 T3 镜像已部署。'));
+    const probe = request({ hostname: loopback, port, method: 'HEAD', path: '/playground', agent: false }, res => {
+      res.resume();
+      if (res.statusCode === 200 && /^text\/html\b/i.test(res.headers['content-type'] ?? '')) resolve();
+      else fail();
+    });
+    probe.setTimeout(limits.upstreamTimeout, () => probe.destroy());
+    probe.on('error', fail);
+    probe.end();
+  });
+}
+
+async function main() {
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+    port: { type: 'string', default: '0' }, 'no-open': { type: 'boolean' }, help: { type: 'boolean' },
+  } });
+  if (values.help) {
+    console.log(`Usage: node scripts/open-t3.mjs [${subjects.join('|')}] [--port PORT] [--no-open]`);
+    return;
+  }
+  const subject = positionals[0] ?? 'planner-east';
+  const localPort = Number(values.port);
+  if (positionals.length > 1 || !subjects.includes(subject) || !/^\d{1,5}$/.test(values.port) ||
+      (localPort !== 0 && (localPort < 1024 || localPort > 65535))) {
+    throw new Error('请选择一个文档列出的合成身份，以及 1024–65535 范围内的本地端口（0 为自动选择）。');
+  }
+  if (process.env.NODE_DEBUG || process.env.NODE_DEBUG_NATIVE) {
+    throw new Error('请关闭 Node.js 调试日志后再启动，以免记录 HTTP 会话信息。');
+  }
+  process.env.AWS_REGION = process.env.AWS_DEFAULT_REGION = region;
+  process.env.AWS_PAGER = '';
+  process.env.AWS_PROFILE ??= 'cn';
+  const aws = async (...args) => (await exec('aws', [...args, '--region', region, '--no-cli-pager'], { timeout: 25_000 })).stdout.trim();
+  let identity;
+  if (subject !== 'anonymous') {
+    try {
+      process.env.SAGE_T2_SIGNING_KEY_ARN = await aws('cloudformation', 'describe-stacks', '--stack-name', 'SageDomainsTestIdentity',
+        '--query', "Stacks[0].Outputs[?OutputKey=='SigningKeyArn'].OutputValue | [0]", '--output', 'text');
+    } catch {
+      throw new Error('无法读取 SageDomainsTestIdentity 栈的签名公钥标识，请检查宁夏 profile 与 CloudFormation 读取权限。');
+    }
+    identity = fixtureIdentity(signerKeyArn(), subject);
+    try { identity(); } catch { throw new Error('宁夏 KMS 合成会话签名失败，请检查获准的签名 profile 和密钥策略。'); }
+  }
+  const upstreamPort = await availablePort();
+  const tunnel = spawn('bash', [fileURLToPath(new URL('./t2-ningxia.sh', import.meta.url)), 'tunnel', String(upstreamPort)],
+    { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const server = proxy(upstreamPort, identity);
+  let sessionId;
+  let logTail = '';
+  let stopping = false;
+  let tunnelExited = false;
+  const closed = once(tunnel, 'exit').catch(() => []);
+  async function stop() {
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    server.closeAllConnections();
+    if (sessionId) {
+      try { await aws('ssm', 'terminate-session', '--session-id', sessionId, '--output', 'json'); }
+      catch { console.error('显式结束 SSM 会话失败，正在关闭本机 SSM 进程。'); }
+    }
+    if (!tunnelExited && tunnel.pid) {
+      try { process.kill(-tunnel.pid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+      await Promise.race([closed, delay(1_000, undefined, { ref: false })]);
+      if (!tunnelExited) {
+        try { process.kill(-tunnel.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+      }
+    }
+  }
+  const end = signal => {
+    process.exitCode = signal === 'SIGINT' ? 130 : 143;
+    void stop();
+  };
+  process.once('SIGINT', end);
+  process.once('SIGTERM', end);
+  tunnel.once('error', () => { tunnelExited = true; });
+  tunnel.once('exit', () => {
+    tunnelExited = true;
+    if (!stopping && server.listening) {
+      console.error('SSM 隧道已断开，请重新运行启动器。');
+      process.exitCode = 1;
+      void stop();
+    }
+  });
+  let ready = false;
+  tunnel.stdout.on('data', chunk => {
+    logTail = (logTail + chunk).slice(-2048);
+    sessionId ??= logTail.match(/Starting session with SessionId: ([\w.@+=,-]+)/)?.[1];
+    ready ||= logTail.includes(`Port ${upstreamPort} opened for sessionId `);
+  });
+  tunnel.stderr.resume();
+  try {
+    const deadline = Date.now() + limits.startupTimeout;
+    while (!stopping && !tunnelExited && !ready && Date.now() < deadline) await delay(150);
+    if (stopping) return;
+    if (!ready || tunnelExited) throw new Error('SSM 隧道未就绪，请检查宁夏 profile、连接器和 Session Manager 插件。');
+    await checkWorkbench(upstreamPort);
+    if (stopping || tunnelExited) throw new Error('SSM 隧道在启动中断开。');
+    server.listen(localPort, loopback);
+    await once(server, 'listening');
+    const url = `http://${loopback}:${server.address().port}/`;
+    console.log(`SAGE T3 (${subject}) ${url}  按 Ctrl-C 关闭入口与 SSM 会话。`);
+    if (!values['no-open']) {
+      const opener = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore' });
+      opener.on('error', () => console.error('请在浏览器手动打开上方地址。'));
+    }
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+main().catch(error => {
+  // Child-process errors can include argv or captured output. Report only local diagnostics.
+  console.error(error.constructor === Error && !error.code && !error.cause
+    ? error.message : '无法启动宁夏 T3。请检查本机端口、AWS 配置和宁夏 SageDomains 状态。');
+  process.exitCode = 1;
+});

@@ -1,0 +1,50 @@
+export const modules = {
+  playground: { label: 'Playground', icon: 'chat', roles: ['planner', 'editor', 'admin'] },
+  sources: { label: '数据源', icon: 'database', roles: ['data_owner', 'editor', 'admin'] },
+  ontologies: { label: '本体', icon: 'network', roles: ['editor', 'reviewer', 'admin'] },
+  metrics: { label: '指标', icon: 'chart', roles: ['planner', 'editor', 'admin'] },
+  validation: { label: '校验', icon: 'check', roles: ['editor', 'reviewer', 'publisher', 'admin'] },
+  releases: { label: '发布', icon: 'layers', roles: ['editor', 'reviewer', 'publisher', 'admin'] },
+  preview: { label: '草稿预览', roles: ['editor', 'admin'] }
+};
+
+const moduleRoute = /^\/(playground|sources|ontologies|metrics|validation|releases)\/?$/;
+const detailRoute = /^\/(sources|ontologies|metrics|releases)\/([a-z0-9.-]{1,128})\/?$/;
+const previewRoute = /^\/releases\/([a-z0-9.-]{1,128})\/preview\/?$/;
+const legacy = new Map(Object.entries({
+  playground: 'playground', serve: 'playground', source: 'sources', sources: 'sources',
+  artifacts: 'ontologies', ontology: 'ontologies', ontologies: 'ontologies',
+  metrics: 'metrics', validation: 'validation', release: 'releases', releases: 'releases'
+}));
+
+export function parseRoute(pathname) {
+  if (pathname === '/') return { module: 'home' };
+  const moduleMatch = moduleRoute.exec(pathname);
+  if (moduleMatch) return { module: moduleMatch[1] };
+  const detail = detailRoute.exec(pathname);
+  if (detail && !['.', '..'].includes(detail[2])) return { module: detail[1], id: detail[2] };
+  const preview = previewRoute.exec(pathname);
+  if (preview && !['.', '..'].includes(preview[1])) return { module: 'preview', id: preview[1] };
+  return null;
+}
+
+export function legacyPath(hash) {
+  const module = legacy.get(hash.replace(/^#\/?/, '').replace(/\/$/, ''));
+  return module ? '/' + module : null;
+}
+
+export function allowedDomains(domains, module) {
+  return domains.filter(domain =>
+    domain.grants.some(grant => modules[module].roles.includes(grant.role) && grant.plants.length));
+}
+
+export function homeModule(domains) {
+  return ['playground', 'releases', 'sources', 'ontologies', 'metrics', 'validation']
+    .find(module => allowedDomains(domains, module).length);
+}
+
+export function pagePath(module, id, domain) {
+  const path = module === 'preview' ? '/releases/' + encodeURIComponent(id) + '/preview'
+    : '/' + module + (id ? '/' + encodeURIComponent(id) : '');
+  return domain ? path + '?' + new URLSearchParams({ domain }) : path;
+}

@@ -72,6 +72,21 @@ function checkFixtureArtifacts(manifest, artifacts) {
 
 const fixtureArtifacts = freeze(readJson('./manifests/artifact-fixtures.json'));
 
+export function fixtureMetadata(manifest, module) {
+  if (manifest.kind !== 'fixture') return undefined;
+  const read = ref => JSON.parse(fixtureArtifacts[ref.uri] ?? 'null');
+  if (module === 'metrics') {
+    const model = read(manifest.cubeModel);
+    return model && { measure: model.measure, availableBasis: model.availableBasis };
+  }
+  const ontology = read(manifest.ontology);
+  const mapping = read(manifest.mapping);
+  return {
+    ontology: ontology && { format: ontology.format, rootClass: ontology.rootClass },
+    mapping: mapping && { format: mapping.format, plantColumn: mapping.plantColumn }
+  };
+}
+
 export function loadRegistry() {
   const catalog = freeze(readJson('./catalog.json'));
   const manifests = new Map();
@@ -102,14 +117,14 @@ export function queryFixture({ manifest, plant, question }) {
   if (!tool) throw new Error('Fixture capability unavailable');
   const evidence = [{ toolId: tool.id, toolKind: tool.kind, revision: tool.revision,
     snapshotId: manifest.scope.snapshotId, dataAsOf: manifest.scope.dataAsOf }];
-  const base = { mode: 'fixture', dataAsOf: manifest.scope.dataAsOf, evidence };
+  const definition = fixtureMetadata(manifest, 'metrics');
+  const base = { mode: 'fixture', dataAsOf: manifest.scope.dataAsOf, evidence, definition };
 
   if (manifest.domainId === 'quality') {
     return { ...base, status: 'answered', answer: '检查 20 批，合格 18 批。', numbers: snapshot };
   }
-  const model = JSON.parse(fixtureArtifacts[manifest.cubeModel.uri]);
   const available = ({ stock, scheduledReceipts }) =>
-    model.availableBasis === 'stock-and-scheduled-receipts' ? stock + scheduledReceipts : stock;
+    definition.availableBasis === 'stock-and-scheduled-receipts' ? stock + scheduledReceipts : stock;
   const shortageFor = component => Math.max(component.demand - available(component), 0);
   if (detail) {
     const key = detail[1].toUpperCase();

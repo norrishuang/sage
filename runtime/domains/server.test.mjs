@@ -4,6 +4,7 @@ import { before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { checkManifest, loadRegistry, queryFixture } from './registry.mjs';
 import { createApp } from './server.mjs';
+import { allowedDomains, homeModule, legacyPath, parseRoute } from './ui/routes.mjs';
 
 const issuer = 'https://unit-fixture.sage.invalid';
 const audience = 'sage-domains-unit';
@@ -40,6 +41,7 @@ async function service(t, options = {}) {
   t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
   const origin = 'http://127.0.0.1:' + server.address().port;
   return {
+    origin,
     traces,
     async request(path, { subject, bearer, body, headers = {} } = {}) {
       const authenticated = bearer ?? (subject && await token(subject));
@@ -56,6 +58,69 @@ async function service(t, options = {}) {
     }
   };
 }
+
+test('browser entry points serve the same anonymous shell and keep API routes authenticated', async t => {
+  const { origin, request } = await service(t);
+  const paths = ['/', '/playground', '/sources', '/sources/stock', '/ontologies', '/ontologies/ontology',
+    '/metrics', '/metrics/cube-replenishment-summary', '/validation', '/releases',
+    '/releases/replenishment-draft', '/releases/replenishment-draft/preview?domain=replenishment'];
+  const pages = await Promise.all(paths.map(path => fetch(origin + path)));
+  for (const response of pages) {
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/html/);
+    assert.match(response.headers.get('content-security-policy'), /connect-src 'self'/);
+    const body = await response.text();
+    assert.match(body, /src="\/sage-ui\/app.mjs"/);
+    assert.doesNotMatch(body, /planner-east|replenishment-draft|replenishment-summary/);
+  }
+  for (const asset of ['app.mjs', 'views.mjs', 'routes.mjs', 'style.css']) {
+    const response = await fetch(origin + '/sage-ui/' + asset, { method: 'HEAD' });
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /^text\/(javascript|css)/);
+    assert.equal(await response.text(), '');
+  }
+  error(await request('/v1/me'), 401, 'UNAUTHENTICATED');
+  error(await request('/v1/domains/replenishment/metrics'), 401, 'UNAUTHENTICATED');
+  error(await request('/sage-ui/static.mjs', { subject: 'editor-east' }), 404, 'NOT_FOUND');
+  error(await request('/v1/sources/stock', { subject: 'editor-east' }), 404, 'NOT_FOUND');
+});
+
+test('navigation derives the home and domain-specific routes from each grant', async t => {
+  const { request } = await service(t);
+  for (const [subject, homepage, preview] of [
+    ['planner-east', 'playground', false], ['editor-east', 'playground', true],
+    ['reviewer-east', 'releases', false], ['publisher-east', 'releases', false]
+  ]) {
+    const { data } = await request('/v1/me', { subject });
+    assert.equal(homeModule(data.domains), homepage);
+    assert.equal(Boolean(allowedDomains(data.domains, 'preview').length), preview);
+  }
+  const domains = [
+    { id: 'replenishment', grants: [{ role: 'data_owner', plants: ['EAST'] }] },
+    { id: 'quality', grants: [{ role: 'reviewer', plants: ['SOUTH'] }] }
+  ];
+  assert.equal(homeModule([domains[0]]), 'sources');
+  assert.equal(homeModule([]), undefined);
+  assert.deepEqual(allowedDomains(domains, 'releases').map(({ id }) => id), ['quality']);
+  assert.deepEqual(allowedDomains(domains, 'sources').map(({ id }) => id), ['replenishment']);
+  assert.equal(legacyPath('#source'), '/sources');
+  assert.equal(legacyPath('#artifacts'), '/ontologies');
+  assert.equal(legacyPath('#main'), null);
+  assert.deepEqual(parseRoute('/releases/replenishment-draft/preview'), { module: 'preview', id: 'replenishment-draft' });
+});
+
+test('released metadata exposes only authorized fixture definitions', async t => {
+  const { request } = await service(t);
+  const base = '/v1/domains/replenishment/';
+  const metrics = await request(base + 'metrics', { subject: 'planner-east' });
+  assert.deepEqual(metrics.data.metadata, { measure: 'shortageUnits', availableBasis: 'stock' });
+  assert.equal(metrics.data.kind, 'fixture');
+  assert.equal(metrics.data.tools[0].id, 'cube-replenishment-summary');
+  const ontology = await request(base + 'ontologies', { subject: 'reviewer-east' });
+  assert.equal(ontology.data.metadata.ontology.rootClass, 'SupplierQualification');
+  error(await request(base + 'ontologies', { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  error(await request(base + 'metrics', { subject: 'publisher-east' }), 403, 'FORBIDDEN');
+});
 
 function error(response, status, code) {
   assert.equal(response.status, status);
