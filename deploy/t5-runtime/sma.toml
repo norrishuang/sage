@@ -1,0 +1,3 @@
+log_to_file = false
+log_level = "error"
+ssrf_env_variables = ["AWS_TOKEN"]

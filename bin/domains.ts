@@ -2,6 +2,7 @@ import * as cdk from 'aws-cdk-lib';
 import { aws_ec2 as ec2, aws_ecs as ecs, aws_iam as iam, aws_kms as kms, aws_servicediscovery as discovery } from 'aws-cdk-lib';
 import { T4Data, t4ServiceConfig } from '../deploy/t4-data.js';
 import { DomainService, type OidcConfiguration } from '../deploy/domains.js';
+import { t5ServiceConfig } from '../deploy/t5-config.js';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -55,8 +56,13 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   const oidc: OidcConfiguration = mode === 'test'
     ? { mode, issuer, audience, jwks: required('SAGE_OIDC_JWKS_JSON') }
     : { mode, issuer, audience, jwksUrl: required('SAGE_OIDC_JWKS_URL'), bindings: required('SAGE_OIDC_BINDINGS_JSON') };
+  const enableT5 = app.node.tryGetContext('domainsT5') === 'true';
+  if (enableT5 && (!t4 || mode !== 'test' || region !== 'cn-northwest-1')) {
+    throw new Error('The T5 Ningxia fixture requires T4 and isolated OIDC test mode.');
+  }
+  const t5 = enableT5 && t4 ? t5ServiceConfig(stack, issuer, t4.taskRole) : undefined;
   const domains = new DomainService(stack, 'Domains', {
-    cluster, namespace, oidc, t4,
+    cluster, namespace, oidc, t4, t5,
     subnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
     connectorSecurityGroupId: required('SAGE_T2_CONNECTOR_SG'),
   });

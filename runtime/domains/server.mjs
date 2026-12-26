@@ -5,6 +5,7 @@ import { configureIdentity, permits } from './auth.mjs';
 import { fixtureMetadata, loadRegistry, queryFixture } from './registry.mjs';
 import { T4Error } from './t4-aws.mjs';
 import { configureT4 } from './t4.mjs';
+import { configureT5 } from './t5.mjs';
 import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
@@ -17,6 +18,9 @@ const messages = {
   REVISION_CONFLICT: [409, '当前修订已变化，请刷新后重试。'],
   OPERATION_CONFLICT: [409, '该操作编号已用于其他请求。'],
   SCOPE_CONFLICT: [409, '当前请求无法确定唯一的工厂范围。'],
+  WORKFLOW_CONFLICT: [409, '当前本体状态或待审核差异与操作不匹配。'],
+  WORKFLOW_BUSY: [409, '本体操作仍在处理中，请使用相同的操作编号和请求重试。'],
+  INVALID_MAPPING_BINDING: [409, '映射引用的来源修订、表或列当前不可用。'],
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
@@ -35,6 +39,24 @@ class ApiError extends Error {
 const reject = code => { throw new ApiError(code); };
 const scopeSelectors = ['candidateId', 'releaseId', 'revision', 'plant', 'factory', 'domain', 'domainId', 'roles'];
 const route = (method, tail, permission, action = permission) => ({ method, tail, permission, action });
+const t5Fields = {
+  list: null, workspace: null, diff: null, history: null, artifact: null,
+  import: ['artifact'], edit: ['edit'], editor: [], mapping: ['mapping'], submit: [],
+  review: ['decision', 'reason'], export: []
+};
+const workspacePath = 'ontologies/workspaces';
+const t5Routes = [
+  route('GET', workspacePath, 'ontologies.read', 'list'),
+  route('GET', workspacePath + '/:plant', 'ontologies.read', 'workspace'),
+  route('GET', workspacePath + '/:plant/diff', 'ontologies.read', 'diff'),
+  route('GET', workspacePath + '/:plant/history', 'ontologies.read', 'history'),
+  route('GET', workspacePath + '/:plant/artifacts/:digest', 'ontologies.read', 'artifact'),
+  ...['import', 'edit', 'editor', 'submit', 'export'].map(action =>
+    route('POST', workspacePath + '/:plant/' + action, 'ontologies.write', action)),
+  route('PUT', workspacePath + '/:plant/mapping', 'ontologies.write', 'mapping'),
+  route('POST', workspacePath + '/:plant/review', 'candidates.review', 'review')
+].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':plant', '([A-Z][A-Z0-9_-]{0,31})')
+  .replace(':digest', '([a-f0-9]{64})') + '$') }));
 const maintenance = [
   route('POST', 'preview', 'preview'),
   route('GET', 'manifest', 'manifest'),
@@ -166,10 +188,11 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 }
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
-  registry = loadRegistry(), execute = queryFixture, t4Dependencies } = {}) {
+  registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies } = {}) {
   const { catalog, getManifest } = registry;
   const authenticate = configureIdentity(env, catalog);
   const t4 = configureT4(env, catalog, t4Dependencies);
+  const t5 = configureT5(env, catalog, t4, t5Dependencies);
 
   return createServer(async (req, res) => {
     const requestId = randomUUID();
@@ -229,6 +252,25 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
 
       const path = /^\/v1\/domains\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
+      const ontologyEndpoint = path && t5Routes.find(entry => entry.method === req.method && entry.path.test(path[2]));
+      if (ontologyEndpoint) {
+        const [, domainId, tail] = path;
+        const [, plant, digest] = ontologyEndpoint.path.exec(tail);
+        const { action, permission } = ontologyEndpoint;
+        trace.action = 't5.' + action;
+        trace.domainId = domainId;
+        const plants = plantAccess(grants, domainId, permission);
+        if (!plants.length || (plant && !plants.includes(plant))) reject('FORBIDDEN');
+        if (!t5) reject('NOT_IMPLEMENTED');
+        trace.policyDecision = 'allowed';
+        if (plant) trace.plant = plant;
+        const fields = t5Fields[action];
+        const limit = action === 'import' ? 512 * 1024 : action === 'mapping' ? 128 * 1024 : MAX_BODY;
+        const payload = fields ? await readBody(req, ['operationId', 'expectedRevision', ...fields], limit) : undefined;
+        const result = await t5({ action, domainId, plant, plants, digest, actor: { issuer, subject }, payload,
+          audit: probe => (trace.t4Probes ??= []).push(probe), auditResult: details => { trace.t5 = details; } });
+        return { domainId, ...result };
+      }
       const endpoint = path && maintenance.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (!endpoint) reject('NOT_FOUND');
 

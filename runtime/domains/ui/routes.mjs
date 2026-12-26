@@ -12,6 +12,7 @@ const moduleRoute = /^\/(playground|sources|ontologies|metrics|validation|releas
 const detailRoute = /^\/(sources|ontologies|metrics|releases)\/([a-z0-9.-]{1,128})\/?$/;
 const managedRoute = /^\/sources\/(glue|sop)\/([a-z0-9][a-z0-9.-]{0,63})(?:\/revisions\/([1-9]\d{0,15}))?\/?$/;
 const previewRoute = /^\/releases\/([a-z0-9.-]{1,128})\/preview\/?$/;
+const ontologyWorkspaceRoute = /^\/ontologies\/workspaces\/([A-Z][A-Z0-9_-]{0,31})(?:\/(editor|history)|\/artifacts\/([a-f0-9]{64}))?\/?$/;
 const legacy = new Map(Object.entries({
   playground: 'playground', serve: 'playground', source: 'sources', sources: 'sources',
   artifacts: 'ontologies', ontology: 'ontologies', ontologies: 'ontologies',
@@ -22,6 +23,8 @@ export function parseRoute(pathname) {
   if (pathname === '/') return { module: 'home' };
   const moduleMatch = moduleRoute.exec(pathname);
   if (moduleMatch) return { module: moduleMatch[1] };
+  const workspace = ontologyWorkspaceRoute.exec(pathname);
+  if (workspace) return { module: 'ontologies', plant: workspace[1], view: workspace[2], digest: workspace[3] };
   const managed = managedRoute.exec(pathname);
   if (managed && (managed[1] === 'sop' || !managed[3])) {
     return { module: 'sources', kind: managed[1], id: managed[2], revision: managed[3] };
@@ -58,4 +61,9 @@ export function managedPath(kind, id, domain, revision) {
   const path = '/sources/' + kind + '/' + encodeURIComponent(id) +
     (revision ? '/revisions/' + encodeURIComponent(revision) : '');
   return path + '?' + new URLSearchParams({ domain });
+}
+
+export function ontologyPath(domain, plant, view = '') {
+  return '/ontologies/workspaces/' + encodeURIComponent(plant) + (view ? '/' + view : '') +
+    '?' + new URLSearchParams({ domain });
 }

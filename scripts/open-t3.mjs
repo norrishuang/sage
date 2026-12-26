@@ -13,10 +13,21 @@ const loopback = '127.0.0.1';
 const remoteHost = 'api.domains.sage.internal';
 const region = 'cn-northwest-1';
 const subjects = ['planner-east', 'planner-south', 'editor-east', 'reviewer-east', 'publisher-east', 'data-owner-east', 'admin', 'anonymous'];
-const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, startupTimeout: 60_000, bodyBytes: 8_192,
-  sopBodyBytes: 128 * 1024 };
+const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, t5Timeout: 90_000, startupTimeout: 60_000, bodyBytes: 8_192,
+  sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024 };
 const t4WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/(sources|sops|sources\/[a-z0-9][a-z0-9.-]{0,63}\/scan)$/;
 const t4WriteDomains = new Map([['data-owner-east', ['replenishment']], ['admin', ['replenishment', 'quality']]]);
+const t5Path = /^\/v1\/domains\/([a-z0-9-]+)\/ontologies\/workspaces(?:\/([A-Z][A-Z0-9_-]{0,31})(?:\/(import|edit|editor|mapping|submit|review|export|diff|history|artifacts\/[a-f0-9]{64}))?)?$/;
+
+function allowOntologyWrite(match, method, subject) {
+  const [, domain, plant, action] = match ?? [];
+  const east = domain === 'replenishment' && plant === 'EAST';
+  const south = ['replenishment', 'quality'].includes(domain) && plant === 'SOUTH';
+  const allowedRole = (subject === 'admin' && (east || south)) ||
+    (east && subject === (action === 'review' ? 'reviewer-east' : 'editor-east'));
+  return allowedRole && (method === 'PUT' ? action === 'mapping' :
+    method === 'POST' && ['import', 'edit', 'editor', 'submit', 'review', 'export'].includes(action));
+}
 const responseHeaders = new Set([
   'allow', 'content-type', 'content-encoding', 'content-length', 'content-security-policy',
   'referrer-policy', 'x-content-type-options', 'x-request-id',
@@ -67,28 +78,34 @@ export function proxy(upstreamPort, identity, subject) {
     const path = req.url.split('?')[0];
     const api = path.startsWith('/v1/');
     const post = req.method === 'POST';
+    const write = post || req.method === 'PUT';
     const t4Domain = post && path === req.url && t4WritePath.exec(path)?.[1];
     const t4Write = t4Domain && t4WriteDomains.get(subject)?.includes(t4Domain);
-    if (api && (site !== 'same-origin' || (post && req.headers.origin !== origin))) {
+    const t5 = t5Path.exec(path);
+    const t5Write = path === req.url && allowOntologyWrite(t5, req.method, subject);
+    if (api && (site !== 'same-origin' || (write && req.headers.origin !== origin))) {
       return errorResponse(res, 403, 'FORBIDDEN', '请在同一工作台页面发起操作。');
     }
     if (!(req.method === 'GET' || (!api && req.method === 'HEAD') ||
-        t4Write || (post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path)))) {
+        t4Write || t5Write || (post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path)))) {
       return errorResponse(res, 405, 'METHOD_NOT_ALLOWED', '此工作台入口禁止执行该写入操作。');
     }
     const size = Number(req.headers['content-length'] ?? 0);
-    if (req.headers['transfer-encoding'] || (post ? size < 1 : size !== 0)) {
+    if (req.headers['transfer-encoding'] || (write ? size < 1 : size !== 0)) {
       return errorResponse(res, 400, 'BAD_REQUEST', '请求正文格式无效。');
     }
-    if (size > (t4Write && path.endsWith('/sops') ? limits.sopBodyBytes : limits.bodyBytes)) {
+    const largeBodyLimit = t5Write ? { import: limits.ontologyBodyBytes, mapping: limits.mappingBodyBytes }[t5[3]] :
+      t4Write && path.endsWith('/sops') ? limits.sopBodyBytes : null;
+    const bodyLimit = largeBodyLimit || limits.bodyBytes;
+    if (size > bodyLimit) {
       return errorResponse(res, 413, 'BODY_TOO_LARGE', '请求内容超过长度限制。');
     }
-    if (post && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
+    if (write && !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) {
       return errorResponse(res, 415, 'UNSUPPORTED_MEDIA_TYPE', '请使用 JSON 请求正文。');
     }
 
     const headers = { host: `${remoteHost}:8080` };
-    if (post) {
+    if (write) {
       headers['content-type'] = req.headers['content-type'];
       headers['content-length'] = String(size);
     }
@@ -116,7 +133,7 @@ export function proxy(upstreamPort, identity, subject) {
       reply.on('error', () => res.destroy());
       reply.pipe(res);
     });
-    upstream.setTimeout(t4Write ? limits.t4Timeout : limits.upstreamTimeout, () => upstream.destroy());
+    upstream.setTimeout(t5 ? limits.t5Timeout : t4Write ? limits.t4Timeout : limits.upstreamTimeout, () => upstream.destroy());
     upstream.on('error', () => {
       if (res.headersSent) res.destroy();
       else errorResponse(res, 503, 'UPSTREAM_UNAVAILABLE', '宁夏工作台暂时无法连接，请重试。');

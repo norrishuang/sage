@@ -2,6 +2,7 @@ import { allowedDomains, homeModule, legacyPath, modules, pagePath, parseRoute }
 import { answerView, detailView, domainPicker, domainSection, el, facts, heading, icon, link,
   plantName, problem, recordsFor, roleNames, state } from './views.mjs';
 import { managedSection, managedDetail } from './sources.mjs';
+import { ontologySection, ontologyWorkspace } from './ontologies.mjs';
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
@@ -19,11 +20,11 @@ class RequestError extends Error {
   }
 }
 
-async function api(path, signal, body) {
+async function api(path, signal, body, method = 'POST') {
   const response = await fetch(path, {
     signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
     headers: body ? { accept: 'application/json', 'content-type': 'application/json' } : { accept: 'application/json' },
-    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {})
+    ...(body ? { method, body: JSON.stringify(body) } : {})
   });
   const data = await response.json().catch(() => null);
   if (response.ok && data && typeof data === 'object') return data;
@@ -45,7 +46,7 @@ function renderChrome(route, home) {
     .filter(([module]) => module !== 'preview' && allowedDomains(domains, module).length)
     .map(([module, item]) => {
       const anchor = link(pagePath(module), [icon(item.icon), item.label]);
-      if (module === active) anchor.setAttribute('aria-current', route.id ? 'location' : 'page');
+      if (module === active) anchor.setAttribute('aria-current', route.id || route.plant ? 'location' : 'page');
       return anchor;
     }));
   nav.hidden = !nav.childElementCount;
@@ -103,16 +104,16 @@ async function readScope(module, domains, signal) {
 
 const metadataDescription = {
   sources: '查看 Glue 表的扫描结果和 SOP 的历史条款。',
-  ontologies: '查看生效口径所用的 OWL 本体与 R2RML 映射。',
+  ontologies: '维护工作中的 OWL 本体与 R2RML 映射，查阅生效制品。',
   metrics: '按业务域查看指标口径和 Cube 模型。',
   validation: '查看生效清单关联的校验结果和覆盖范围。',
   releases: '查看生效清单、候选修订与审批证据。'
 };
 
-function sourceActions(route, domain, signal) {
+function domainActions(route, domain, signal) {
   return {
     signal, read: path => api(domainApi(domain, path), signal),
-    write: (path, body) => api(domainApi(domain, path), signal, body),
+    write: (path, body, method) => api(domainApi(domain, path), signal, body, method),
     error: (error, retry) => recover(error, route, retry),
     refresh: () => show({ focus: true }),
     open: href => {
@@ -129,7 +130,7 @@ function readSection(route, domains, results, signal) {
       ? el('section', { class: 'panel' }, el('h2', {}, result.domain.name),
         problem(result.error, () => show()))
       : route.module === 'sources'
-        ? [managedSection(result.domain, result.data, sourceActions(route, result.domain, signal)),
+        ? [managedSection(result.domain, result.data, domainActions(route, result.domain, signal)),
           domainSection('sources', result.domain, result.data)]
         : domainSection(route.module, result.domain, result.data)))];
 }
@@ -153,7 +154,7 @@ async function detailPage(route, results, signal) {
   }
 
   const { domain, data, record } = matches[0];
-  if (kind) return managedDetail(route, domain, record, sourceActions(route, domain, signal));
+  if (kind) return managedDetail(route, domain, record, domainActions(route, domain, signal));
   if (module === 'releases' && record.state === '草稿') {
     data.candidate = await api(domainApi(domain, 'candidates/' + encodeURIComponent(id)), signal);
   }
@@ -326,10 +327,19 @@ async function show({ focus = false } = {}) {
         content = questionPage(route, filtered, signal);
       } else if (route.module === 'preview') {
         content = await previewPage(route, filtered, signal);
+      } else if (route.plant) {
+        if (!selected || !filtered[0].grants.some(grant => modules.ontologies.roles.includes(grant.role) &&
+            grant.plants.includes(route.plant))) throw new RequestError('FORBIDDEN');
+        content = await ontologyWorkspace(route, filtered[0], identity, domainActions(route, filtered[0], signal));
       } else {
-        const results = await readScope(route.module, filtered, signal);
+        const [results, workspaces] = await Promise.all([
+          readScope(route.module, filtered, signal),
+          route.module === 'ontologies' && !route.id && Promise.all(filtered.map(domain =>
+            ontologySection(domain, domainActions(route, domain, signal))))
+        ]);
         if (signal.aborted) return;
         content = route.id ? await detailPage(route, results, signal) : readSection(route, domains, results, signal);
+        if (workspaces) content.splice(2, 0, ...workspaces);
       }
     }
     if (!signal.aborted) main.replaceChildren(...[content].flat(Infinity).filter(Boolean));

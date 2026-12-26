@@ -224,6 +224,22 @@ export function configureT4(env, catalog, { store, probe, now = () => new Date()
       ...schemaDiff(oldColumns, result.columns, permitted.dependencies ?? []) };
   }
 
+  async function mappingSources(scope, bindings, audit) {
+    if (!scope) fail('FORBIDDEN');
+    const { state } = await store.load(scope);
+    return Promise.all(bindings.map(async ({ sourceId, sourceRevision, columns }) => {
+      const entry = state.sources.find(item => item.id === sourceId);
+      const source = entry && publicSource(scope, entry.source);
+      if (!source?.scan.readable || source.sourceRevision !== sourceRevision
+        || columns.some(name => !source.scan.columns.some(column => column.name === name))) fail('INVALID_MAPPING_BINDING');
+      const fresh = await scan(scope, source, entry, audit);
+      if (!fresh.readable || [...fresh.changes.removed, ...fresh.changes.changed].some(({ name }) => columns.includes(name))) {
+        fail('INVALID_MAPPING_BINDING');
+      }
+      return { id: sourceId, database: source.database, table: source.table, columns };
+    }));
+  }
+
   async function writeSource({ entry, actor, operationId, action, binding, expectedSourceRevision, audit }) {
     const { scope } = entry;
     const { id } = binding;
@@ -308,6 +324,7 @@ export function configureT4(env, catalog, { store, probe, now = () => new Date()
     const scopes = (domains.get(domainId) ?? []).filter(scope => plants.includes(scope.plant));
     try {
       if (action === 'sources.read') return await list(scopes);
+      if (action === 't5.mappingSources') return await mappingSources(scopes[0], payload, audit);
       if (action === 'sources.options') return await candidateOptions(scopes, audit);
       if (action === 'sops.revision') {
         if (!matches(resourceId, idPattern) || !isRevision(revision)) fail('BAD_REQUEST');

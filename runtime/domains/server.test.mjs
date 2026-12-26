@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -43,11 +44,11 @@ async function service(t, options = {}) {
   return {
     origin,
     traces,
-    async request(path, { subject, bearer, body, headers = {} } = {}) {
+    async request(path, { subject, bearer, body, headers = {}, method = body === undefined ? 'GET' : 'POST' } = {}) {
       const authenticated = bearer ?? (subject && await token(subject));
       if (authenticated) headers = { ...headers, authorization: 'Bearer ' + authenticated };
       const response = await fetch(origin + path, {
-        method: body === undefined ? 'GET' : 'POST',
+        method,
         headers: body === undefined ? headers : { 'content-type': 'application/json', ...headers },
         body: body === undefined ? undefined : JSON.stringify(body)
       });
@@ -440,4 +441,169 @@ test('T4 SOP revision manifests resolve their own original bytes and clause inde
   fixture.artifacts.set(indexedArtifact, '[]');
   error(await restarted.request(history(1), { subject: 'editor-east' }), 503, 'TOOL_UNAVAILABLE');
   assert.equal((await restarted.request(history(2), { subject: 'editor-east' })).status, 200);
+});
+
+test('T5 connects scoped staging, independent review, fixed-shard export and history', async t => {
+  const fixture = t4Fixture();
+  const domain = '/v1/domains/replenishment';
+  const root = domain + '/ontologies/workspaces';
+  const path = root + '/EAST';
+  const editor = 'editor-east';
+  const reviewer = 'reviewer-east';
+  const project = 't5-unit-project';
+  const authorIri = 'https://example.invalid/users/editor';
+  const reviewerIri = 'https://example.invalid/users/reviewer';
+  const prefix = 'https://example.invalid/t5/';
+  const memory = new Map();
+  const artifacts = new Map();
+  let failArchiveCommit = true;
+  const store = {
+    async load({ plant, project, candidateId }) {
+      return structuredClone(memory.get(plant) ?? { etag: 0, state: { project, candidateId, current: { revision: 0, status: 'draft',
+        author: null, mapping: null, review: null, artifact: null, staged: [], stagedAuthorIri: null, submission: null },
+      history: [], operations: {}, intent: null } });
+    },
+    async save({ plant }, etag, state) {
+      if ((memory.get(plant)?.etag ?? 0) !== etag) return false;
+      if (state.current.status === 'exported' && failArchiveCommit) {
+        failArchiveCommit = false;
+        throw new Error('simulated revision commit timeout');
+      }
+      memory.set(plant, structuredClone({ etag: etag + 1, state }));
+      return true;
+    },
+    async putArtifact({ plant }, kind, digest, bytes) {
+      const key = [plant, kind, digest].join('/');
+      if (artifacts.has(key)) assert.deepEqual(artifacts.get(key), bytes);
+      artifacts.set(key, bytes);
+      return bytes;
+    },
+    async getArtifact({ plant }, kind, digest) {
+      return artifacts.get([plant, kind, digest].join('/'));
+    }
+  };
+  let pending = [];
+  let remoteCalls = 0;
+  let exported = 0;
+  let time = 1;
+  const owl = Buffer.from('<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>');
+  const sha256 = createHash('sha256').update(owl).digest('hex');
+  const add = iri => {
+    pending.push({ id: prefix + 'commit-' + ++remoteCalls, authorIri,
+      additions: [{ subject: iri, predicate: prefix + 'type', object: prefix + 'Class' }], removals: [],
+      patchSha256: createHash('sha256').update(iri).digest('hex') });
+    return { changes: structuredClone(pending) };
+  };
+  const adapter = {
+    browse: async ({ project: selected }) => {
+      assert.equal(selected, project);
+      return { classes: [{ iri: prefix + 'Sample' }], properties: [], relationships: [] };
+    },
+    pending: async () => ({ changes: structuredClone(pending) }),
+    importOntology: async ({ actor }, { bytes, startWrite }) => {
+      assert.equal(actor.subject, editor);
+      assert.ok(Buffer.isBuffer(bytes));
+      await startWrite();
+      add(prefix + 'Imported');
+      throw new Error('simulated response loss');
+    },
+    createClass: async (_context, { iri, startWrite }) => {
+      await startWrite();
+      return add(iri);
+    },
+    review: async ({ actor }, { editor: submitted, changeIds, decision, reviewId, journal, saveJournal }) => {
+      assert.equal(actor.subject, reviewer);
+      assert.equal(submitted.subject, editor);
+      if (!journal) {
+        assert.deepEqual(changeIds, pending.map(change => change.id));
+        await saveJournal({ reviewId, decision, editorIri: authorIri, reviewerIri, changes: pending });
+        pending = [];
+        if (decision === 'approved') throw new Error('simulated failure after approval');
+        return { approvals: [], version: null };
+      }
+      assert.deepEqual(journal.changes.map(change => change.id), changeIds);
+      assert.equal(journal.reviewId, reviewId);
+      return { approvals: [{ id: prefix + 'approval' }], version: { project, versionId: reviewId,
+            shardName: 'version-' + reviewId, repositoryId: 'version-' + reviewId, editable: false } };
+    },
+    exportOntology: async (_context, { version }) => {
+      exported++;
+      assert.equal(version.editable, false);
+      assert.equal(version.shardName, 'version-' + version.versionId);
+      return { bytes: owl, sha256, mediaType: 'application/rdf+xml' };
+    }
+  };
+  const options = { ...fixture.opts, env: { ...fixture.opts.env,
+    SAGE_T5_BUCKET: 'local-t5', SAGE_T5_WORKSPACES_JSON: JSON.stringify([{ domainId: 'replenishment', plant: 'EAST', project }]) },
+    t5Dependencies: { store, adapter, now: () => time, intentMs: 10 } };
+  const firstService = await service(t, options);
+  let { request } = firstService;
+  const get = (suffix = '', subject = editor) => request(path + suffix, { subject });
+  const write = (action, expectedRevision, extra = {}, subject = editor, operationId = action + '-' + expectedRevision) =>
+    request(path + '/' + action, { subject, method: action === 'mapping' ? 'PUT' : 'POST',
+      body: { operationId, expectedRevision, ...extra } });
+
+  error(await request(root, { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  error(await request(root + '/SOUTH', { subject: editor }), 403, 'FORBIDDEN');
+  error(await request(root.replace('replenishment', 'quality'), { subject: editor }), 403, 'FORBIDDEN');
+  assert.equal((await request(root, { subject: editor })).data.workspaces[0].project, project);
+  assert.equal((await get()).data.graph.classes[0].iri, prefix + 'Sample');
+  assert.match((await write('editor', 0)).data.editor.url, /workspaces\/EAST\/editor\?domain=replenishment$/);
+
+  const registered = await request(domain + '/sources', { subject: 'data-owner-east', body: {
+    operationId: 't5-register', sourceBinding: { id: 'inventory-east', ...fixture.binding }
+  } });
+  assert.equal(registered.status, 200);
+  const mapping = {
+    turtle: '@prefix rr: <http://www.w3.org/ns/r2rml#> . <https://example.invalid/map> a rr:TriplesMap; ' +
+      'rr:logicalTable [ rr:tableName "inventory" ]; rr:subjectMap [ rr:template "https://example.invalid/{component_id}" ].',
+    bindings: [{ sourceId: 'inventory-east', sourceRevision: 1, columns: ['component_id'] }]
+  };
+  error(await write('mapping', 0, { mapping: { ...mapping,
+    turtle: mapping.turtle.replace('inventory', 'unauthorized') } }), 409, 'INVALID_MAPPING_BINDING');
+  error(await write('mapping', 0, { mapping: { ...mapping,
+    turtle: mapping.turtle.replace('rr:tableName "inventory"', 'rr:sqlQuery "SELECT * FROM inventory"') } }), 400, 'BAD_REQUEST');
+  const mappingSaved = await write('mapping', 0, { mapping });
+  assert.equal(mappingSaved.data.workspace.mapping.revision, 1);
+  const artifact = { format: 'turtle', text: '<https://example.invalid/t5/Imported> a <http://www.w3.org/2002/07/owl#Class> .' };
+  error(await write('import', 1, { artifact }), 503, 'TOOL_UNAVAILABLE');
+  error(await write('submit', 1), 409, 'WORKFLOW_BUSY');
+  const secondService = await service(t, options);
+  request = secondService.request;
+  time += 10;
+  assert.equal((await write('import', 1, { artifact })).data.workspace.revision, 2);
+  assert.equal(remoteCalls, 1);
+  assert.equal((await write('submit', 2)).data.workspace.status, 'pending_review');
+  assert.equal((await get('/diff', reviewer)).data.diff.commits[0].iri, prefix + 'commit-1');
+  error(await write('review', 3, { decision: 'approved' }), 403, 'FORBIDDEN');
+  error(await write('review', 3, { decision: 'changes_requested' }, reviewer), 400, 'BAD_REQUEST');
+  const returned = await write('review', 3, { decision: 'changes_requested', reason: 'Please fix the class.' }, reviewer);
+  assert.equal(returned.data.workspace.review.reason, 'Please fix the class.');
+  assert.equal((await write('edit', 4, { edit: { kind: 'createClass', iri: prefix + 'Revised' } })).status, 200);
+  assert.equal((await write('submit', 5)).data.workspace.status, 'pending_review');
+  fixture.deny(true);
+  error(await write('review', 6, { decision: 'approved' }, reviewer), 409, 'INVALID_MAPPING_BINDING');
+  fixture.deny(false);
+  error(await write('review', 6, { decision: 'approved' }, reviewer), 503, 'TOOL_UNAVAILABLE');
+  error(await write('export', 6), 409, 'WORKFLOW_BUSY');
+  time += 10;
+  assert.deepEqual((await write('review', 6, { decision: 'approved' }, reviewer)).data.workspace.review.approvalIris,
+    [prefix + 'approval']);
+  error(await write('export', 7), 503, 'TOOL_UNAVAILABLE');
+  const archive = await write('export', 7);
+  assert.equal(archive.data.workspace.artifact.sha256, sha256);
+  assert.equal((await write('export', 7)).data.replayed, true);
+  assert.equal((await write('export', 8)).data.replayed, true);
+  assert.equal(exported, 1);
+  const digest = await get('/artifacts/' + sha256, reviewer);
+  assert.deepEqual(Buffer.from(digest.data.owlBase64, 'base64'), owl);
+  assert.equal(digest.data.revisions[0].mapping.revision, 1);
+  assert.equal(digest.data.mappings[0].turtle, mapping.turtle);
+  assert.equal((await get('/history')).data.history.length, 8);
+  assert.equal((await write('edit', 8, { edit: { kind: 'createClass', iri: prefix + 'NewCycle' } }, 'admin')).status, 200);
+  assert.equal((await write('submit', 9, {}, 'admin')).status, 200);
+  error(await write('review', 10, { decision: 'approved' }, 'admin'), 403, 'FORBIDDEN');
+  const manifest = await request(manifestPath, { subject: editor });
+  assert.equal(manifest.data.releaseId, 'replenishment-2026-12-26.1');
+  assert.ok(!JSON.stringify([...firstService.traces, ...secondService.traces]).includes('Please fix the class.'));
 });

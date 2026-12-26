@@ -1,0 +1,84 @@
+import * as cdk from 'aws-cdk-lib';
+import { aws_s3 as s3, aws_secretsmanager as sm, aws_iam as iam } from 'aws-cdk-lib';
+import { Construct } from 'constructs';
+import { t5Host, t5Port } from './t5-vocbench.js';
+
+export const t5Fixture = {
+  domainId: 'replenishment', plant: 'EAST', candidateId: 'ontology', project: 'sage-t5-replenishment-east',
+  baseIri: 'https://example.invalid/sage/t5/replenishment/east',
+};
+export const t5Users = {
+  editor: { email: 'sage-t5-editor@example.invalid', passwordEnv: 'SAGE_T5_ST_EDITOR_PASSWORD' },
+  reviewer: { email: 'sage-t5-reviewer@example.invalid', passwordEnv: 'SAGE_T5_ST_REVIEWER_PASSWORD' },
+  sealer: { email: 'sage-t5-sealer@example.invalid', passwordEnv: 'SAGE_T5_ST_SEALER_PASSWORD' },
+  bootstrap: { email: 'sage-t5-bootstrap@example.invalid', passwordEnv: 'SAGE_T5_ST_BOOTSTRAP_PASSWORD' },
+};
+type T5User = keyof typeof t5Users;
+const t5ApplicationUsers = ['editor', 'reviewer', 'sealer'] as const;
+const exportName = (name: string) => 'SageT5Credentials:' + name;
+export const t5Arn = (role: T5User) => cdk.Fn.importValue(exportName(role));
+
+export class T5Credentials extends cdk.Stack {
+  constructor(scope: Construct, id: string, props: cdk.StackProps) {
+    super(scope, id, props);
+    for (const role of Object.keys(t5Users) as T5User[]) {
+      const secret = new sm.Secret(this, role, {
+        secretName: 'sage/t5/vocbench/' + role,
+        description: 'Independent SAGE T5 VocBench ' + role + ' identity',
+        generateSecretString: {
+          secretStringTemplate: '{}', generateStringKey: 'password', passwordLength: 48, excludePunctuation: true,
+        },
+        removalPolicy: cdk.RemovalPolicy.RETAIN,
+      });
+      new cdk.CfnOutput(this, role + 'Arn', { value: secret.secretArn, exportName: exportName(role) });
+    }
+
+    const bucket = new s3.Bucket(this, 'Artifacts', {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      enforceSSL: true, versioned: true, encryption: s3.BucketEncryption.S3_MANAGED,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    });
+    new cdk.CfnOutput(this, 'ArtifactBucket', { value: bucket.bucketName, exportName: exportName('Bucket') });
+  }
+}
+
+export function t5UpstreamEnvironment(issuer: string, bootstrap = false) {
+  const roles = bootstrap ? [...t5ApplicationUsers, 'bootstrap'] as const : t5ApplicationUsers;
+  const { baseIri, ...scope } = t5Fixture;
+  return {
+    SAGE_T5_ST_URL: `http://${t5Host}:${t5Port}`,
+    SAGE_T5_ST_PROJECTS_JSON: JSON.stringify([t5Fixture]),
+    SAGE_T5_ST_IDENTITIES_JSON: JSON.stringify([
+      { issuer, subject: 'editor-east', role: 'editor', ...t5Users.editor },
+      { issuer, subject: 'reviewer-east', role: 'reviewer', ...t5Users.reviewer },
+    ]),
+    SAGE_T5_ST_SEALER_JSON: JSON.stringify(t5Users.sealer),
+    SAGE_T5_WORKSPACES_JSON: JSON.stringify([scope]),
+    ...(bootstrap ? { SAGE_T5_ST_BOOTSTRAP_JSON: JSON.stringify(t5Users.bootstrap) } : {}),
+    ...Object.fromEntries(roles.map(role => [
+      `T5_SECRET_ARN_${t5Users[role].passwordEnv}`, t5Arn(role),
+    ])),
+  };
+}
+
+export function t5ServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.IRole) {
+  const bucketName = cdk.Fn.importValue(exportName('Bucket'));
+  const bucket = s3.Bucket.fromBucketName(stack, 'T5ArtifactBucket', bucketName);
+  // The T4 task role is imported as immutable. Manage only this separate policy in SageDomains.
+  const policy = new iam.CfnPolicy(stack, 'T5DomainRuntimePolicy', {
+    policyName: 'sage-t5-domain-runtime',
+    roles: [taskRole.roleName],
+    policyDocument: new iam.PolicyDocument({
+      statements: [
+        new iam.PolicyStatement({
+          actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
+          resources: t5ApplicationUsers.map(t5Arn),
+        }),
+        new iam.PolicyStatement({
+          actions: ['s3:GetObject', 's3:PutObject'], resources: [bucket.arnForObjects('t5/*')],
+        }),
+      ],
+    }),
+  });
+  return { policy, taskEnvironment: { ...t5UpstreamEnvironment(issuer), SAGE_T5_BUCKET: bucketName } };
+}

@@ -13,7 +13,8 @@ function syntheticS3() {
       const existing = objects.get(Key);
       if (command.constructor.name === 'GetObjectCommand') {
         if (!existing) throw error(403);
-        return { Body: { transformToString: async () => existing.bytes }, ETag: existing.etag };
+        return { Body: { transformToString: async () => existing.bytes.toString(),
+          transformToByteArray: async () => Uint8Array.from(Buffer.from(existing.bytes)) }, ETag: existing.etag };
       }
       assert.equal(command.constructor.name, 'PutObjectCommand');
       assert.ok(IfMatch || IfNoneMatch === '*');
@@ -39,6 +40,18 @@ test('S3 state initialization and CAS work without ListBucket and immutable writ
   await store.putArtifact(scope, 'text', 'digest', 'original 中文');
   await assert.rejects(store.putArtifact(scope, 'text', 'digest', 'changed'), /Immutable object/);
   assert.equal(await store.getArtifact(scope, 'text', 'digest'), 'original 中文');
+});
+
+test('S3 stores T5 OWL as immutable binary independently of T4 state', async () => {
+  const { client, store: t4 } = syntheticS3();
+  const store = createS3Store({ bucket: 'private-test', client, prefix: 't5', initialState: () => ({ history: [] }) });
+  const original = Buffer.from([0xff, 0xfe, 0x4f, 0x00]);
+  assert.deepEqual((await store.load(scope)).state, { history: [] });
+  assert.equal((await t4.load(scope)).state.sequence, 0);
+  await store.putArtifact(scope, 'owl', 'digest', original);
+  await store.putArtifact(scope, 'owl', 'digest', Buffer.from(original));
+  await assert.rejects(store.putArtifact(scope, 'owl', 'digest', Buffer.from([0xff, 0xfe, 0x40])), /Immutable object/);
+  assert.deepEqual(await store.getArtifact(scope, 'owl', 'digest'), original);
 });
 
 test('Athena probes every Glue column with fresh bounded aggregate queries and records safe execution evidence', async () => {

@@ -121,6 +121,20 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .sop-clauses li { padding-top: 12px; border-top: 1px solid var(--line); }
 .sop-clauses h3 { margin: 0 0 4px; font-size: 1rem; }
 .sop-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
+.ontology-form { margin-top: 12px; }
+.ontology-form .source-fields + .source-fields { margin-top: 12px; }
+.ontology-form input[type='file'] { min-width: 0; }
+.ontology-form .query-status:empty + button { margin-left: auto; }
+.ontology-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px 14px; }
+.ontology-columns label { display: flex; align-items: flex-start; gap: 7px; margin: 0; overflow-wrap: anywhere; font-weight: 400; }
+.ontology-columns input { flex: none; }
+.ontology-list { list-style: none; padding: 0; margin: 8px 0 12px; }
+.ontology-list li { border-top: 1px solid var(--line); padding: 8px 0; overflow-wrap: anywhere; font-size: .9rem; }
+.ontology-list .facts > div { border: 0; padding: 0; }
+.ontology-code { margin: 0; padding: 12px; background: #f4f8f6; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ontology-commit + .ontology-commit { margin-top: 14px; }
+.ontology-commit h3 { margin: 6px 0; font-size: .9rem; }
+.records a.ontology-history { flex: none; color: var(--teal); font-size: .82rem; }
 @media (max-width: 740px) {
   .layout { display: block; }
   .sidebar { padding: 13px 15px; gap: 10px; }

@@ -19,16 +19,19 @@ export function fail(code) {
   throw new T4Error(code);
 }
 
-export function createS3Store({ bucket, client = new S3Client({ maxAttempts: 2 }) }) {
-  const stateKey = ({ domainId, plant }) => 't4/' + domainId + '/' + plant + '/state.json';
+export function createS3Store({ bucket, client = new S3Client({ maxAttempts: 2 }), prefix = 't4',
+  initialState = () => ({ sequence: 0, sources: [], sops: [], operations: {} }) }) {
+  const stateKey = ({ domainId, plant }) => prefix + '/' + domainId + '/' + plant + '/state.json';
   const artifactKey = ({ domainId, plant }, kind, digest) =>
-    't4/' + domainId + '/' + plant + '/' + kind + '/' + digest + (kind === 'text' ? '.txt' : '.json');
+    prefix + '/' + domainId + '/' + plant + '/' + kind + '/' + digest
+      + ({ text: '.txt', owl: '.owl', mapping: '.ttl' }[kind] ?? '.json');
 
-  async function read(key) {
+  async function read(key, binary = false) {
     const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }), {
       abortSignal: AbortSignal.timeout(5000)
     });
-    return { value: await response.Body.transformToString(), etag: response.ETag };
+    const value = binary ? Buffer.from(await response.Body.transformToByteArray()) : await response.Body.transformToString();
+    return { value, etag: response.ETag };
   }
 
   async function write(key, value, contentType, condition) {
@@ -51,7 +54,7 @@ export function createS3Store({ bucket, client = new S3Client({ maxAttempts: 2 }
       } catch (error) {
         if (![403, 404].includes(error?.$metadata?.httpStatusCode)) throw error;
         // A missing S3 object can return 403 when the role lacks ListBucket.
-        const empty = JSON.stringify({ sequence: 0, sources: [], sops: [], operations: {} });
+        const empty = JSON.stringify(initialState(scope));
         await write(key, empty, 'application/json', { IfNoneMatch: '*' });
         data = await read(key);
       }
@@ -59,14 +62,16 @@ export function createS3Store({ bucket, client = new S3Client({ maxAttempts: 2 }
       return { state: JSON.parse(data.value), etag: data.etag };
     },
     save: (scope, etag, state) => write(stateKey(scope), JSON.stringify(state), 'application/json', { IfMatch: etag }),
-    async putArtifact(scope, kind, digest, value) {
-      const key = artifactKey(scope, kind, digest);
-      const contentType = kind === 'text' ? 'text/plain; charset=utf-8' : 'application/json';
+    async putArtifact(scope, kind, id, value, { keepFirst = false } = {}) {
+      const key = artifactKey(scope, kind, id);
+      const contentType = { text: 'text/plain; charset=utf-8', owl: 'application/rdf+xml', mapping: 'text/turtle; charset=utf-8' }[kind]
+        ?? 'application/json';
       for (let attempt = 0; attempt < 3; attempt++) {
-        if (await write(key, value, contentType, { IfNoneMatch: '*' })) return;
-        // A competing write of the same content may have won.
+        if (await write(key, value, contentType, { IfNoneMatch: '*' })) return value;
+        // A competing write may have created this immutable object.
         try {
-          if ((await read(key)).value === value) return;
+          const existing = (await read(key, Buffer.isBuffer(value))).value;
+          if (keepFirst || (Buffer.isBuffer(value) ? value.equals(existing) : existing === value)) return existing;
           throw new Error('Immutable object contents differ');
         } catch (error) {
           if (![403, 404].includes(error?.$metadata?.httpStatusCode)) throw error;
@@ -74,8 +79,13 @@ export function createS3Store({ bucket, client = new S3Client({ maxAttempts: 2 }
       }
       throw new Error('Immutable object write did not settle');
     },
-    async getArtifact(scope, kind, digest) {
-      return (await read(artifactKey(scope, kind, digest))).value;
+    async getArtifact(scope, kind, id, { missing = false } = {}) {
+      try {
+        return (await read(artifactKey(scope, kind, id), kind === 'owl')).value;
+      } catch (error) {
+        if (missing && [403, 404].includes(error?.$metadata?.httpStatusCode)) return null;
+        throw error;
+      }
     }
   };
 }
