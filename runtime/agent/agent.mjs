@@ -146,7 +146,7 @@ export async function answerQuestion({ question, useModel, plant, query, model }
   }
   const shortage = Math.max(0, demand - available);
   const [bom, qualifications, quotes] = shortage > 0
-    ? await Promise.all([query(queries.bom), query(queries.qualification), query(queries.quotes)])
+    ? [await query(queries.bom), await query(queries.qualification), await query(queries.quotes)]
     : [[], [], []];
   const day = parsed.businessDate;
   const suppliers = quotes.map(quote => {
@@ -205,6 +205,7 @@ function errorResponse(error) {
 export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
   endpoint = process.env.SAGE_SPARQL_URL ?? 'http://localhost:8081/sparql',
   model = (process.env.DEEPSEEK_API_KEY && process.env.DEEPSEEK_MODEL) ? inferComponent : undefined,
+  contextUrl = process.env.SAGE_CONTEXT_URL,
   query = sparql => runSparql(endpoint, sparql), runtime = false, invoke, preview = false,
 } = {}) {
   if (!Object.hasOwn(ids, plant)) throw new Error('Unknown SAGE_PLANT');
@@ -221,11 +222,28 @@ export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
     if (req.method !== 'POST' || (req.url !== path && !previewRequest)) return sendJson(res, 404, { error: '入口不存在。' });
     let result;
     try {
-      const { question, useModel } = await readJson(req);
+      const { question, useModel, previewId } = await readJson(req);
       if (invoke && (!preview || previewRequest)) {
         result = await invoke({ question, useModel: useModel === true });
       } else {
-        const body = await answerQuestion({ question, useModel, plant, query, model });
+        let context;
+        let semanticQuery = query;
+        if (runtime && contextUrl) {
+          const callTool = async (path, payload) => {
+            const response = await fetch(contextUrl + path, {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload), signal: AbortSignal.timeout(100_000),
+            });
+            const value = await response.json();
+            if (!response.ok) throw new HttpError(response.status === 400 ? 400 : 503,
+              value.error ?? '此 Context 暂时无法回答问题。');
+            return value;
+          };
+          context = await callTool('/resolve', { previewId });
+          semanticQuery = async sparql => asRows(await callTool('/query', { id: context.id, query: sparql }));
+        }
+        const body = await answerQuestion({ question, useModel, plant, query: semanticQuery, model });
+        if (context) body.context = context;
         result = { status: 200, body: runtime ? { ...body, backend: 'agentcore' } : body };
       }
     } catch (error) {

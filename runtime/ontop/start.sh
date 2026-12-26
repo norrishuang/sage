@@ -7,5 +7,9 @@ set -eu
 case "$SAGE_AWS_REGION" in cn-north-1|cn-northwest-1) ;; *) exit 2 ;; esac
 export ONTOP_DB_DRIVER=com.simba.athena.jdbc.Driver
 export ONTOP_DB_URL="jdbc:awsathena://AwsRegion=$SAGE_AWS_REGION;Schema=$SAGE_DATABASE;Workgroup=$SAGE_WORKGROUP;S3OutputLocation=$SAGE_OUTPUT;AwsCredentialsProviderClass=com.simba.athena.amazonaws.auth.DefaultAWSCredentialsProviderChain"
-exec /opt/ontop/entrypoint.sh --port 8080 --ontology /opt/ontop/replenishment-ontology.ttl \
-  --mapping /opt/ontop/replenishment.r2rml.ttl --disable-portal-page --lazy
+set -- --port 8080 --ontology /opt/ontop/replenishment-ontology.ttl \
+  --mapping /opt/ontop/replenishment.r2rml.ttl --lazy
+if [ "${SAGE_ONTOP_PORTAL:-false}" != true ]; then
+  set -- "$@" --disable-portal-page
+fi
+exec /opt/ontop/entrypoint.sh "$@"

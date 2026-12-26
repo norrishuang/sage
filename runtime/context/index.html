@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SAGE Context 工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/workbench.js" type="module"></script>
+</head>
+<body>
+  <header>
+    <div class="brand"><span class="mark" aria-hidden="true">S</span><span>SAGE <small>Context 工作台</small></span></div>
+    <span class="region" id="region">AWS 中国区</span>
+  </header>
+  <div class="layout">
+    <aside>
+      <nav aria-label="工作台导航">
+        <a href="#playground">补货问答</a>
+        <a href="#source">数据源</a>
+        <a href="#artifacts">本体与映射</a>
+      </nav>
+      <div class="current"><span>当前发布</span><strong id="current">正在加载</strong></div>
+    </aside>
+    <main>
+      <div class="intro">
+        <h1>Context 工作台</h1>
+        <p>使用已发布的 Context 查询库存、缺口和供应商。维护者可以选择草稿试问。</p>
+      </div>
+      <section id="playground" aria-labelledby="playground-title">
+        <h2 id="playground-title">Playground · 补货问答</h2>
+        <label for="version">使用的 Context</label>
+        <select id="version" disabled><option>正在加载</option></select>
+        <div class="query-head"><label for="query">你想了解什么？</label><div class="query-tools">
+          <button id="saved-query" class="secondary compact" type="button" hidden>上次验证的问题</button>
+          <button id="sample" class="secondary compact" type="button">试试补货示例</button>
+        </div></div>
+        <textarea id="query" rows="3" maxlength="400" placeholder="例如：华东工厂组件 A 未来七天缺多少件？哪家供应商符合补货要求？"></textarea>
+        <label class="hint"><input id="model" type="checkbox"> 使用 DeepSeek 识别组件别称（仅将问题文本发给外部模型）</label>
+        <div class="actions">
+          <button id="run" type="button" disabled>发送问题</button>
+          <button id="publish" type="button" class="secondary" disabled>发布所选版本</button>
+        </div>
+        <p class="message" id="query-message" role="status"></p>
+        <div id="query-result" class="results" aria-live="polite"></div>
+      </section>
+      <section id="source" aria-labelledby="source-title">
+        <div class="section-head"><div><h2 id="source-title">Glue 数据源</h2><p id="source-info">正在读取目录和表结构。</p></div><button id="refresh" class="secondary" type="button">刷新目录</button></div>
+        <label for="database">数据库</label>
+        <select id="database" disabled><option>正在加载</option></select>
+        <fieldset>
+          <legend>允许映射的业务表</legend>
+          <div id="source-tables"></div>
+        </fieldset>
+        <p class="message" id="source-message" role="status"></p>
+      </section>
+      <section id="artifacts" aria-labelledby="artifact-title">
+        <h2 id="artifact-title">本体与映射</h2>
+        <form id="upload">
+          <label for="context-name">Context 名称</label>
+          <input id="context-name" required maxlength="80" placeholder="例如 补货语义">
+          <div class="files">
+            <div><label for="ontology">OWL 本体</label><input id="ontology" required type="file" accept=".ttl,text/turtle"></div>
+            <div><label for="mapping">R2RML 映射</label><input id="mapping" required type="file" accept=".ttl,text/turtle"></div>
+          </div>
+          <p class="hint">支持 Turtle。映射中的表和列须匹配所选 Glue 表。</p>
+          <button id="upload-button" type="submit" disabled>验证文件并保存草稿</button>
+          <p class="message" id="upload-message" role="status"></p>
+        </form>
+      </section>
+
+    </main>
+  </div>
+</body>
+</html>

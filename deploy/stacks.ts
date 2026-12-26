@@ -5,7 +5,7 @@ import { aws_athena as athena, aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
 
-const db = 'replenishment_poc';
+export const db = 'replenishment_poc';
 
 export class SageData extends cdk.Stack {
   readonly bucket: s3.Bucket;
@@ -60,10 +60,12 @@ export class SageData extends cdk.Stack {
     })) new cdk.CfnOutput(this, key, { value });
   }
 
-  grantQuery(role: iam.IRole) {
+  grantQuery(role: iam.IRole, { table, workgroup = this.workgroup.name }: { table?: string; workgroup?: string } = {}) {
     const resource = (service: string, type: string, name: string) =>
       this.formatArn({ service, resource: type, resourceName: name,
         arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME });
+    const dataPrefix = table ? 'data/' + table + '/*' : 'data/*';
+    const resultsPrefix = 'results/' + workgroup + '/*';
     role.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['lakeformation:GetDataAccess'], resources: ['*'],
       conditions: { StringEquals: { 'aws:RequestedRegion': this.region } },
@@ -71,7 +73,7 @@ export class SageData extends cdk.Stack {
     role.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['athena:StartQueryExecution', 'athena:StopQueryExecution', 'athena:GetQueryExecution',
         'athena:GetQueryResults', 'athena:GetQueryResultsStream', 'athena:GetWorkGroup'],
-      resources: [resource('athena', 'workgroup', this.workgroup.name)],
+      resources: [resource('athena', 'workgroup', workgroup)],
     }));
     role.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['athena:GetDataCatalog', 'athena:GetDatabase', 'athena:GetTableMetadata', 'athena:ListTableMetadata'],
@@ -81,7 +83,7 @@ export class SageData extends cdk.Stack {
       actions: ['glue:GetDatabase', 'glue:GetTable', 'glue:GetTables', 'glue:GetPartitions',
         'glue:GetPartition', 'glue:BatchGetPartition'],
       resources: [this.formatArn({ service: 'glue', resource: 'catalog' }),
-        resource('glue', 'database', db), resource('glue', 'table', db + '/*')],
+        resource('glue', 'database', db), resource('glue', 'table', db + '/' + (table ?? '*'))],
     }));
     role.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['s3:GetBucketLocation', 's3:ListBucketMultipartUploads'],
@@ -89,24 +91,32 @@ export class SageData extends cdk.Stack {
     }));
     role.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['s3:ListBucket'], resources: [this.bucket.bucketArn],
-      conditions: { StringLike: { 's3:prefix': ['data/*', 'results/sage-query/*'] } },
+      conditions: { StringLike: { 's3:prefix': [dataPrefix, resultsPrefix] } },
     }));
     role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject'], resources: [this.bucket.arnForObjects('data/*')],
+      actions: ['s3:GetObject'], resources: [this.bucket.arnForObjects(dataPrefix)],
     }));
     role.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['s3:GetObject', 's3:PutObject', 's3:AbortMultipartUpload', 's3:ListMultipartUploadParts'],
-      resources: [this.bucket.arnForObjects('results/sage-query/*')],
+      resources: [this.bucket.arnForObjects(resultsPrefix)],
     }));
   }
 }
 
 export class SageRuntime extends cdk.Stack {
+  readonly vpc: ec2.Vpc;
+  readonly contextAgent?: { security: ec2.SecurityGroup; arn: string; endpoint: string };
+  readonly sessionSecurity?: ec2.SecurityGroup;
+
   constructor(scope: Construct, id: string, props: cdk.StackProps, data: SageData) {
     super(scope, id, props);
     const ingressCidr = this.node.tryGetContext('ingressCidr') as string | undefined;
     const certificateArn = this.node.tryGetContext('certificateArn') as string | undefined;
     const sessionAccess = this.node.tryGetContext('sessionAccess') === 'true';
+    const ontopPortal = this.node.tryGetContext('ontopPortal') === 'true';
+    if (ontopPortal && !sessionAccess) {
+      throw new Error('ontopPortal requires sessionAccess.');
+    }
     const agentCoreMode = this.node.tryGetContext('agentCoreMode') as string | undefined;
     if (agentCoreMode && !['preview', 'active'].includes(agentCoreMode)) {
       throw new Error('agentCoreMode must be preview or active.');
@@ -120,7 +130,7 @@ export class SageRuntime extends cdk.Stack {
       throw new Error('Provide both deepSeekModel and deepSeekSecretArn, or leave both unset for fixed QA.');
     }
 
-    const vpc = new ec2.Vpc(this, 'Network', { maxAzs: 2, natGateways: 1 });
+    const vpc = this.vpc = new ec2.Vpc(this, 'Network', { maxAzs: 2, natGateways: 1 });
     vpc.addGatewayEndpoint('S3Endpoint', { service: ec2.GatewayVpcEndpointAwsService.S3 });
     const cluster = new ecs.Cluster(this, 'Cluster', {
       vpc, defaultCloudMapNamespace: { name: 'sage.internal' },
@@ -172,6 +182,7 @@ export class SageRuntime extends cdk.Stack {
     ontop.container.addEnvironment('SAGE_WORKGROUP', data.workgroup.name);
     ontop.container.addEnvironment('SAGE_DATABASE', db);
     ontop.container.addEnvironment('SAGE_OUTPUT', data.bucket.s3UrlForObject('results/sage-query/'));
+    if (ontopPortal) ontop.container.addEnvironment('SAGE_ONTOP_PORTAL', 'true');
     const agent = task('Agent', 'runtime/agent', 'Dockerfile', 512, 256);
     agent.container.addEnvironment('SAGE_SPARQL_URL', 'http://ontop.sage.internal:8080/sparql');
     if (modelSecretArn && model) {
@@ -264,6 +275,7 @@ export class SageRuntime extends cdk.Stack {
           } },
           EnvironmentVariables: {
             SAGE_HOST_MODE: 'agentcore',
+            ...(this.node.tryGetContext('contextWorkbench') === 'true' ? { SAGE_CONTEXT_URL: 'http://workbench.context.sage.internal:8083' } : {}),
             SAGE_SPARQL_URL: 'http://ontop.sage.internal:8080/sparql',
             ...(model ? { SAGE_MODEL_RELAY_URL: 'http://model-relay.sage.internal:8081/intent' } : {}),
           },
@@ -291,6 +303,7 @@ export class SageRuntime extends cdk.Stack {
       });
       endpoint.node.addDependency(runtimeLogs);
       const runtimeArn = runtime.getAtt('AgentRuntimeArn').toString();
+      this.contextAgent = { security: runtimeSg, arn: runtimeArn, endpoint: endpoint.getAtt('AgentRuntimeEndpointArn').toString() };
       agent.definition.taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
         actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [runtimeArn, endpoint.getAtt('AgentRuntimeEndpointArn').toString()],
       }));
@@ -317,10 +330,15 @@ export class SageRuntime extends cdk.Stack {
       port: 8080, targets: [agentService], healthCheck: { path: '/health' },
     });
     if (sessionAccess) {
-      const connectorSg = taskSg('SessionSecurity');
+      const connectorSg = this.sessionSecurity = taskSg('SessionSecurity');
       connectorSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
       connectorSg.addEgressRule(lbSg, ec2.Port.tcp(port));
       lbSg.addIngressRule(connectorSg, ec2.Port.tcp(port));
+      if (ontopPortal) {
+        connectorSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
+        ontopSg.addIngressRule(connectorSg, ec2.Port.tcp(8080));
+        new cdk.CfnOutput(this, 'OntopPortalHost', { value: 'ontop.sage.internal' });
+      }
       const connector = new ec2.Instance(this, 'SessionConnector', {
         vpc, securityGroup: connectorSg, vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
         instanceType: new ec2.InstanceType('t3.micro'),

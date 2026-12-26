@@ -63,7 +63,21 @@ bash scripts/open-web.sh
 2. 改为 `-c agentCoreMode=active` 并部署。运行 `node scripts/smoke.mjs http://127.0.0.1:8080 --model --agentcore` 和不带 `--model` 的对应命令。验收检查 `backend=agentcore`，且自然语言问题须返回 `modelStatus=used`。
 3. 在网页勾选允许发送合成问题给 DeepSeek，输入“华东工厂第一种组件的补货缺口是多少？请给出审批规程。”核对库存、两个成品、供应商报价与 SOP。验收同时覆盖零缺口和跨工厂拒绝。
 
-## 5. 回收 POC
+## 5. 通过 SSM 使用 Ontop Portal
+
+保留运行栈现有的模型、AgentCore 和数据授权参数，另加 `-c sessionAccess=true -c ontopPortal=true` 并重新部署。Portal 使用现有私网 SSM 连接器。持有该连接器端口转发权限的操作者可以用 Ontop 的读取权限直接查询示例表。SAGE 问答的工厂限制在问答入口执行，因此只把连接器会话权限授予允许查看全部示例数据的操作者。
+
+```bash
+bash scripts/open-ontop.sh
+```
+
+保持会话开启，在浏览器打开 `http://127.0.0.1:8081/`。可通过脚本参数改用其他本地端口。将此前的部署参数中的 `ontopPortal` 改为 `false` 后重新部署，即可关闭 Portal 并移除从连接器到 Ontop 的访问规则。 [Ontop Portal 与 SPARQL 接口](https://ontop-vkg.org/guide/cli.html#ontop-endpoint)
+
+## 6. 部署本体治理与指标服务
+
+需要验证本体协作、SHACL 或共享指标时，按[云上扩展运行手册](../extensions/README.md)部署可选堆栈 `SageExtensions`。该栈沿用本节的基础栈部署参数和 SSM 连接器，并为扩展应用提供私网容器、EFS 和独立的 Athena 指标工作组。
+
+## 7. 回收 POC
 
 先关闭 SSM 会话，按实际部署时的 CDK context 回收 `SageRuntime` 和 `SageData`。S3 数据桶和 Glue 数据库被 CDK 保留。记录桶和库名，按保留政策处理数据、表和孤立目录。销毁后再次部署前，先处理同名 Glue 数据库，或按 CloudFormation 支持的方式导入保留资源。运行栈使用 30 天日志保留期，CDK bootstrap 资产独立管理。
 

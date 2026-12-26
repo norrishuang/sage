@@ -1,0 +1,59 @@
+:root { color-scheme: light; font: 15px/1.55 Inter, "PingFang SC", "Microsoft Yahei", system-ui, sans-serif; color: #172425; background: #f4f7f6; --ink: #172425; --muted: #526463; --line: #d8e3e0; --accent: #12614d; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { border-bottom: 1px solid var(--line); background: #fff; display: flex; align-items: center; justify-content: space-between; min-height: 70px; padding: 12px max(calc((100% - 1190px) / 2), 24px); gap: 16px; }
+.brand { display: flex; gap: 12px; align-items: center; font-size: 17px; font-weight: 750; white-space: nowrap; }
+.brand small { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+.mark { background: #133b32; color: #fff; border-radius: 9px; display: grid; place-items: center; width: 35px; height: 35px; }
+.region { color: var(--muted); font-size: 13px; }
+.layout { max-width: 1190px; margin: auto; display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 44px; padding: 34px 18px 55px; }
+aside { position: sticky; top: 22px; align-self: start; margin-top: 12px; }
+nav { display: grid; gap: 6px; }
+nav a { color: var(--ink); font-weight: 620; text-decoration: none; border-radius: 8px; padding: 9px 12px; }
+nav a:hover, nav a:focus-visible { background: #e2efe9; }
+.current { border-top: 1px solid var(--line); margin: 20px 12px 0; padding-top: 14px; display: grid; gap: 5px; overflow-wrap: anywhere; }
+.current span, section p, .hint { color: var(--muted); }
+.current strong { color: var(--accent); }
+.intro { margin: 0 0 23px; }
+h1 { font-size: clamp(25px, 4vw, 38px); margin: 0 0 4px; letter-spacing: -.025em; }
+h2 { font-size: 20px; margin: 0 0 6px; }
+p { margin: 0 0 11px; }
+section { background: #fff; border: 1px solid var(--line); border-radius: 13px; margin: 0 0 17px; padding: 22px; scroll-margin-top: 20px; }
+.section-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+label, legend { display: block; font-weight: 650; margin-bottom: 5px; }
+input, button, textarea, select { font: inherit; }
+input:not([type="checkbox"]), textarea, select { width: 100%; min-width: 0; border: 1px solid #bdceca; border-radius: 8px; background: #fff; color: var(--ink); padding: 8px 10px; }
+select:disabled { background: #f4f7f6; }
+fieldset { border: 0; padding: 0; margin: 16px 0 0; }
+details { border: 1px solid var(--line); border-radius: 8px; margin-top: 7px; padding: 6px 10px; }
+summary { cursor: pointer; }
+summary code { margin: 0 10px; overflow-wrap: anywhere; }
+summary span, .hint { font-size: 13px; color: var(--muted); }
+details ul { columns: 2; color: var(--muted); overflow-wrap: anywhere; }
+.files { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 15px 0 8px; }
+button { cursor: pointer; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent); color: #fff; padding: 8px 14px; font-weight: 650; white-space: nowrap; }
+button:hover:not(:disabled) { filter: brightness(.87); }
+button:disabled { cursor: default; opacity: .47; }
+button.secondary { background: #fff; color: var(--accent); }
+button.compact { padding: 4px 9px; font-size: 13px; }
+.query-head, .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
+.query-head { justify-content: space-between; margin-bottom: 6px; }
+.query-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+textarea, .results td, code { font-family: "IBM Plex Mono", ui-monospace, monospace; }
+textarea { resize: vertical; background: #f8fbfa; }
+.message { margin-top: 10px; margin-bottom: 6px; min-height: 1em; }
+.message[data-error="true"] { color: #a02431; }
+.results { overflow: auto; margin-bottom: 10px; }
+.results table { width: 100%; border-collapse: collapse; text-align: left; }
+.results th, .results td { padding: 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.results th { background: #eaf3ef; }
+:focus-visible { outline: 2px solid #298f73; outline-offset: 2px; }
+@media (max-width: 760px) {
+  .layout { display: block; padding-top: 10px; }
+  aside { position: static; display: flex; flex-wrap: wrap; align-items: center; margin-bottom: 15px; gap: 6px; }
+  nav { display: flex; flex-wrap: wrap; }
+  .current { border-top: 0; padding: 0; margin: 0 12px; }
+  header { padding: 10px 14px; }
+  section { padding: 15px; }
+  .files { grid-template-columns: 1fr; }
+}
