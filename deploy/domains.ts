@@ -6,6 +6,7 @@ import {
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
 import { t5RuntimeImage } from './t5-runtime.js';
+import { t7Port } from './t7-data.js';
 
 export type OidcConfiguration = {
   issuer: string;
@@ -24,6 +25,7 @@ interface DomainServiceProps {
   t4?: { taskEnvironment: Record<string, string>; taskRole: iam.IRole };
   t5?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
   t6?: { taskEnvironment: Record<string, string>; rdf4jSecurityGroupId: string };
+  t7?: { taskEnvironment: Record<string, string>; cubeSecurityGroupId: string };
 }
 
 export class DomainService extends Construct {
@@ -40,6 +42,7 @@ export class DomainService extends Construct {
       ...props.t4?.taskEnvironment,
       ...props.t5?.taskEnvironment,
       ...props.t6?.taskEnvironment,
+      ...props.t7?.taskEnvironment,
       PORT: String(DomainService.port),
       SAGE_OIDC_ISSUER: oidc.issuer,
       SAGE_OIDC_AUDIENCE: oidc.audience,
@@ -62,6 +65,9 @@ export class DomainService extends Construct {
         allowAllOutbound: false,
       });
       this.securityGroup.connections.allowTo(rdf4j, ec2.Port.tcp(8080));
+    }
+    if (props.t7) {
+      this.securityGroup.addEgressRule(ec2.Peer.securityGroupId(props.t7.cubeSecurityGroupId), ec2.Port.tcp(t7Port));
     }
 
     this.logGroup = new logs.LogGroup(this, 'Logs', {

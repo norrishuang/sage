@@ -6,6 +6,7 @@ import {
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { t6Table } from './t6-data.js';
+import { t7Table } from './t7-data.js';
 
 const databaseName = 'sage_t4_replenishment';
 const tableName = 'inventory';
@@ -16,7 +17,7 @@ const demandColumn = 'net_demand_7d_units';
 
 const exportName = (name: string) => 'SageT4Data:' + name;
 
-export function t4ServiceConfig(scope: Construct, enableT6 = false) {
+export function t4ServiceConfig(scope: Construct, enableT6 = false, enableT7 = false) {
   const taskRole = iam.Role.fromRoleArn(scope, 'T4TaskRole', cdk.Fn.importValue(exportName('ProbeRoleArn')), {
     mutable: false,
   });
@@ -40,6 +41,13 @@ export function t4ServiceConfig(scope: Construct, enableT6 = false) {
           ...t6Table, dependencies: [{ kind: 'mapping', id: 'ontology', columns: [
             'qualification_id', 'valid_from', 'valid_to',
           ] }],
+        }] : []), ...(enableT7 ? [{
+          ...t7Table, dependencies: [
+            { kind: 'metric', id: 'inventory.shortage_units', columns: ['stock_units', 'demand_units'] },
+            { kind: 'metric', id: 'inventory.shortage_components', columns: ['stock_units', 'demand_units', 'component_id'] },
+            { kind: 'metric', id: 'inventory.available_units', columns: ['stock_units', 'scheduled_receipt_units'] },
+            { kind: 'metric', id: 'inventory.demand_units', columns: ['demand_units'] },
+          ],
         }] : [])],
       }]),
     },

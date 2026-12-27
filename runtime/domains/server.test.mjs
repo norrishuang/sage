@@ -5,6 +5,8 @@ import { before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { checkManifest, loadRegistry, queryFixture } from './registry.mjs';
 import { createApp } from './server.mjs';
+import { configureT4 } from './t4.mjs';
+import { configureT7 } from './t7.mjs';
 import { allowedDomains, homeModule, legacyPath, parseRoute } from './ui/routes.mjs';
 
 const issuer = 'https://unit-fixture.sage.invalid';
@@ -793,4 +795,163 @@ test('T6 scopes quality batches, retains reports, and blocks stale or unqualifie
     body: { operationId: 't6-rescan', expectedSourceRevision: 1 } })).status, 200);
   error(await publish(), 409, 'VALIDATION_STALE');
   assert.equal((await run('new-source-revision', 7)).data.report.error.code, 'SOURCE_UNAVAILABLE');
+});
+
+test('T7 shares pinned Cube results across planner and BI, keeps drafts separate, and fails closed', async t => {
+  const fixture = t4Fixture();
+  const registry = loadRegistry();
+  const active = registry.getManifest('replenishment-2026-12-26.1');
+  const draft = registry.getManifest('replenishment-draft.1');
+  const revision = '7'.repeat(64);
+  const draftRevision = '8'.repeat(64);
+  const current = { id: active.scope.snapshotId, dataAsOf: active.scope.dataAsOf };
+  const older = { id: 'east-2026-06-14', dataAsOf: '2026-06-14T01:00:00.000Z' };
+  fixture.change(['inventory_snapshot_id', 'snapshot_id', 'plant_id', 'component_id', 'snapshot_at_utc',
+    'stock_units', 'demand_units', 'scheduled_receipt_units'].map(name => t4Column(name)));
+  const calls = [];
+  const makeRow = ({ component, stock, available = stock, demand, shortage, affected, count = 1 }) => ({
+    'inventory.plant': 'EAST', ...(component ? { 'inventory.component': component } : {}),
+    'inventory.stock_units': String(stock), 'inventory.available_units': String(available),
+    'inventory.demand_units': String(demand), 'inventory.shortage_units': String(shortage),
+    'inventory.shortage_components': String(affected), 'inventory.record_count': String(count)
+  });
+
+  let corrupt;
+  const fetcher = async (url, options) => {
+    const [, sentRevision] = /\/v1\/revisions\/([a-f0-9]+)\/load$/.exec(url);
+    assert.equal(url, 'http://cube.internal:14000/v1/revisions/' + sentRevision + '/load');
+    assert.equal(options.redirect, 'error');
+    const { requestId, ...scope } = JSON.parse(options.body);
+    assert.match(requestId, /^[a-f0-9-]{36}$/);
+    calls.push({ scope, requestId, sentRevision });
+    const isDraft = sentRevision === draftRevision;
+    const a = { component: 'A', stock: 80, available: isDraft ? 120 : 80, demand: 120, shortage: isDraft ? 0 : 40,
+      affected: isDraft ? 0 : 1 };
+    const b = { component: 'B', stock: 35, demand: 35, shortage: 0, affected: 0 };
+    const summary = scope.snapshotId === older.id ? { stock: 0, demand: 500, shortage: 500, affected: 1 }
+      : { stock: 115, available: a.available + 35, demand: 155, shortage: a.shortage, affected: a.affected, count: 2 };
+    const data = scope.groupBy === 'plant' ? [makeRow(summary)]
+      : [a, b].filter(row => !scope.component || row.component === scope.component).map(makeRow);
+    const response = { revision: sentRevision, modelDigest: sentRevision, source: { ...fixture.binding }, scope, data };
+    const header = corrupt?.(response) ?? sentRevision;
+    return Response.json(response, { headers: { 'X-Cube-Model-Revision': header } });
+  };
+  const configuredEnv = { ...fixture.opts.env,
+    SAGE_T7_CUBE_URL: 'http://cube.internal:14000', SAGE_T7_BINDINGS_JSON: JSON.stringify([{
+      domainId: active.domainId, plant: 'EAST', sourceId: 'inventory-t7-east', ...fixture.binding,
+      modelRevision: revision, definitionDigest: active.cubeModel.sha256,
+      draftModelRevision: draftRevision, draftDefinitionDigest: draft.cubeModel.sha256,
+      defaultSnapshotId: current.id, snapshots: [current, older]
+    }]) };
+  const { request, traces } = await service(t, { ...fixture.opts, env: configuredEnv, t7Dependencies: { fetcher } });
+  const get = (tail, subject = 'planner-east') => request(t4Path + '/metrics' + tail, { subject });
+  const query = (body, { subject = 'planner-east', draft = false, headers } = {}) =>
+    request(t4Path + '/metrics' + (draft ? '/draft/query' : '/query'), { body, subject, headers });
+  const catalog = (await get('')).data;
+  assert.deepEqual(catalog.catalog.scopes, [{
+    plant: 'EAST', defaultSnapshotId: current.id, snapshots: [current, older], modelRevision: revision, availableBasis: 'stock'
+  }]);
+  assert.equal(catalog.canPreviewDraft, false);
+  assert.equal((await get('', 'metric-owner-east')).data.canPreviewDraft, true);
+  const draftCatalog = (await get('/draft', 'metric-owner-east')).data;
+  assert.equal(draftCatalog.catalog.scopes[0].modelRevision, draftRevision);
+  assert.equal(draftCatalog.catalog.scopes[0].availableBasis, 'stock-and-scheduled-receipts');
+  error(await get('/draft'), 403, 'FORBIDDEN');
+  error(await query({}, { subject: 'bi-east', draft: true }), 403, 'FORBIDDEN');
+  error(await query({}, { subject: 'planner-south' }), 403, 'FORBIDDEN');
+  error(await query({}, { subject: 'data-owner-east' }), 403, 'FORBIDDEN');
+  error(await request('/v1/ask', { subject: 'bi-east', body: { question: east } }), 403, 'FORBIDDEN');
+  error(await query({ plant: 'SOUTH' }, { headers: { 'X-Sage-Role': 'admin', 'X-Sage-Plant': 'SOUTH' } }), 403, 'FORBIDDEN');
+  error(await query({ plant: 'SOUTH' }, { subject: 'admin' }), 409, 'NO_ACTIVE_RELEASE');
+  error(await query({ snapshotId: 'undisclosed-snapshot' }), 404, 'NOT_FOUND');
+  error(await query({ component: 'A' }), 400, 'BAD_REQUEST');
+  error(await query({ groupBy: ['plant'] }), 400, 'BAD_REQUEST');
+  error(await query({ groupBy: 'component', component: 'A,B' }), 400, 'BAD_REQUEST');
+  error(await query({ measures: ['inventory.shortage_units'] }), 400, 'BAD_REQUEST');
+  error(await query({ candidateId: 'replenishment-draft' }), 403, 'FORBIDDEN');
+  error(await query({ revision: draftRevision }), 403, 'FORBIDDEN');
+  error(await query({}), 503, 'METRICS_SOURCE_UNAVAILABLE');
+  assert.deepEqual(calls, []);
+  const registered = await request(t4Path + '/sources', { subject: dataOwner, body: {
+    operationId: 't7-register', sourceBinding: { id: 'inventory-t7-east', ...fixture.binding }
+  } });
+  assert.equal(registered.status, 200);
+  const planner = (await query({})).data;
+  const bi = (await query({}, { subject: 'bi-east', headers: { 'X-Cube-Model-Revision': draftRevision } })).data;
+  assert.equal(planner.status, 'answered');
+  assert.deepEqual(planner.rows, [{ plant: 'EAST', stockUnits: 115, availableUnits: 115, demandUnits: 155,
+    shortageUnits: 40, shortageComponents: 1 }]);
+  assert.deepEqual(bi.rows, planner.rows);
+  assert.deepEqual(bi.provenance, planner.provenance);
+  assert.equal(planner.provenance.definitionReleaseId, active.releaseId);
+  assert.equal(planner.provenance.definitionContentSha256, active.contentSha256);
+  assert.equal(planner.provenance.source.id, registered.data.source.id);
+  assert.equal(planner.provenance.source.revision, 1);
+  assert.match(planner.provenance.source.sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(calls[0], { requestId: planner.requestId, sentRevision: revision,
+    scope: { plant: 'EAST', snapshotId: current.id, snapshotAt: current.dataAsOf, groupBy: 'plant' } });
+  const t4 = configureT4(configuredEnv, registry.catalog, fixture.opts.t4Dependencies);
+  const tool = configureT7(configuredEnv, registry, t4, { fetcher });
+  const identity = { domainId: active.domainId, plant: 'EAST', snapshotId: current.id, requestId: planner.requestId };
+  const grant = { domainId: active.domainId, plants: ['EAST'] };
+  const agent = { ...identity, grants: [{ ...grant, role: 'planner' }] };
+  const agentResult = await tool.runAgentTool(agent, {});
+  assert.deepEqual(agentResult.rows, planner.rows);
+  assert.deepEqual(agentResult.provenance, planner.provenance);
+  await assert.rejects(tool.runAgentTool(agent, { snapshotId: older.id }), { code: 'BAD_REQUEST' });
+  await assert.rejects(tool.runAgentTool({ ...identity, grants: [{ ...grant, role: 'bi_reader' }] }, {}), { code: 'FORBIDDEN' });
+  const unbound = configureT7(configuredEnv, { ...registry, getManifest: () => draft }, t4, { fetcher });
+  await assert.rejects(unbound.runAgentTool(agent, {}), { code: 'NO_ACTIVE_RELEASE' });
+
+  const detail = (await query({ groupBy: 'component' })).data;
+  assert.equal(detail.rows.length, 2);
+  assert.deepEqual(detail.rows[0], { plant: 'EAST', component: 'A', stockUnits: 80, availableUnits: 80,
+    demandUnits: 120, shortageUnits: 40, shortageComponents: 1 });
+  assert.equal(detail.rows[1].component, 'B');
+  assert.equal(detail.rows[1].shortageUnits, 0);
+  assert.deepEqual(detail.provenance, planner.provenance);
+  const empty = (await query({ groupBy: 'component', component: 'Z' })).data;
+  assert.equal(empty.status, 'no_records');
+  assert.deepEqual(empty.rows, []);
+  assert.deepEqual(empty.provenance, planner.provenance);
+  const historical = (await query({ snapshotId: older.id })).data;
+  assert.equal(historical.rows[0].shortageUnits, 500);
+  assert.equal(historical.dataAsOf, older.dataAsOf);
+  const drafted = (await query({ groupBy: 'component', component: 'A' }, { subject: 'editor-east', draft: true })).data;
+  assert.equal(drafted.view, 'draft');
+  assert.equal(drafted.rows[0].availableUnits, 120);
+  assert.equal(drafted.rows[0].shortageUnits, 0);
+  assert.equal(drafted.provenance.modelRevision, draftRevision);
+  assert.equal(drafted.provenance.definitionReleaseId, draft.releaseId);
+  assert.equal((await query({})).data.rows[0].shortageUnits, 40);
+  assert.deepEqual(traces.find(trace => trace.requestId === planner.requestId).metrics, {
+    view: 'published', modelRevision: revision, modelDigest: revision,
+    definitionReleaseId: active.releaseId, definitionContentSha256: active.contentSha256, sourceId: 'inventory-t7-east',
+    sourceRevision: 1, sourceSha256: planner.provenance.source.sha256
+  });
+
+  for (const change of [
+    () => draftRevision,
+    response => { response.modelDigest = draftRevision; },
+    response => { response.source.table = 'another_inventory'; },
+    response => { response.scope.snapshotId = older.id; },
+    response => { response.data[0]['inventory.plant'] = 'SOUTH'; },
+    response => { response.data[0]['inventory.shortage_units'] = null; },
+    response => { delete response.data[0]['inventory.record_count']; },
+    response => { response.data.push(response.data[0]); }
+  ]) {
+    corrupt = change;
+    error(await query({}), 503, 'TOOL_UNAVAILABLE');
+  }
+  corrupt = null;
+  fixture.deny(true);
+  const revoked = await request(t4Path + '/sources/inventory-t7-east/scan', { subject: dataOwner,
+    body: { operationId: 't7-revoked', expectedSourceRevision: 1 } });
+  assert.equal(revoked.data.source.scan.readable, false);
+  const count = calls.length;
+  error(await query({}), 503, 'METRICS_SOURCE_UNAVAILABLE');
+  assert.equal(calls.length, count);
+  const existing = (await request('/v1/ask', { subject: 'planner-east', body: { question: east } })).data;
+  assert.equal(existing.mode, 'fixture');
+  assert.equal(existing.releaseId, active.releaseId);
 });

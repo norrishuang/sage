@@ -159,6 +159,7 @@ await test('reviewer reaches review contract', replenishment + '/candidates/' + 
 await test('reviewer cannot publish draft', replenishment + '/candidates/' + draft + '/publish',
   { as: reviewer, method: 'POST', ...forbidden });
 await test('publisher reaches publish contract', replenishment + '/candidates/' + draft + '/publish',
-  { as: publisher, method: 'POST', ...unimplemented });
+  { as: publisher, method: 'POST', ...(process.env.SAGE_T2_EXPECT_T6_GATE === '1'
+    ? { status: 409, code: 'VALIDATION_REQUIRED' } : unimplemented) });
 
 process.exitCode = failed === 0 ? 0 : 1;

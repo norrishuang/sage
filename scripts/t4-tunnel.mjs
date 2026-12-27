@@ -10,13 +10,13 @@ export function chinaAws(...args) {
     '--no-cli-pager', ...args], { encoding: 'utf8', timeout: 25_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 }
 
-export async function withTunnel(check) {
+export async function withTunnel(check, command = ['scripts/t2-ningxia.sh', 'tunnel']) {
   const reservation = createServer().listen(0, '127.0.0.1');
   await once(reservation, 'listening');
   const port = reservation.address().port;
   await new Promise((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
 
-  const child = spawn('bash', ['scripts/t2-ningxia.sh', 'tunnel', String(port)], {
+  const child = spawn('bash', [...command, String(port)], {
     detached: true, stdio: ['ignore', 'pipe', 'ignore'],
     env: { ...process.env, AWS_REGION: region, AWS_PROFILE: process.env.AWS_PROFILE ?? 'cn' },
   });
@@ -64,7 +64,7 @@ export async function withTunnel(check) {
     const deadline = Date.now() + 60_000;
     while (!ready && !exited && !stopping && Date.now() < deadline) await delay(150);
     if (!ready || exited || stopping) throw new Error('宁夏 SSM API 转发未就绪。');
-    await check('http://127.0.0.1:' + port);
+    return await check('http://127.0.0.1:' + port);
   } finally {
     process.removeListener('SIGINT', interrupt);
     process.removeListener('SIGTERM', interrupt);

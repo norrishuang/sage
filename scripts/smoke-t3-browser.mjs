@@ -207,13 +207,17 @@ async function editor(ui) {
     await wait(list);
     const selector = module === 'sources'
       ? 'main a[href^="/sources/stock?"]'
-      : `main a[href^="/${module}/"]`;
+      : module === 'ontologies' ? 'main a[href^="/ontologies/ontology?"]' : `main a[href^="/${module}/"]`;
     await ui.run('wait', '--selector', selector);
     await click(selector);
     await wait(detail);
     views[module] = await path();
   }
   await click('#navigation a[href="/validation"]');
+  await ui.run('wait', '--selector', 'main[aria-busy="false"]');
+  if (await evaluate('!!document.querySelector(".validation-legacy:not([open]) > summary")')) {
+    await click('.validation-legacy > summary');
+  }
   await wait('校验引擎');
   views.validation = await path();
   await click('#navigation a[href="/releases"]');

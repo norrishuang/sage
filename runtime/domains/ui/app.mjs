@@ -4,6 +4,7 @@ import { answerView, detailView, domainPicker, domainSection, el, facts, heading
 import { managedSection, managedDetail } from './sources.mjs';
 import { ontologySection, ontologyWorkspace } from './ontologies.mjs';
 import { releaseValidation, validationDetail, validationSection } from './validation.mjs';
+import { metricDetail, metricSection } from './metrics.mjs';
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
@@ -107,7 +108,7 @@ async function readScope(module, domains, signal) {
 const metadataDescription = {
   sources: '查看 Glue 表的扫描结果和 SOP 的历史条款。',
   ontologies: '维护工作中的 OWL 本体与 R2RML 映射，查阅生效制品。',
-  metrics: '按业务域查看指标口径和 Cube 模型。',
+  metrics: '查看业务指标口径，按获准的范围查询快照及组件明细。',
   validation: '查看候选的 RDF4J 校验批次、覆盖范围及发布门槛。',
   releases: '查看生效清单、候选修订与审批证据。'
 };
@@ -126,21 +127,24 @@ function domainActions(route, domain, signal) {
 }
 
 function readSection(route, domains, results, signal) {
-  return [heading(modules[route.module].label, metadataDescription[route.module]),
-    domainPicker(route.module, domains, new URLSearchParams(location.search).get('domain') ?? undefined),
-    el('div', { class: 'stack' }, results.map(result => result.error
-      ? el('section', { class: 'panel' }, el('h2', {}, result.domain.name),
-        problem(result.error, () => show()))
-      : route.module === 'sources'
-        ? [managedSection(result.domain, result.data, domainActions(route, result.domain, signal)),
-          domainSection('sources', result.domain, result.data)]
-        : domainSection(route.module, result.domain, result.data)))];
+  const { module } = route;
+  const sections = results.map(({ domain, data, error }) => {
+    if (error) return el('section', { class: 'panel' }, el('h2', {}, domain.name), problem(error, () => show()));
+    if (module === 'metrics' && data.catalog) return metricSection(domain, data.catalog);
+    const section = domainSection(module, domain, data);
+    return module === 'sources' ? [managedSection(domain, data, domainActions(route, domain, signal)), section] : section;
+  });
+  return [heading(modules[module].label, metadataDescription[module]),
+    domainPicker(module, domains, new URLSearchParams(location.search).get('domain') ?? undefined),
+    el('div', { class: 'stack' }, sections)];
 }
 
 function matchesFor({ module, id, kind }, results) {
   return results.flatMap(({ domain, data }) =>
-    data ? (kind ? data[kind === 'glue' ? 'managedSources' : 'managedSops'] ?? [] : recordsFor(module, data))
-      .filter(record => record.id === id).map(record => ({ domain, data, record })) : []);
+    data ? (kind ? data[kind === 'glue' ? 'managedSources' : 'managedSops'] ?? []
+      : (module === 'metrics' ? data.catalog?.metrics : undefined) ?? recordsFor(module, data))
+      .filter(record => record.id === id || (module === 'metrics' && id === 'cube-replenishment-summary' &&
+        record.id === 'inventory.shortage_units')).map(record => ({ domain, data, record })) : []);
 }
 
 async function detailPage(route, results, signal) {
@@ -157,6 +161,9 @@ async function detailPage(route, results, signal) {
 
   const { domain, data, record } = matches[0];
   if (kind) return managedDetail(route, domain, record, domainActions(route, domain, signal));
+  if (module === 'metrics' && data.catalog) {
+    return metricDetail(domain, record, data, domainActions(route, domain, signal));
+  }
   if (module === 'releases' && record.state === '草稿') {
     data.candidate = await api(domainApi(domain, 'candidates/' + encodeURIComponent(id)), signal);
     if (record.validationManaged) {

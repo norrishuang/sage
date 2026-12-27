@@ -154,3 +154,22 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .validation-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 12px 20px; }
 .validation-id { overflow-wrap: anywhere; }
 .validation-legacy > summary { margin-bottom: 8px; }
+
+.metric-catalog a { gap: 12px; }
+.metric-catalog a > span:first-child { flex: 1; }
+.metric-unit { color: var(--muted); font-size: .84rem; }
+.metric-result-scope { margin: 0 0 6px; }
+.metric-value { margin: 0 0 14px; font-size: clamp(2rem, 6vw, 3.25rem); font-weight: 750; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.metric-value span { margin-inline-start: 8px; color: var(--muted); font-size: 1rem; font-weight: 500; }
+.metric-empty { margin: 8px 0 14px; }
+.metric-table-scroll { overflow-x: auto; }
+.metric-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.metric-table th, .metric-table td { padding: 9px; border-block-end: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.metric-table th:first-child { text-align: left; }
+.metric-table thead th { background: #f4f8f6; font-size: .84rem; }
+.metric-table th small { display: block; color: var(--muted); font-weight: 400; }
+.metric-component { color: var(--teal); background: transparent; border: 0; padding: 3px 0; text-decoration: underline; }
+.metric-reconciliation { margin-block: 14px; }
+.metric-reconciliation h3 { margin-bottom: 10px; font-size: .95rem; }
+.metric-draft-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 0 16px; }
+.metric-draft-comparison h3 { margin: 15px 0 6px; font-size: .95rem; }

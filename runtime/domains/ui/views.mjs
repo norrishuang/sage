@@ -2,7 +2,7 @@ import { modules, pagePath } from './routes.mjs';
 
 export const roleNames = {
   planner: '计划员', data_owner: '数据负责人', editor: '编辑者',
-  reviewer: '审核者', publisher: '发布者', quality_owner: '质量负责人', admin: '管理员'
+  reviewer: '审核者', publisher: '发布者', quality_owner: '质量负责人', metric_owner: '指标负责人', admin: '管理员'
 };
 export const plantName = id => ({ EAST: '华东工厂', SOUTH: '华南工厂' })[id] ?? id;
 const plants = ids => ids?.map(plantName).join('、');
@@ -68,6 +68,7 @@ const errors = {
   NO_ACTIVE_RELEASE: ['暂无生效口径', '当前业务范围尚无可用的发布。'],
   IDENTITY_UNAVAILABLE: ['暂时无法验证身份', '请稍后重试。'],
   TOOL_UNAVAILABLE: ['暂时无法读取业务数据', '请稍后重试。'],
+  METRICS_SOURCE_UNAVAILABLE: ['指标数据源当前不可读取', '请联系数据负责人检查来源登记和读取权限。'],
   BAD_REQUEST: ['请求格式有误', '请检查输入后重试。'],
   BODY_TOO_LARGE: ['请求内容过长', '请缩短后重试。'],
   EDITOR_UNAVAILABLE: ['VocBench 编辑入口不可用', '请刷新项目工作区后重试。'],

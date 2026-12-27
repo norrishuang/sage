@@ -7,6 +7,7 @@ import { T4Error } from './t4-aws.mjs';
 import { configureT4 } from './t4.mjs';
 import { configureT5 } from './t5.mjs';
 import { configureT6 } from './t6.mjs';
+import { configureT7 } from './t7.mjs';
 import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
@@ -30,6 +31,7 @@ const messages = {
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
   IDENTITY_UNAVAILABLE: [503, '当前无法验证登录身份，请稍后重试。'],
+  METRICS_SOURCE_UNAVAILABLE: [503, '指标绑定的登记数据源当前不可读。'],
   TOOL_UNAVAILABLE: [503, '当前无法读取业务数据，请稍后重试。'],
   INTERNAL_ERROR: [500, '请求未能完成。']
 };
@@ -74,6 +76,9 @@ const maintenance = [
   route('GET', 'ontologies', 'ontologies.read'),
   route('POST', 'ontologies', 'ontologies.write', 'ontologies.import'),
   route('GET', 'metrics', 'metrics.read'),
+  route('POST', 'metrics/query', 'metrics.read', 'metrics.query'),
+  route('GET', 'metrics/draft', 'metrics.write', 'metrics.draft'),
+  route('POST', 'metrics/draft/query', 'metrics.write', 'metrics.draft.query'),
   route('PUT', 'candidates/:id/metrics', 'metrics.write'),
   route('GET', 'validation', 'validation.read'),
   route('POST', 'candidates/:id/validation', 'validation.run'),
@@ -195,12 +200,13 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 }
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
-  registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies } = {}) {
+  registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies } = {}) {
   const { catalog, getManifest } = registry;
   const authenticate = configureIdentity(env, catalog);
   const t4 = configureT4(env, catalog, t4Dependencies);
   const t5 = configureT5(env, catalog, t4, t5Dependencies);
   const t6 = configureT6(env, catalog, t4, t5, t6Dependencies);
+  const t7 = configureT7(env, registry, t4, t7Dependencies);
 
   return createServer(async (req, res) => {
     const requestId = randomUUID();
@@ -290,6 +296,21 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (plants.length === 0) reject('FORBIDDEN');
       const domain = catalog.domains.find(({ id }) => id === domainId);
       trace.domainId = domainId;
+      const metricsContext = { domainId, grants, requestId };
+      if (['metrics.query', 'metrics.draft', 'metrics.draft.query'].includes(endpoint.action)) {
+        if (!t7?.enabled(domainId)) reject('NOT_IMPLEMENTED');
+        trace.policyDecision = 'allowed';
+        if (endpoint.action === 'metrics.draft') return { domainId, view: 'draft', catalog: t7.list(metricsContext, 'draft') };
+        const payload = await readBody(req, ['plant', 'snapshotId', 'groupBy', 'component']);
+        const result = await t7.query(metricsContext, payload, endpoint.action === 'metrics.query' ? 'published' : 'draft');
+        const { plant, snapshotId, dataAsOf, view, provenance, status } = result;
+        Object.assign(trace, { plant, snapshotId, dataAsOf, resolution: status, metrics: {
+          view, modelRevision: provenance.modelRevision, modelDigest: provenance.modelDigest,
+          definitionReleaseId: provenance.definitionReleaseId, definitionContentSha256: provenance.definitionContentSha256,
+          sourceId: provenance.source.id, sourceRevision: provenance.source.revision, sourceSha256: provenance.source.sha256
+        } });
+        return result;
+      }
       const t4Context = { action: endpoint.action, domainId, plants, actor: { issuer, subject },
         resourceId, revision: Number(pathRevision),
         audit: probe => (trace.t4Probes ??= []).push(probe) };
@@ -341,7 +362,13 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         'validation.read': ({ governance }) => ({ validation: governance.validation })
       };
       if (Object.hasOwn(releasedMetadata, endpoint.action)) {
-        const manifest = guardManifest(getManifest(domain.activeReleaseId), domainId, plants, 'NO_ACTIVE_RELEASE');
+        const controlledMetrics = endpoint.action === 'metrics.read' && t7?.enabled(domainId)
+          ? { catalog: t7.list(metricsContext), canPreviewDraft: t7.canPreviewDraft(metricsContext) } : {};
+        const active = getManifest(domain.activeReleaseId);
+        if (controlledMetrics.catalog && (!active || !active.scope.plants.every(plant => plants.includes(plant)))) {
+          return { domainId, ...controlledMetrics };
+        }
+        const manifest = guardManifest(active, domainId, plants, 'NO_ACTIVE_RELEASE');
         if (manifest.state !== 'effective') reject('NO_ACTIVE_RELEASE');
         trace.releaseId = manifest.releaseId;
         const managed = endpoint.action === 'sources.read'
@@ -349,7 +376,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const quality = endpoint.action === 'validation.read' && t6
           ? { validationCandidates: await t6.list(domainId, plants) } : {};
         return { domainId, releaseId: manifest.releaseId, kind: manifest.kind,
-          ...releasedMetadata[endpoint.action](manifest), ...managed, ...quality };
+          ...releasedMetadata[endpoint.action](manifest), ...managed, ...quality, ...controlledMetrics };
       }
       if (endpoint.action === 'preview') {
         const { question, candidateId } = await readQuestion(req, ['question', 'candidateId']);

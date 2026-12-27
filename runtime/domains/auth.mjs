@@ -2,6 +2,8 @@ import { createLocalJWKSet, createRemoteJWKSet, errors, jwtVerify } from 'jose';
 
 const rolePermissions = {
   planner: ['ask', 'manifest', 'metrics.read'],
+  bi_reader: ['metrics.read'],
+  metric_owner: ['metrics.read', 'metrics.write'],
   data_owner: ['manifest', 'sources.read', 'sources.write'],
   editor: ['ask', 'manifest', 'metrics.read', 'metrics.write', 'sources.read', 'ontologies.read',
     'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit', 'preview', 'validation.read'],
@@ -15,6 +17,8 @@ const rolePermissions = {
 
 const testBindings = {
   'planner-east': [{ role: 'planner', domainId: 'replenishment', plants: ['EAST'] }],
+  'bi-east': [{ role: 'bi_reader', domainId: 'replenishment', plants: ['EAST'] }],
+  'metric-owner-east': [{ role: 'metric_owner', domainId: 'replenishment', plants: ['EAST'] }],
   'planner-south': [{ role: 'planner', domainId: 'quality', plants: ['SOUTH'] }],
   'editor-east': [{ role: 'editor', domainId: 'replenishment', plants: ['EAST'] }],
   'data-owner-east': [{ role: 'data_owner', domainId: 'replenishment', plants: ['EAST'] }],
