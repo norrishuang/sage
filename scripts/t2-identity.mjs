@@ -3,8 +3,10 @@ import { createPublicKey } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const issuer = process.env.SAGE_OIDC_ISSUER ?? 'https://t2-fixture.sage.invalid';
-export const audience = process.env.SAGE_OIDC_AUDIENCE ?? 'sage-t2-ningxia';
+import { freshIdentity } from './t10-fresh-target.mjs';
+
+export const issuer = freshIdentity?.iss ?? process.env.SAGE_OIDC_ISSUER ?? 'https://t2-fixture.sage.invalid';
+export const audience = freshIdentity?.aud ?? process.env.SAGE_OIDC_AUDIENCE ?? 'sage-t2-ningxia';
 
 function aws(...args) {
   const profile = process.env.SAGE_T2_SIGNING_PROFILE ?? process.env.AWS_PROFILE ?? 'cn';

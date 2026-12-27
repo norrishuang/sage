@@ -1,12 +1,15 @@
 import * as cdk from 'aws-cdk-lib';
 import {
-  aws_athena as athena, aws_ec2 as ec2, aws_ecr as ecr, aws_ecs as ecs, aws_glue as glue,
+  aws_athena as athena, aws_ec2 as ec2, aws_ecr_assets as assets, aws_ecr as ecr, aws_ecs as ecs, aws_glue as glue,
   aws_iam as iam, aws_lakeformation as lake, aws_logs as logs, aws_s3 as s3,
   aws_servicediscovery as discovery, custom_resources as cr,
 } from 'aws-cdk-lib';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { Construct } from 'constructs';
+import { bucketRemoval, dataRemoval, freshDns, freshName, freshNamespace, freshTable } from './fresh-config.js';
 
 type Model = { revision: string; modelDigest: string; definitionDigest: string; content: string; port: number };
 const require = createRequire(import.meta.url);
@@ -17,7 +20,30 @@ const models = require('../extensions/cube/t7-models.cjs') as {
   serviceEnvironment: () => Record<string, string>;
 };
 export const t7Table = models.source;
-export const t7ServiceEnvironment = models.serviceEnvironment;
+function modelsFor(scope: Construct): Model[] {
+  const pinned = models.loadModels();
+  if (!freshNamespace(scope)) return pinned;
+  const { database } = freshTable(scope, t7Table);
+  return pinned.map(model => {
+    const content = model.content.replace(t7Table.database + '.', database + '.');
+    const revision = createHash('sha256').update(content).digest('hex');
+    return { ...model, content, revision, modelDigest: revision };
+  });
+}
+
+export function t7ServiceEnvironment(scope?: Construct): Record<string, string> {
+  const environment = models.serviceEnvironment();
+  if (!scope || !freshNamespace(scope)) return environment;
+  const [binding] = JSON.parse(environment.SAGE_T7_BINDINGS_JSON);
+  const [effective, draft] = modelsFor(scope);
+  return {
+    ...environment,
+    SAGE_T7_CUBE_URL: `http://${freshDns(scope, 'cube.metrics.sage.internal')}:14000`,
+    SAGE_T7_BINDINGS_JSON: JSON.stringify([{
+      ...binding, ...freshTable(scope, t7Table), modelRevision: effective.revision, draftModelRevision: draft.revision,
+    }]),
+  };
+}
 export const t7Port = 14000;
 export const t7SecurityExport = 'SageT7Metrics:SecurityGroup';
 
@@ -31,14 +57,18 @@ interface T7Props extends cdk.StackProps {
   privateSubnetIds: string[];
   clusterName: string;
   domainsSecurityGroupId: string;
-  imageRepository: string;
-  imageDigest: string;
+  imageRepository?: string;
+  imageDigest?: string;
+  connectorSecurityGroupId?: string;
 }
 
 export class T7Metrics extends cdk.Stack {
+  readonly taskDefinitionArn: string;
+  readonly namespaceId: string;
   constructor(scope: Construct, id: string, props: T7Props) {
     super(scope, id, props);
-    const { database: databaseName, table: tableName } = t7Table;
+    const catalogSource = freshTable(this, t7Table);
+    const { database: databaseName, table: tableName } = catalogSource;
     const [latest, older] = models.snapshots;
     const fixtureRows = [
       ['t7-001', latest.id, 'EAST', 'A', '2026-06-15 01:00:00', 80, 40, 120],
@@ -49,7 +79,7 @@ export class T7Metrics extends cdk.Stack {
     ].map(row => row.join(',')).join('\n') + '\n';
     const bucket = new s3.Bucket(this, 'Data', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL, encryption: s3.BucketEncryption.S3_MANAGED,
-      enforceSSL: true, versioned: true, removalPolicy: cdk.RemovalPolicy.RETAIN,
+      enforceSSL: true, versioned: true, ...bucketRemoval(this),
     });
     const seed = new cr.AwsCustomResource(this, 'Seed', {
       onCreate: {
@@ -114,7 +144,8 @@ export class T7Metrics extends cdk.Stack {
     });
     table.addDependency(location);
     const workgroup = new athena.CfnWorkGroup(this, 'Workgroup', {
-      name: workgroupName, description: 'SAGE T7 revision-bound metrics',
+      name: freshName(this, workgroupName), description: 'SAGE T7 revision-bound metrics',
+      ...(freshNamespace(this) ? { recursiveDeleteOption: true } : {}),
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: true, publishCloudWatchMetricsEnabled: true,
         bytesScannedCutoffPerQuery: 10_000_000,
@@ -134,9 +165,15 @@ export class T7Metrics extends cdk.Stack {
     });
     const cluster = ecs.Cluster.fromClusterAttributes(this, 'Cluster', { clusterName: props.clusterName,
       vpc, securityGroups: [] });
-    const namespace = new discovery.PrivateDnsNamespace(this, 'Namespace', { name: 'metrics.sage.internal', vpc });
+    const namespace = new discovery.PrivateDnsNamespace(this, 'Namespace', { name: freshDns(this, 'metrics.sage.internal'), vpc });
     const sg = new ec2.SecurityGroup(this, 'Security', { vpc, allowAllOutbound: false });
     sg.addIngressRule(ec2.Peer.securityGroupId(props.domainsSecurityGroupId), ec2.Port.tcp(t7Port));
+    if (props.connectorSecurityGroupId) {
+      const connector = ec2.SecurityGroup.fromSecurityGroupId(this, 'Connector', props.connectorSecurityGroupId, {
+        allowAllOutbound: false,
+      });
+      sg.connections.allowFrom(connector, ec2.Port.tcp(t7Port));
+    }
     sg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
     const taskRole = new iam.Role(this, 'CubeRole', {
       assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com', {
@@ -167,7 +204,7 @@ export class T7Metrics extends cdk.Stack {
         }),
       ] }),
     });
-    const probeRoleArn = cdk.Fn.importValue('SageT4Data:ProbeRoleArn');
+    const probeRoleArn = cdk.Fn.importValue(freshName(this, 'SageT4Data:ProbeRoleArn'));
     new iam.CfnPolicy(this, 'T4Metadata', {
       policyName: 'sage-t7-t4-catalog', roles: [cdk.Fn.select(1, cdk.Fn.split('role/', probeRoleArn))],
       policyDocument: new iam.PolicyDocument({ statements: [metadata] }),
@@ -185,10 +222,18 @@ export class T7Metrics extends cdk.Stack {
     });
 
     const logGroup = new logs.LogGroup(this, 'Logs', {
-      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.RETAIN,
+      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: dataRemoval(this),
     });
-    const repository = ecr.Repository.fromRepositoryName(this, 'CubeRepository', props.imageRepository);
-    const image = ecs.ContainerImage.fromEcrRepository(repository, props.imageDigest);
+    const image = (() => {
+      if (props.imageRepository && props.imageDigest) {
+        const repository = ecr.Repository.fromRepositoryName(this, 'CubeRepository', props.imageRepository);
+        return ecs.ContainerImage.fromEcrRepository(repository, props.imageDigest);
+      }
+      if (!freshNamespace(this)) throw new Error('Pin the Cube image by ECR digest.');
+      return ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../extensions/cube/', import.meta.url)), {
+        platform: assets.Platform.LINUX_AMD64, exclude: ['node_modules', '.cubestore', '.env*'],
+      });
+    })();
     const addContainer = (name: string, script: string, environment: Record<string, string>, memoryLimitMiB: number) =>
       task.addContainer(name, {
         image, entryPoint: ['node'],
@@ -202,7 +247,7 @@ export class T7Metrics extends cdk.Stack {
           retries: 3, startPeriod: cdk.Duration.seconds(30),
         } } : {}),
       });
-    const pinned = models.loadModels();
+    const pinned = modelsFor(this);
     for (const [index, model] of pinned.entries()) {
       addContainer('Model' + index, 't7-engine.cjs', {
         MODEL_CONTENT: model.content, MODEL_REVISION: model.revision, MODEL_DIGEST: model.modelDigest,
@@ -211,7 +256,7 @@ export class T7Metrics extends cdk.Stack {
     }
     const gateway = addContainer('Gateway', 't7-gateway.cjs', {
       T7_ROUTES: JSON.stringify(pinned.map(({ revision, modelDigest, port }) => ({ revision, modelDigest, port }))),
-      T7_SNAPSHOTS: JSON.stringify(models.snapshots), T7_SOURCE: JSON.stringify(t7Table),
+      T7_SNAPSHOTS: JSON.stringify(models.snapshots), T7_SOURCE: JSON.stringify(catalogSource),
     }, 256);
     gateway.addPortMappings({ containerPort: t7Port });
     const service = new ecs.FargateService(this, 'Service', {
@@ -222,12 +267,15 @@ export class T7Metrics extends cdk.Stack {
         container: gateway, containerPort: t7Port },
     });
     service.node.addDependency(grants, ...lfTableGrants);
-    new cdk.CfnOutput(this, 'SecurityGroup', { value: sg.securityGroupId, exportName: t7SecurityExport });
+    new cdk.CfnOutput(this, 'SecurityGroup', { value: sg.securityGroupId, exportName: freshName(this, t7SecurityExport) });
     new cdk.CfnOutput(this, 'LogGroup', { value: logGroup.logGroupName });
     new cdk.CfnOutput(this, 'ClusterName', { value: cluster.clusterName });
     new cdk.CfnOutput(this, 'ServiceName', { value: service.serviceName });
     new cdk.CfnOutput(this, 'FixtureVersion', { value: seed.getResponseField('VersionId') });
     new cdk.CfnOutput(this, 'WorkgroupName', { value: workgroup.ref });
+    if (freshNamespace(this)) new cdk.CfnOutput(this, 'ServiceHost', { value: 'cube.' + namespace.namespaceName });
+    this.taskDefinitionArn = task.taskDefinitionArn;
+    this.namespaceId = namespace.namespaceId;
     new cdk.CfnOutput(this, 'ModelBindings', { value: JSON.stringify(pinned.map(({ revision, definitionDigest }) =>
       ({ revision, definitionDigest }))) });
   }

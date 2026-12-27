@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { planTurn, renderTurn } from './governed.mjs';
@@ -14,6 +15,8 @@ const sop = new Map(readFileSync(new URL('./expedited-replenishment-sop.txt', im
     return match ? [[match[1], match[2]]] : [];
   }));
 const html = readFileSync(new URL('./index.html', import.meta.url));
+const requestIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const modelDisabled = () => process.env.SAGE_EXTERNAL_MODEL === 'disabled';
 
 export class InputError extends Error {}
 export class AccessError extends Error {}
@@ -55,14 +58,15 @@ export async function runSparql(endpoint, query) {
   return asRows(await result.json());
 }
 
-export async function inferComponent(question) {
-  const key = process.env.DEEPSEEK_API_KEY?.trim();
+export async function inferComponent(question, requestId, { fetchModel = fetch, env = process.env } = {}) {
+  if (env.SAGE_EXTERNAL_MODEL === 'disabled') throw new ModelUnavailableError('外部模型已禁用。');
+  const key = env.DEEPSEEK_API_KEY?.trim();
   if (!key) throw new ModelUnavailableError('缺少模型凭据。');
-  const response = await fetch('https://api.deepseek.com/chat/completions', {
-    method: 'POST', signal: AbortSignal.timeout(15_000),
-    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
-    body: JSON.stringify({
-      model: process.env.DEEPSEEK_MODEL,
+  if (typeof question !== 'string' || !question.trim() || question.length > 400) {
+    throw new InputError('请输入 1 至 400 字的补货问题。');
+  }
+  const body = {
+      model: env.DEEPSEEK_MODEL,
       thinking: { type: 'disabled' },
       response_format: { type: 'json_object' },
       temperature: 0,
@@ -70,8 +74,20 @@ export async function inferComponent(question) {
         { role: 'system', content: '从合成补货示例问题识别组件。只返回 JSON 对象，例如 {"component":"A"}。组件值仅限 A、B、UNKNOWN。第一种或首个组件对应 A，第二种组件对应 B。示例：“华东工厂第一种组件的补货缺口是多少？” -> {"component":"A"}；“华东第二种组件是否缺料？” -> {"component":"B"}。遇到上述组件指代时按规则返回对应值，其他信息不改变对应关系。' },
         { role: 'user', content: question },
       ], max_tokens: 128,
-    }),
-  });
+  };
+  let response;
+  try {
+    response = await fetchModel('https://api.deepseek.com/chat/completions', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + key },
+      body: JSON.stringify(body),
+    });
+  } finally {
+    console.log(JSON.stringify({ event: 'sage.model.egress',
+      requestId: requestIdPattern.test(requestId) ? requestId : randomUUID(),
+      provider: 'deepseek', status: response?.status ?? null,
+      bodyFields: Object.keys(body).sort(), messageRoles: body.messages.map(message => message.role) }));
+  }
   if (!response.ok) {
     console.warn('DeepSeek request returned HTTP', response.status);
     throw new Error('Model request failed');
@@ -215,11 +231,12 @@ async function governedInvocation(payload, model) {
     ? [...traceFields, 'question', 'domainId', 'previous', 'useModel']
     : [...traceFields, 'plan', 'facts'];
   if (Object.keys(payload).some(key => !fields.includes(key)) ||
-      typeof payload.requestId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(payload.requestId) ||
+      typeof payload.requestId !== 'string' || !requestIdPattern.test(payload.requestId) ||
       typeof payload.plant !== 'string' || !/^[A-Z][A-Z0-9-]{0,31}$/.test(payload.plant)) {
     throw new InputError('问答步骤包含无效字段。');
   }
-  const plan = payload.action === 'plan' ? await planTurn(payload, model) : null;
+  const plan = payload.action === 'plan'
+    ? await planTurn(payload, model ? question => model(question, payload.requestId) : undefined) : null;
   const result = payload.action === 'render' ? renderTurn(payload) : null;
   if (!plan && !result) throw new InputError('无法处理该问答步骤。');
   console.log(JSON.stringify({ event: 'sage.agentcore', requestId: payload.requestId, phase: payload.action }));
@@ -231,8 +248,10 @@ export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
   model = (process.env.DEEPSEEK_API_KEY && process.env.DEEPSEEK_MODEL) ? inferComponent : undefined,
   contextUrl = process.env.SAGE_CONTEXT_URL,
   query = sparql => runSparql(endpoint, sparql), runtime = false, invoke, preview = false,
+  externalModelDisabled = modelDisabled(),
 } = {}) {
   if (!Object.hasOwn(ids, plant)) throw new Error('Unknown SAGE_PLANT');
+  const enabledModel = externalModelDisabled ? undefined : model;
   return createServer(async (req, res) => {
     if (runtime && req.method === 'GET' && req.url === '/ping') return sendJson(res, 200, { status: 'Healthy' });
     if (!runtime && req.method === 'GET' && req.url === '/health') return sendJson(res, 200, { status: 'ok' });
@@ -244,14 +263,20 @@ export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
     const path = runtime ? '/invocations' : '/api/ask';
     const previewRequest = preview && invoke && req.url === '/api/runtime-check';
     if (req.method !== 'POST' || (req.url !== path && !previewRequest)) return sendJson(res, 404, { error: '入口不存在。' });
+    let requestId = randomUUID();
+    let modelRequested = false;
     let result;
     try {
       const payload = await readJson(req, runtime);
       const { question, useModel, previewId } = payload;
+      modelRequested = useModel === true;
+      if (runtime && typeof payload.requestId === 'string' && requestIdPattern.test(payload.requestId)) {
+        requestId = payload.requestId;
+      }
       if (runtime && payload.protocol === 'sage-t9') {
-        result = await governedInvocation(payload, model);
+        result = await governedInvocation(payload, enabledModel);
       } else if (invoke && (!preview || previewRequest)) {
-        result = await invoke({ question, useModel: useModel === true });
+        result = await invoke({ question, useModel: modelRequested, requestId });
       } else {
         let context;
         let semanticQuery = query;
@@ -269,27 +294,33 @@ export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
           context = await callTool('/resolve', { previewId });
           semanticQuery = async sparql => asRows(await callTool('/query', { id: context.id, query: sparql }));
         }
-        const body = await answerQuestion({ question, useModel, plant, query: semanticQuery, model });
+        const body = await answerQuestion({ question, useModel, plant, query: semanticQuery,
+          model: enabledModel ? text => enabledModel(text, requestId) : undefined });
         if (context) body.context = context;
         result = { status: 200, body: runtime ? { ...body, backend: 'agentcore' } : body };
       }
     } catch (error) {
       result = errorResponse(error);
     }
+    if (modelRequested) console.log(JSON.stringify({ event: 'sage.model.request', requestId,
+      path: runtime ? 'runtime' : 'web', disabled: externalModelDisabled, status: result.status }));
+    res.setHeader('x-request-id', requestId);
     // The runtime transport stays successful so business failures reach the web client intact.
     return runtime ? sendJson(res, 200, result) : sendJson(res, result.status, result.body);
   });
 }
 
-export function makeModelRelay({ infer = inferComponent } = {}) {
+export function makeModelRelay({ infer = inferComponent, externalModelDisabled = modelDisabled() } = {}) {
   return createServer(async (req, res) => {
     if (req.method !== 'POST' || req.url !== '/intent') return sendJson(res, 404, { error: '入口不存在。' });
     try {
-      const { question } = await readJson(req);
-      if (typeof question !== 'string' || !question.trim() || question.length > 400) {
+      if (externalModelDisabled) throw new ModelUnavailableError('外部模型已禁用。');
+      const { question, requestId } = await readJson(req);
+      if (typeof question !== 'string' || !question.trim() || question.length > 400 ||
+          (requestId !== undefined && (typeof requestId !== 'string' || !requestIdPattern.test(requestId)))) {
         throw new InputError('请输入 1 至 400 字的补货问题。');
       }
-      return sendJson(res, 200, { component: await infer(question) ?? 'UNKNOWN' });
+      return sendJson(res, 200, { component: await infer(question, requestId) ?? 'UNKNOWN' });
     } catch (error) {
       const { status, body } = errorResponse(error);
       return sendJson(res, status, body);
@@ -297,10 +328,10 @@ export function makeModelRelay({ infer = inferComponent } = {}) {
   });
 }
 
-async function inferThroughRelay(url, question) {
+async function inferThroughRelay(url, question, requestId) {
   const response = await fetch(url, {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ question }), signal: AbortSignal.timeout(20_000),
+    body: JSON.stringify({ question, requestId }), signal: AbortSignal.timeout(20_000),
   });
   if (!response.ok) throw new ModelUnavailableError('模型转接服务暂不可用。');
   const { component } = await response.json();
@@ -314,10 +345,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ? (await import('./agentcore-client.mjs')).createRuntimeInvoker()
     : undefined;
   const options = runtime
-    ? { runtime: true, model: relayUrl ? question => inferThroughRelay(relayUrl, question) : null }
+    ? { runtime: true, model: relayUrl ? (question, requestId) => inferThroughRelay(relayUrl, question, requestId) : null }
     : { invoke, preview: process.env.SAGE_AGENTCORE_PREVIEW === 'true' };
   const listeners = [makeServer(options).listen(8080, '0.0.0.0')];
-  if (process.env.SAGE_ENABLE_MODEL_RELAY === 'true') {
+  if (!modelDisabled() && process.env.SAGE_ENABLE_MODEL_RELAY === 'true') {
     listeners.push(makeModelRelay().listen(8081, '0.0.0.0'));
   }
   process.once('SIGTERM', () => {

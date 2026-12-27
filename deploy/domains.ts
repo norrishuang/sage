@@ -1,5 +1,5 @@
 import {
-  Duration, IgnoreMode, RemovalPolicy,
+  Duration, IgnoreMode,
   aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets,
   aws_iam as iam, aws_logs as logs, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
@@ -7,6 +7,7 @@ import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
 import { readdirSync } from 'node:fs';
 import { t5RuntimeImage } from './t5-runtime.js';
+import { dataRemoval } from './fresh-config.js';
 import { t7Port } from './t7-data.js';
 
 export type OidcConfiguration = {
@@ -23,6 +24,7 @@ interface DomainServiceProps {
   namespace: discovery.IPrivateDnsNamespace;
   oidc: OidcConfiguration;
   connectorSecurityGroupId?: string;
+  workbenchSecurity?: ec2.ISecurityGroup;
   t4?: { taskEnvironment: Record<string, string>; taskRole: iam.IRole };
   t5?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
   t6?: { taskEnvironment: Record<string, string>; rdf4jSecurityGroupId: string };
@@ -77,7 +79,7 @@ export class DomainService extends Construct {
     }
 
     this.logGroup = new logs.LogGroup(this, 'Logs', {
-      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.RETAIN,
+      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: dataRemoval(this),
     });
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
       cpu: props.t8 ? 1024 : 256, memoryLimitMiB: props.t8 ? 4096 : 512, taskRole: props.t4?.taskRole,
@@ -125,7 +127,7 @@ export class DomainService extends Construct {
       });
     }
     this.service = new ecs.FargateService(this, 'Service', {
-      cluster, taskDefinition: task, vpcSubnets: props.subnets, securityGroups: [this.securityGroup],
+      cluster, taskDefinition: task, vpcSubnets: props.subnets, securityGroups: [this.securityGroup, ...(props.workbenchSecurity ? [props.workbenchSecurity] : [])],
       assignPublicIp: false, desiredCount: 1, minHealthyPercent: 100, circuitBreaker: { rollback: true },
       cloudMapOptions: { name: 'api', cloudMapNamespace: namespace, dnsTtl: Duration.seconds(10) },
     });

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AccessError, InputError, answerQuestion, buildQueries, makeServer, parseQuestion } from './agent.mjs';
+import { AccessError, InputError, ModelUnavailableError, answerQuestion, buildQueries,
+  inferComponent, makeModelRelay, makeServer, parseQuestion } from './agent.mjs';
 
 const supplier = name => 'https://example.org/data/supplier/' + name;
 const example = {
@@ -126,4 +127,52 @@ test('uses the AgentCore contract and preserves responses through the web bridge
   assert.equal(output.modelStatus, 'used');
   assert.equal(output.shortage, 40);
   assert.equal((await ask('华南组件 A')).status, 403);
+});
+
+test('serializes only the opted-in question and fixed prompt to the approved provider', async () => {
+  const question = '华东第一种组件缺多少件？';
+  const env = { DEEPSEEK_API_KEY: 'synthetic-test-value', DEEPSEEK_MODEL: 'fixture-model' };
+  const fetchModel = async (url, options) => {
+    assert.equal(url, 'https://api.deepseek.com/chat/completions');
+    assert.equal(options.redirect, 'error');
+    const body = JSON.parse(options.body);
+    assert.deepEqual(Object.keys(body).sort(),
+      ['max_tokens', 'messages', 'model', 'response_format', 'temperature', 'thinking']);
+    assert.deepEqual(body.messages.map(message => Object.keys(message).sort()),
+      [['content', 'role'], ['content', 'role']]);
+    assert.equal(body.messages[0].role, 'system');
+    assert.deepEqual(body.messages[1], { role: 'user', content: question });
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"component":"A"}' } }] }));
+  };
+  const requestId = '50000000-0000-4000-8000-000000000001';
+  assert.equal(await inferComponent(question, requestId, { env, fetchModel }), 'A');
+  await assert.rejects(inferComponent(question, requestId, {
+    env: { ...env, SAGE_EXTERNAL_MODEL: 'disabled' },
+    fetchModel: () => assert.fail('disabled model reached transport'),
+  }), ModelUnavailableError);
+});
+
+test('a disabled runtime still serves fixed queries and the relay refuses direct calls', async t => {
+  let calls = 0;
+  const model = () => { calls++; return 'A'; };
+  const runtime = makeServer({ runtime: true, query: fake, model, externalModelDisabled: true });
+  const relay = makeModelRelay({ infer: model, externalModelDisabled: true });
+  const post = async (server, path, question) => {
+    if (!server.listening) {
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      t.after(() => new Promise(resolve => server.close(resolve)));
+    }
+    return fetch('http://127.0.0.1:' + server.address().port + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ question, useModel: true }),
+    });
+  };
+  const fixed = await (await post(runtime, '/invocations', '华东组件 A 缺多少件？')).json();
+  assert.equal(fixed.status, 200);
+  assert.equal(fixed.body.shortage, 40);
+  assert.equal(fixed.body.modelStatus, 'fixed');
+  const unavailable = await (await post(runtime, '/invocations', '华东第一种组件缺多少件？')).json();
+  assert.equal(unavailable.status, 503);
+  assert.equal((await post(relay, '/intent', '华东第一种组件缺多少件？')).status, 503);
+  assert.equal(calls, 0);
 });

@@ -1,3 +1,4 @@
+import { freshDatabase, freshStack } from './t10-fresh-target.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -8,7 +9,7 @@ const domain = '/v1/domains/replenishment';
 const workspace = domain + '/ontologies/workspaces/EAST';
 const candidate = domain + '/candidates/ontology';
 const validation = candidate + '/validation';
-const database = 'sage_t6_replenishment';
+const database = freshDatabase('sage_t6_replenishment');
 const table = 'supplier_qualification';
 const sourceId = 'qualification-t6-east';
 const columns = ['qualification_id', 'valid_from', 'valid_to'];
@@ -47,7 +48,7 @@ assert(option === undefined || (action === 'prepare' && ['--resume-review', '--v
 process.env.AWS_PROFILE = 'cn';
 process.env.AWS_REGION = 'cn-northwest-1';
 process.env.SAGE_T2_SIGNING_KEY_ARN ??= chinaAws('cloudformation', 'describe-stacks',
-  '--stack-name', 'SageDomainsTestIdentity',
+  '--stack-name', freshStack('Identity', 'SageDomainsTestIdentity'),
   '--query', "Stacks[0].Outputs[?OutputKey=='SigningKeyArn'].OutputValue | [0]", '--output', 'text');
 
 await withTunnel(async base => {

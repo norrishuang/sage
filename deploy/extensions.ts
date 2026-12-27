@@ -3,9 +3,11 @@ import { aws_athena as athena, aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as
   aws_efs as efs, aws_iam as iam, aws_lakeformation as lake, aws_logs as logs } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
+import { dataRemoval, freshDns, freshNamespace } from './fresh-config.js';
 import { db, SageData, SageRuntime } from './stacks.js';
 
 export class SageExtensions extends cdk.Stack {
+  readonly securityGroup: ec2.SecurityGroup;
   constructor(scope: Construct, id: string, props: cdk.StackProps, data: SageData, runtime: SageRuntime) {
     super(scope, id, props);
     const connector = runtime.sessionSecurity;
@@ -14,16 +16,17 @@ export class SageExtensions extends cdk.Stack {
     const vpc = runtime.vpc;
     const subnets = { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS };
     const cluster = new ecs.Cluster(this, 'Cluster', {
-      vpc, defaultCloudMapNamespace: { name: 'extensions.sage.internal' },
+      vpc, defaultCloudMapNamespace: { name: freshDns(this, 'extensions.sage.internal') },
     });
     const fileSystem = new efs.FileSystem(this, 'ProjectStorage', {
       vpc, vpcSubnets: subnets, encrypted: true, allowAnonymousAccess: false,
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      removalPolicy: dataRemoval(this),
     });
-    const appSecurity = new ec2.SecurityGroup(this, 'Applications', { vpc, allowAllOutbound: false });
+    const appSecurity = this.securityGroup = new ec2.SecurityGroup(this, 'Applications', { vpc, allowAllOutbound: false });
     appSecurity.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
     appSecurity.connections.allowTo(fileSystem, ec2.Port.tcp(2049));
-    const workgroup = new athena.CfnWorkGroup(this, 'MetricsWorkgroup', {
+    const fresh = Boolean(freshNamespace(this));
+    const workgroup = fresh ? undefined : new athena.CfnWorkGroup(this, 'MetricsWorkgroup', {
       name: 'sage-metrics', recursiveDeleteOption: true,
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: true, publishCloudWatchMetricsEnabled: true,
@@ -40,7 +43,7 @@ export class SageExtensions extends cdk.Stack {
       { id: 'VocBench', host: 'vocbench', port: 1979, memory: 4096, mount: '/state' },
       { id: 'Rdf4j', host: 'rdf4j', port: 8080, memory: 2048, mount: '/root/.RDF4J' },
       { id: 'Cube', host: 'cube', port: 14000, memory: 4096 },
-    ]) {
+    ].filter(app => !fresh || app.host === 'rdf4j')) {
       const role = new iam.Role(this, app.id + 'Role', {
         ...(app.host === 'cube' ? { roleName: `sage-cube-query-${this.region}` } : {}),
         assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com'),
@@ -53,7 +56,7 @@ export class SageExtensions extends cdk.Stack {
           platform: assets.Platform.LINUX_AMD64, exclude: ['node_modules', '.cubestore', '.env*'],
         }),
         logging: ecs.LogDrivers.awsLogs({ streamPrefix: app.host, logRetention: logs.RetentionDays.ONE_MONTH }),
-        ...(app.host === 'cube' ? { environment: { AWS_REGION: this.region, SAGE_CUBE_WORKGROUP: workgroup.name } } : {}),
+        ...(app.host === 'cube' ? { environment: { AWS_REGION: this.region, SAGE_CUBE_WORKGROUP: workgroup!.name } } : {}),
         ...(app.host === 'vocbench' ? { environment: {
           // Semantic Turkey creates this child directory on first startup.
           JAVA_TOOL_OPTIONS: '-Xms256m -Xmx1536m -Dsemanticturkey.data.dir=/state/SemanticTurkeyData',
@@ -77,7 +80,7 @@ export class SageExtensions extends cdk.Stack {
         } });
         container.addMountPoints({ sourceVolume: 'ProjectData', containerPath: app.mount, readOnly: false });
       } else {
-        data.grantQuery(role, { table: 'inventory_snapshot', workgroup: workgroup.name });
+        data.grantQuery(role, { table: 'inventory_snapshot', workgroup: workgroup!.name });
         new lake.CfnPrincipalPermissions(this, 'CubeCatalogPermission', {
           principal: { dataLakePrincipalIdentifier: role.roleArn },
           resource: { database: { catalogId: this.account, name: db } },
@@ -94,6 +97,12 @@ export class SageExtensions extends cdk.Stack {
         groupId: appSecurity.securityGroupId, sourceSecurityGroupId: connector.securityGroupId,
         ipProtocol: 'tcp', fromPort: app.port, toPort: app.port,
       });
+      if (runtime.workbenchSecurity) {
+        new ec2.CfnSecurityGroupIngress(this, app.id + 'WorkbenchIngress', {
+          groupId: appSecurity.securityGroupId, sourceSecurityGroupId: runtime.workbenchSecurity.securityGroupId,
+          ipProtocol: 'tcp', fromPort: app.port, toPort: app.port,
+        });
+      }
       const service = new ecs.FargateService(this, app.id + 'Service', {
         cluster, taskDefinition: definition, securityGroups: [appSecurity],
         assignPublicIp: false, vpcSubnets: subnets, circuitBreaker: { rollback: true },
@@ -101,9 +110,10 @@ export class SageExtensions extends cdk.Stack {
         cloudMapOptions: { name: app.host },
       });
       if (app.mount) service.node.addDependency(fileSystem.mountTargetsAvailable);
-      new cdk.CfnOutput(this, app.id + 'Address', { value: `${app.host}.extensions.sage.internal:${app.port}` });
+      new cdk.CfnOutput(this, app.id + 'Address', { value: `${freshDns(this, app.host + '.extensions.sage.internal')}:${app.port}` });
     }
-    new cdk.CfnOutput(this, 'MetricsWorkgroupName', { value: workgroup.name });
+    if (workgroup) new cdk.CfnOutput(this, 'MetricsWorkgroupName', { value: workgroup!.name });
+    if (fresh) new cdk.CfnOutput(this, 'Rdf4jSecurityGroup', { value: appSecurity.securityGroupId });
     new cdk.CfnOutput(this, 'RetainedFileSystem', { value: fileSystem.fileSystemId });
   }
 }

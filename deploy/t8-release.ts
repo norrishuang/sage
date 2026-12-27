@@ -4,6 +4,7 @@ import {
   aws_s3 as s3, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
+import { bucketRemoval, freshDns, freshName, freshNamespace, freshTable } from './fresh-config.js';
 import { t6Table } from './t6-data.js';
 import { t7Port, t7SecurityExport, t7Table } from './t7-data.js';
 
@@ -28,14 +29,15 @@ export class T8Release extends cdk.Stack {
       encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true,
       versioned: true,
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      ...bucketRemoval(this),
       lifecycleRules: [{
         prefix: resultPrefix, expiration: cdk.Duration.days(7), noncurrentVersionExpiration: cdk.Duration.days(7),
         abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
       }],
     });
     new athena.CfnWorkGroup(this, 'OntopQueries', {
-      name: workgroupName, description: 'SAGE T8 release reconciliation via Ontop',
+      name: freshName(this, workgroupName),
+      ...(freshNamespace(this) ? { recursiveDeleteOption: true } : {}), description: 'SAGE T8 release reconciliation via Ontop',
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: true, publishCloudWatchMetricsEnabled: true,
         bytesScannedCutoffPerQuery: 10_000_000,
@@ -47,14 +49,14 @@ export class T8Release extends cdk.Stack {
     });
 
     const namespace = discovery.PrivateDnsNamespace.fromPrivateDnsNamespaceAttributes(this, 'MetricsNamespace', {
-      namespaceName, namespaceId: props.cubeNamespaceId,
+      namespaceName: freshDns(this, namespaceName), namespaceId: props.cubeNamespaceId,
       namespaceArn: this.formatArn({
         service: 'servicediscovery', resource: 'namespace', resourceName: props.cubeNamespaceId,
         arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
       }),
     });
     const cubeSecurity = ec2.SecurityGroup.fromSecurityGroupId(this, 'CubeSecurity',
-      cdk.Fn.importValue(t7SecurityExport), { mutable: false });
+      cdk.Fn.importValue(freshName(this, t7SecurityExport)), { mutable: false });
     const discoveryService = new discovery.Service(this, 'CandidateDns', { namespace,
       name: 'candidate', dnsTtl: cdk.Duration.seconds(10), customHealthCheck: { failureThreshold: 1 },
     });
@@ -70,19 +72,19 @@ export class T8Release extends cdk.Stack {
       } },
       serviceRegistries: [{ registryArn: discoveryService.serviceArn }],
     });
-    new cdk.CfnOutput(this, 'ReleaseBucket', { value: bucket.bucketName, exportName: bucketExport });
+    new cdk.CfnOutput(this, 'ReleaseBucket', { value: bucket.bucketName, exportName: freshName(this, bucketExport) });
     new cdk.CfnOutput(this, 'CandidateCubeService', { value: cube.attrName });
-    new cdk.CfnOutput(this, 'OntopWorkgroup', { value: workgroupName });
+    new cdk.CfnOutput(this, 'OntopWorkgroup', { value: freshName(this, workgroupName) });
   }
 }
 
 export function t8ServiceConfig(scope: Construct, role: iam.IRole, t9AvailableBasis?: string) {
   const stack = cdk.Stack.of(scope);
-  const bucket = s3.Bucket.fromBucketName(scope, 'T8ReleaseStore', cdk.Fn.importValue(bucketExport));
+  const bucket = s3.Bucket.fromBucketName(scope, 'T8ReleaseStore', cdk.Fn.importValue(freshName(scope, bucketExport)));
   const arn = (service: string, resource: string, resourceName?: string) => stack.formatArn({
     service, resource, resourceName, arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
   });
-  const glueMetadata = [arn('glue', 'catalog'), ...[t6Table, t7Table].flatMap(({ database, table }) => [
+  const glueMetadata = [arn('glue', 'catalog'), ...[t6Table, t7Table].map(table => freshTable(scope, table)).flatMap(({ database, table }) => [
     arn('glue', 'database', database), arn('glue', 'table', database + '/' + table),
   ])];
   const policy = new iam.CfnPolicy(scope, 'T8ReleaseAccess', {
@@ -92,7 +94,7 @@ export function t8ServiceConfig(scope: Construct, role: iam.IRole, t9AvailableBa
       new iam.PolicyStatement({
         actions: ['athena:GetWorkGroup', 'athena:StartQueryExecution', 'athena:StopQueryExecution',
           'athena:GetQueryExecution', 'athena:GetQueryResults', 'athena:GetQueryResultsStream'],
-        resources: [arn('athena', 'workgroup', workgroupName)],
+        resources: [arn('athena', 'workgroup', freshName(scope, workgroupName))],
       }),
       new iam.PolicyStatement({
         actions: ['athena:GetDataCatalog', 'athena:GetDatabase', 'athena:GetTableMetadata', 'athena:ListTableMetadata',
@@ -123,7 +125,7 @@ export function t8ServiceConfig(scope: Construct, role: iam.IRole, t9AvailableBa
     policy,
     taskEnvironment: {
       SAGE_T8_BUCKET: bucket.bucketName,
-      SAGE_T8_CUBE_URL: `http://candidate.${namespaceName}:${t7Port}`,
+      SAGE_T8_CUBE_URL: `http://candidate.${freshDns(scope, namespaceName)}:${t7Port}`,
       SAGE_T8_BINDINGS_JSON: JSON.stringify([{
         domainId: 'replenishment', plant: 'EAST', candidateId: 'ontology',
         sopId: t9AvailableBasis ? 't9-release-sop' : 't8-release-sop',
@@ -131,7 +133,7 @@ export function t8ServiceConfig(scope: Construct, role: iam.IRole, t9AvailableBa
       }]),
     },
     ontopEnvironment: {
-      AWS_REGION: stack.region, SAGE_T8_ONTOP_WORKGROUP: workgroupName,
+      AWS_REGION: stack.region, SAGE_T8_ONTOP_WORKGROUP: freshName(scope, workgroupName),
       SAGE_OUTPUT: bucket.s3UrlForObject(resultPrefix),
     },
   };

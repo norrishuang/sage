@@ -4,6 +4,7 @@ import {
   aws_s3 as s3, custom_resources as cr,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
+import { bucketRemoval, freshDns, freshName, freshTable } from './fresh-config.js';
 
 export const t6Table = { database: 'sage_t6_replenishment', table: 'supplier_qualification' };
 const scope = { domainId: 'replenishment', plant: 'EAST' };
@@ -22,22 +23,22 @@ const snapshots = [
   { snapshotId: 't6-empty-5', snapshotAt: '2026-06-15T05:00:00.000Z', dates: null },
 ];
 
-export function t6ServiceEnvironment(): Record<string, string> {
+export function t6ServiceEnvironment(construct?: Construct): Record<string, string> {
   const sampleIds = snapshots.map(({ snapshotId }) => snapshotId);
   return {
-    SAGE_T6_BUCKET: cdk.Fn.importValue(exportName),
-    SAGE_T6_WORKGROUP: workgroupName,
-    SAGE_T6_RDF4J_URL: 'http://rdf4j.extensions.sage.internal:8080/rdf4j-server/',
+    SAGE_T6_BUCKET: cdk.Fn.importValue(construct ? freshName(construct, exportName) : exportName),
+    SAGE_T6_WORKGROUP: construct ? freshName(construct, workgroupName) : workgroupName,
+    SAGE_T6_RDF4J_URL: `http://${construct ? freshDns(construct, 'rdf4j.extensions.sage.internal') : 'rdf4j.extensions.sage.internal'}:8080/rdf4j-server/`,
     SAGE_T6_CANDIDATES_JSON: JSON.stringify([{ ...scope, candidateId, sourceId, sampleIds, defaultSampleId: sampleIds[0] }]),
     SAGE_T6_SAMPLE_BINDINGS_JSON: JSON.stringify(snapshots.map(({ snapshotId, snapshotAt }) =>
-      ({ ...scope, ...t6Table, snapshotId, snapshotAt }))),
+      ({ ...scope, ...(construct ? freshTable(construct, t6Table) : t6Table), snapshotId, snapshotAt }))),
   };
 }
 
 export class T6Data extends cdk.Stack {
   constructor(scopeConstruct: Construct, id: string, props: cdk.StackProps) {
     super(scopeConstruct, id, props);
-    const { database: databaseName, table: tableName } = t6Table;
+    const { database: databaseName, table: tableName } = freshTable(this, t6Table);
     const fixtureGeneration = new cdk.CfnParameter(this, 'FixtureGeneration', {
       type: 'String', default: 'baseline', allowedValues: ['baseline', 'drift'],
       description: 'Select the immutable baseline or same-schema drift fixture',
@@ -50,7 +51,7 @@ export class T6Data extends cdk.Stack {
       encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true,
       versioned: true,
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      ...bucketRemoval(this),
       lifecycleRules: [{
         prefix: resultPrefix,
         expiration: cdk.Duration.days(7),
@@ -164,7 +165,7 @@ export class T6Data extends cdk.Stack {
     });
     table.addDependency(location);
     const workgroup = new athena.CfnWorkGroup(this, 'Extraction', {
-      name: workgroupName,
+      name: freshName(this, workgroupName),
       description: 'SAGE T6 bounded qualification extraction',
       recursiveDeleteOption: true,
       workGroupConfiguration: {
@@ -179,7 +180,7 @@ export class T6Data extends cdk.Stack {
         },
       },
     });
-    const role = iam.Role.fromRoleArn(this, 'DomainsTaskRole', cdk.Fn.importValue('SageT4Data:ProbeRoleArn'), {
+    const role = iam.Role.fromRoleArn(this, 'DomainsTaskRole', cdk.Fn.importValue(freshName(this, 'SageT4Data:ProbeRoleArn')), {
       mutable: false,
     });
     const arn = (service: string, type: string, name: string) => this.formatArn({
@@ -226,7 +227,7 @@ export class T6Data extends cdk.Stack {
       resource: { table: { catalogId: this.account, databaseName: database.ref, name: table.ref } },
       permissions: ['DESCRIBE', 'SELECT'], permissionsWithGrantOption: [],
     });
-    new cdk.CfnOutput(this, 'Bucket', { value: bucket.bucketName, exportName });
+    new cdk.CfnOutput(this, 'Bucket', { value: bucket.bucketName, exportName: freshName(this, exportName) });
     new cdk.CfnOutput(this, 'Workgroup', { value: workgroup.name });
     new cdk.CfnOutput(this, 'FixtureVersion', { value: seed.getResponseField('VersionId') });
     new cdk.CfnOutput(this, 'DriftFixtureVersion', { value: driftSeed.getResponseField('VersionId') });

@@ -1,3 +1,4 @@
+import { freshDatabase, freshStack } from './t10-fresh-target.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,7 +12,7 @@ assert(['/v1/ask', '/v1/ask/t9'].includes(path));
 assert(!process.env.NODE_DEBUG && !process.env.NODE_DEBUG_NATIVE);
 process.env.AWS_PROFILE = 'cn';
 process.env.SAGE_T2_SIGNING_KEY_ARN ??= chinaAws('cloudformation', 'describe-stacks',
-  '--stack-name', 'SageDomainsTestIdentity', '--query',
+  '--stack-name', freshStack('Identity', 'SageDomainsTestIdentity'), '--query',
   "Stacks[0].Outputs[?OutputKey=='SigningKeyArn'].OutputValue | [0]", '--output', 'text');
 
 const domain = '/v1/domains/replenishment';
@@ -32,7 +33,7 @@ const report = (scenario, data) => console.log(JSON.stringify({ scenario, at: ne
 const askFields = ({ status, domainId, plant, releaseId, contentSha256, snapshotId, dataAsOf, numbers, evidence, mode }) =>
   ({ outcome: status, domainId, plant, releaseId, contentSha256, snapshotId, dataAsOf, numbers, evidence, mode });
 const eventFields = ({ event, manifest }) => ({ event, releaseId: manifest?.releaseId, contentSha256: manifest?.contentSha256 });
-const fixture = { id: 'supply-t9-east', database: 'sage_t9_replenishment', table: 'supply_snapshot' };
+const fixture = { id: 'supply-t9-east', database: freshDatabase('sage_t9_replenishment'), table: 'supply_snapshot' };
 
 await withTunnel(async base => {
   const signer = signerKeyArn();

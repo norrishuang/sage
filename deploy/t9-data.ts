@@ -4,6 +4,7 @@ import {
   aws_s3_deployment as deployment,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
+import { bucketRemoval, freshName, freshTable } from './fresh-config.js';
 import { fileURLToPath } from 'node:url';
 
 export const t9Table = { database: 'sage_t9_replenishment', table: 'supply_snapshot' };
@@ -16,13 +17,14 @@ export const t9Columns = [
 export class T9Data extends cdk.Stack {
   constructor(scope: Construct, id: string, props: cdk.StackProps) {
     super(scope, id, props);
+    const source = freshTable(this, t9Table);
     const prefix = 'fixture/replenishment/east/supply/v1';
     const bucket = new s3.Bucket(this, 'Data', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true,
       versioned: true,
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      ...bucketRemoval(this),
     });
     const fixture = new deployment.BucketDeployment(this, 'Fixture', {
       sources: [deployment.Source.asset(fileURLToPath(new URL('../fixtures/athena/t9-supply/', import.meta.url)))],
@@ -61,7 +63,7 @@ export class T9Data extends cdk.Stack {
     const database = new glue.CfnDatabase(this, 'Catalog', {
       catalogId: this.account,
       databaseInput: {
-        name: t9Table.database,
+        name: source.database,
         description: 'SAGE T9 synthetic EAST supply',
         locationUri: bucket.s3UrlForObject(prefix + '/'),
       },
@@ -71,7 +73,7 @@ export class T9Data extends cdk.Stack {
       catalogId: this.account,
       databaseName: database.ref,
       tableInput: {
-        name: t9Table.table,
+        name: source.table,
         tableType: 'EXTERNAL_TABLE',
         parameters: { classification: 'csv', EXTERNAL: 'TRUE' },
         storageDescriptor: {
@@ -87,7 +89,7 @@ export class T9Data extends cdk.Stack {
       },
     });
     table.addDependency(location);
-    const roleArn = cdk.Fn.importValue('SageT4Data:ProbeRoleArn');
+    const roleArn = cdk.Fn.importValue(freshName(this, 'SageT4Data:ProbeRoleArn'));
     const principal = { dataLakePrincipalIdentifier: roleArn };
     new lake.CfnPrincipalPermissions(this, 'DatabaseDescribe', {
       principal,
@@ -99,12 +101,13 @@ export class T9Data extends cdk.Stack {
       resource: { table: { catalogId: this.account, databaseName: database.ref, name: table.ref } },
       permissions: ['SELECT', 'DESCRIBE'], permissionsWithGrantOption: [],
     });
-    new cdk.CfnOutput(this, 'SupplyTable', { value: `${t9Table.database}.${t9Table.table}` });
+    new cdk.CfnOutput(this, 'SupplyTable', { value: `${source.database}.${source.table}` });
   }
 }
 
 export function t9ServiceConfig(scope: Construct, role: iam.IRole, runtimeArn: string, qualifier: string, mode: string) {
   const stack = cdk.Stack.of(scope);
+  const source = freshTable(scope, t9Table);
   const glueArn = (resource: string) => stack.formatArn({ service: 'glue', resource });
   const policy = new iam.CfnPolicy(scope, 'T9Access', {
     policyName: 'sage-t9-runtime-and-supply',
@@ -117,8 +120,8 @@ export function t9ServiceConfig(scope: Construct, role: iam.IRole, runtimeArn: s
       new iam.PolicyStatement({
         actions: ['glue:GetDatabase', 'glue:GetTable', 'glue:GetTables', 'glue:GetPartitions',
           'glue:GetPartition', 'glue:BatchGetPartition'],
-        resources: [glueArn('catalog'), glueArn('database/' + t9Table.database),
-          glueArn('table/' + t9Table.database + '/' + t9Table.table)],
+        resources: [glueArn('catalog'), glueArn('database/' + source.database),
+          glueArn('table/' + source.database + '/' + source.table)],
       }),
     ] }),
   });

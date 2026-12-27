@@ -3,6 +3,8 @@ import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { domainsTunnel } from './t10-fresh-target.mjs';
+
 const region = 'cn-northwest-1';
 
 export function chinaAws(...args) {
@@ -10,7 +12,7 @@ export function chinaAws(...args) {
     '--no-cli-pager', ...args], { encoding: 'utf8', timeout: 25_000, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 }
 
-export async function withTunnel(check, command = ['scripts/t2-ningxia.sh', 'tunnel']) {
+export async function withTunnel(check, command = domainsTunnel) {
   const reservation = createServer().listen(0, '127.0.0.1');
   await once(reservation, 'listening');
   const port = reservation.address().port;

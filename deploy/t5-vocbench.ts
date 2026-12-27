@@ -1,9 +1,11 @@
 import * as cdk from 'aws-cdk-lib';
 import {
-  aws_ec2 as ec2, aws_ecr as ecr, aws_ecs as ecs, aws_efs as efs, aws_iam as iam,
+  aws_ec2 as ec2, aws_ecr_assets as assets, aws_ecr as ecr, aws_ecs as ecs, aws_efs as efs, aws_iam as iam,
   aws_logs as logs, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
+import { fileURLToPath } from 'node:url';
 import { Construct } from 'constructs';
+import { dataRemoval, freshDns, freshNamespace } from './fresh-config.js';
 
 export const t5Host = 'vocbench.t5.sage.internal';
 export const t5Port = 1979;
@@ -13,22 +15,27 @@ interface T5VocBenchProps extends cdk.StackProps {
   zones: string[];
   subnetIds: string[];
   clusterName: string;
-  image: string;
+  image?: string;
   domainsSecurityGroup: string;
   connectorSecurityGroup: string;
 }
 
 export class T5VocBench extends cdk.Stack {
+  readonly securityGroup: ec2.SecurityGroup;
   constructor(scope: Construct, id: string, props: T5VocBenchProps) {
     super(scope, id, props);
     const vpc = ec2.Vpc.fromVpcAttributes(this, 'Vpc', {
       vpcId: props.vpcId, availabilityZones: props.zones, privateSubnetIds: props.subnetIds,
     });
+    if (freshNamespace(this)) {
+      for (const subnet of vpc.privateSubnets) cdk.Annotations.of(subnet).acknowledgeWarning(
+        '@aws-cdk/aws-ec2:noSubnetRouteTableId', 'The service uses imported subnet IDs without modifying their routes.');
+    }
     const cluster = ecs.Cluster.fromClusterAttributes(this, 'ExistingCluster', {
       clusterName: props.clusterName, vpc, securityGroups: [],
     });
     const subnets = { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS };
-    const security = new ec2.SecurityGroup(this, 'VocBenchSecurity', { vpc, allowAllOutbound: false });
+    const security = this.securityGroup = new ec2.SecurityGroup(this, 'VocBenchSecurity', { vpc, allowAllOutbound: false });
     security.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
     for (const [name, id] of [
       ['Domains', props.domainsSecurityGroup], ['Connector', props.connectorSecurityGroup],
@@ -40,7 +47,7 @@ export class T5VocBench extends cdk.Stack {
     const storageSecurity = new ec2.SecurityGroup(this, 'StorageSecurity', { vpc, allowAllOutbound: false });
     const storage = new efs.FileSystem(this, 'Data', {
       vpc, vpcSubnets: subnets, encrypted: true, allowAnonymousAccess: false,
-      enableAutomaticBackups: true, removalPolicy: cdk.RemovalPolicy.RETAIN,
+      enableAutomaticBackups: !freshNamespace(this), removalPolicy: dataRemoval(this),
       securityGroup: storageSecurity,
     });
     const storageResource = storage.node.defaultChild as efs.CfnFileSystem;
@@ -71,13 +78,21 @@ export class T5VocBench extends cdk.Stack {
       },
     });
     const logGroup = new logs.LogGroup(this, 'Logs', {
-      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.RETAIN,
+      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: dataRemoval(this),
     });
-    const image = /^.+?\/(.+?)@((?:sha256:)[a-f\d]{64})$/.exec(props.image);
-    if (!image) throw new Error('Pin the existing VocBench image by ECR digest.');
-    const repository = ecr.Repository.fromRepositoryName(this, 'ImageRepository', image[1]);
+    const image = (() => {
+      if (!props.image && freshNamespace(this)) {
+        return ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../extensions/vocbench/', import.meta.url)), {
+          platform: assets.Platform.LINUX_AMD64,
+        });
+      }
+      const pinned = /^.+?\/(.+?)@((?:sha256:)[a-f\d]{64})$/.exec(props.image ?? '');
+      if (!pinned) throw new Error('Pin the VocBench image by ECR digest.');
+      const repository = ecr.Repository.fromRepositoryName(this, 'ImageRepository', pinned[1]);
+      return ecs.ContainerImage.fromEcrRepository(repository, pinned[2]);
+    })();
     const container = task.addContainer('VocBench', {
-      image: ecs.ContainerImage.fromEcrRepository(repository, image[2]),
+      image,
       environment: {
         JAVA_TOOL_OPTIONS: '-Xms256m -Xmx1536m -Dsemanticturkey.data.dir=/state/SemanticTurkeyData',
       },
@@ -86,7 +101,7 @@ export class T5VocBench extends cdk.Stack {
     container.addPortMappings({ containerPort: t5Port });
     container.addMountPoints({ sourceVolume: 'ProjectData', containerPath: '/state', readOnly: false });
 
-    const namespace = new discovery.PrivateDnsNamespace(this, 'Namespace', { name: 't5.sage.internal', vpc });
+    const namespace = new discovery.PrivateDnsNamespace(this, 'Namespace', { name: freshDns(this, 't5.sage.internal'), vpc });
     const service = new ecs.FargateService(this, 'Service', {
       cluster, taskDefinition: task, securityGroups: [security], vpcSubnets: subnets,
       assignPublicIp: false, desiredCount: 1, minHealthyPercent: 0, maxHealthyPercent: 100,
@@ -94,7 +109,7 @@ export class T5VocBench extends cdk.Stack {
       cloudMapOptions: { name: 'vocbench', cloudMapNamespace: namespace, dnsTtl: cdk.Duration.seconds(10) },
     });
     service.node.addDependency(storage.mountTargetsAvailable);
-    new cdk.CfnOutput(this, 'VocBenchHost', { value: t5Host });
+    new cdk.CfnOutput(this, 'VocBenchHost', { value: freshDns(this, t5Host) });
     new cdk.CfnOutput(this, 'VocBenchService', { value: service.serviceName });
     new cdk.CfnOutput(this, 'Cluster', { value: cluster.clusterName });
     new cdk.CfnOutput(this, 'ProjectStorage', { value: storage.fileSystemId });

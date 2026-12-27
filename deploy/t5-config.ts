@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { aws_s3 as s3, aws_secretsmanager as sm, aws_iam as iam } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
+import { bucketRemoval, dataRemoval, freshDns, freshName } from './fresh-config.js';
 import { t5Host, t5Port } from './t5-vocbench.js';
 
 export const t5Fixture = {
@@ -15,38 +16,38 @@ export const t5Users = {
 };
 type T5User = keyof typeof t5Users;
 const t5ApplicationUsers = ['editor', 'reviewer', 'sealer'] as const;
-const exportName = (name: string) => 'SageT5Credentials:' + name;
-export const t5Arn = (role: T5User) => cdk.Fn.importValue(exportName(role));
+const exportName = (name: string, scope?: Construct) => scope ? freshName(scope, 'SageT5Credentials:' + name) : 'SageT5Credentials:' + name;
+export const t5Arn = (role: T5User, scope?: Construct) => cdk.Fn.importValue(exportName(role, scope));
 
 export class T5Credentials extends cdk.Stack {
   constructor(scope: Construct, id: string, props: cdk.StackProps) {
     super(scope, id, props);
     for (const role of Object.keys(t5Users) as T5User[]) {
       const secret = new sm.Secret(this, role, {
-        secretName: 'sage/t5/vocbench/' + role,
+        secretName: freshName(this, 'sage/t5/vocbench/' + role),
         description: 'Independent SAGE T5 VocBench ' + role + ' identity',
         generateSecretString: {
           secretStringTemplate: '{}', generateStringKey: 'password', passwordLength: 48, excludePunctuation: true,
         },
-        removalPolicy: cdk.RemovalPolicy.RETAIN,
+        removalPolicy: dataRemoval(this),
       });
-      new cdk.CfnOutput(this, role + 'Arn', { value: secret.secretArn, exportName: exportName(role) });
+      new cdk.CfnOutput(this, role + 'Arn', { value: secret.secretArn, exportName: exportName(role, this) });
     }
 
     const bucket = new s3.Bucket(this, 'Artifacts', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true, versioned: true, encryption: s3.BucketEncryption.S3_MANAGED,
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      ...bucketRemoval(this),
     });
-    new cdk.CfnOutput(this, 'ArtifactBucket', { value: bucket.bucketName, exportName: exportName('Bucket') });
+    new cdk.CfnOutput(this, 'ArtifactBucket', { value: bucket.bucketName, exportName: exportName('Bucket', this) });
   }
 }
 
-export function t5UpstreamEnvironment(issuer: string, bootstrap = false) {
+export function t5UpstreamEnvironment(issuer: string, bootstrap = false, construct?: Construct) {
   const roles = bootstrap ? [...t5ApplicationUsers, 'bootstrap'] as const : t5ApplicationUsers;
   const { baseIri, ...scope } = t5Fixture;
   return {
-    SAGE_T5_ST_URL: `http://${t5Host}:${t5Port}`,
+    SAGE_T5_ST_URL: `http://${construct ? freshDns(construct, t5Host) : t5Host}:${t5Port}`,
     SAGE_T5_ST_PROJECTS_JSON: JSON.stringify([t5Fixture]),
     SAGE_T5_ST_IDENTITIES_JSON: JSON.stringify([
       { issuer, subject: 'editor-east', role: 'editor', ...t5Users.editor },
@@ -56,13 +57,13 @@ export function t5UpstreamEnvironment(issuer: string, bootstrap = false) {
     SAGE_T5_WORKSPACES_JSON: JSON.stringify([scope]),
     ...(bootstrap ? { SAGE_T5_ST_BOOTSTRAP_JSON: JSON.stringify(t5Users.bootstrap) } : {}),
     ...Object.fromEntries(roles.map(role => [
-      `T5_SECRET_ARN_${t5Users[role].passwordEnv}`, t5Arn(role),
+      `T5_SECRET_ARN_${t5Users[role].passwordEnv}`, t5Arn(role, construct),
     ])),
   };
 }
 
 export function t5ServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.IRole) {
-  const bucketName = cdk.Fn.importValue(exportName('Bucket'));
+  const bucketName = cdk.Fn.importValue(exportName('Bucket', stack));
   const bucket = s3.Bucket.fromBucketName(stack, 'T5ArtifactBucket', bucketName);
   // The T4 task role is imported as immutable. Manage only this separate policy in SageDomains.
   const policy = new iam.CfnPolicy(stack, 'T5DomainRuntimePolicy', {
@@ -72,7 +73,7 @@ export function t5ServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.
       statements: [
         new iam.PolicyStatement({
           actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
-          resources: t5ApplicationUsers.map(t5Arn),
+          resources: t5ApplicationUsers.map(role => t5Arn(role, stack)),
         }),
         new iam.PolicyStatement({
           actions: ['s3:GetObject', 's3:PutObject'], resources: [bucket.arnForObjects('t5/*')],
@@ -80,5 +81,5 @@ export function t5ServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.
       ],
     }),
   });
-  return { policy, taskEnvironment: { ...t5UpstreamEnvironment(issuer), SAGE_T5_BUCKET: bucketName } };
+  return { policy, taskEnvironment: { ...t5UpstreamEnvironment(issuer, false, stack), SAGE_T5_BUCKET: bucketName } };
 }

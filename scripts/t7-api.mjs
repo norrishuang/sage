@@ -1,3 +1,4 @@
+import { freshDatabase, freshStack } from './t10-fresh-target.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import models from '../extensions/cube/t7-models.cjs';
@@ -10,7 +11,7 @@ assert(!process.env.NODE_DEBUG && !process.env.NODE_DEBUG_NATIVE, 'Disable Node.
 process.env.AWS_PROFILE = 'cn';
 process.env.AWS_REGION = 'cn-northwest-1';
 process.env.SAGE_T2_SIGNING_KEY_ARN ??= chinaAws('cloudformation', 'describe-stacks',
-  '--stack-name', 'SageDomainsTestIdentity',
+  '--stack-name', freshStack('Identity', 'SageDomainsTestIdentity'),
   '--query', "Stacks[0].Outputs[?OutputKey=='SigningKeyArn'].OutputValue | [0]", '--output', 'text');
 
 const root = '/v1/domains/replenishment';
@@ -54,10 +55,10 @@ await withTunnel(async base => {
     const { managedSources } = await call('Read T4 source registry', '/sources', { actor });
     const existing = managedSources.find(source => source.id === models.sourceId);
     let source = existing ?? (await call('Register inventory through T4', '/sources', {
-      actor, body: { operationId: 't7-register-inventory-v1', sourceBinding: { id: models.sourceId, ...models.source } },
+      actor, body: { operationId: 't7-register-inventory-v1', sourceBinding: { id: models.sourceId, ...models.source, database: freshDatabase(models.source.database) } },
       fields: sourceFields,
     })).source;
-    assert.equal(source.database, models.source.database);
+    assert.equal(source.database, freshDatabase(models.source.database));
     assert.equal(source.table, models.source.table);
     if (!source.scan.readable) {
       source = (await call('Rescan the dedicated T7 source', '/sources/' + models.sourceId + '/scan', {
@@ -90,7 +91,7 @@ await withTunnel(async base => {
     assert.equal(data.provenance.modelRevision, chosen.revision);
     assert.equal(data.provenance.modelDigest, chosen.modelDigest);
     assert.equal(data.provenance.source.id, models.sourceId);
-    assert.equal(data.provenance.source.database, models.source.database);
+    assert.equal(data.provenance.source.database, freshDatabase(models.source.database));
     assert.equal(data.provenance.source.table, models.source.table);
     assert.deepEqual(data.rows.map(row => [row.plant, row.component ?? null, row.stockUnits, row.availableUnits,
       row.demandUnits, row.shortageUnits, row.shortageComponents]).sort(), expected.sort());

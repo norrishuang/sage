@@ -1,13 +1,14 @@
 import {
   aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets, aws_iam as iam,
-  aws_logs as logs, ArnFormat, CfnOutput, IgnoreMode, RemovalPolicy, Stack, type StackProps,
+  aws_logs as logs, aws_route53 as route53, ArnFormat, CfnOutput, IgnoreMode, Stack, type StackProps,
   custom_resources as cr, Duration,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
+import { dataRemoval, freshDns, freshNamespace } from './fresh-config.js';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { t5Arn, t5UpstreamEnvironment } from './t5-config.js';
-import { t5Port } from './t5-vocbench.js';
+import { t5Host, t5Port } from './t5-vocbench.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -41,6 +42,12 @@ export class T5Bootstrap extends Stack {
   constructor(scope: Construct, id: string, props: T5BootstrapProps) {
     super(scope, id, props);
     const vpc = ec2.Vpc.fromVpcAttributes(this, 'Vpc', { vpcId: props.vpcId, availabilityZones: props.zones });
+    // The immutable first-run tool allows only the legacy bootstrap hostname.
+    // This zone is associated exclusively with the new deployment's VPC.
+    const bootstrapAlias = freshNamespace(this) ? new route53.CnameRecord(this, 'BootstrapAlias', {
+      zone: new route53.PrivateHostedZone(this, 'BootstrapZone', { zoneName: 't5.sage.internal', vpc }),
+      recordName: t5Host, domainName: freshDns(this, t5Host), ttl: Duration.seconds(10),
+    }) : undefined;
     const security = new ec2.SecurityGroup(this, 'BootstrapSecurity', { vpc, allowAllOutbound: false });
     security.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
     const vocbench = ec2.SecurityGroup.fromSecurityGroupId(this, 'VocBench', props.vocbenchSecurityGroup, {
@@ -59,14 +66,17 @@ export class T5Bootstrap extends Stack {
     const task = new ecs.FargateTaskDefinition(this, 'BootstrapTask', { cpu: 256, memoryLimitMiB: 512, taskRole: role });
     task.addToTaskRolePolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:GetSecretValue', 'secretsmanager:DescribeSecret'],
-      resources: [t5Arn('editor'), t5Arn('reviewer'), t5Arn('sealer'), t5Arn('bootstrap')],
+      resources: [t5Arn('editor', this), t5Arn('reviewer', this), t5Arn('sealer', this), t5Arn('bootstrap', this)],
     }));
     const logsGroup = new logs.LogGroup(this, 'Logs', {
-      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.RETAIN,
+      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: dataRemoval(this),
     });
     task.addContainer('Bootstrap', {
       image: t5RuntimeImage(),
-      environment: t5UpstreamEnvironment(props.issuer, true),
+      environment: {
+        ...t5UpstreamEnvironment(props.issuer, true, this),
+        ...(bootstrapAlias ? { SAGE_T5_ST_URL: `http://${t5Host}:${t5Port}` } : {}),
+      },
       command: ['node', 'extensions/vocbench/t5-bootstrap.mjs'],
       logging: ecs.LogDrivers.awsLogs({ logGroup: logsGroup, streamPrefix: 't5-bootstrap' }),
       readonlyRootFilesystem: true,
@@ -102,6 +112,7 @@ export class T5Bootstrap extends Stack {
           }),
         ]),
       });
+      if (bootstrapAlias) invoke.node.addDependency(bootstrapAlias);
       new CfnOutput(this, 'BootstrapTaskArn', { value: invoke.getResponseField('tasks.0.taskArn') });
     }
   }

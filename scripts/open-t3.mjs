@@ -8,9 +8,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
 import { signTestIdentity, signerKeyArn } from './t2-identity.mjs';
 
+import { domainsTunnel, freshIdentity, freshNamespace, freshStack } from './t10-fresh-target.mjs';
+
 const exec = promisify(execFile);
 const loopback = '127.0.0.1';
-const remoteHost = 'api.domains.sage.internal';
+const remoteHost = freshNamespace ? `api.domains.${freshNamespace}.sage.internal` : 'api.domains.sage.internal';
 const region = 'cn-northwest-1';
 const subjects = ['planner-east', 'planner-south', 'editor-east', 'reviewer-east', 'publisher-east', 'data-owner-east', 'quality-owner-east', 'quality-owner-south', 'metric-owner-east', 'admin', 'anonymous'];
 const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, t5Timeout: 90_000, t6Timeout: 120_000, queryTimeout: 120_000, t8Timeout: 240_000, startupTimeout: 60_000, bodyBytes: 8_192,
@@ -70,7 +72,7 @@ function fixtureIdentity(key, subject) {
   return () => {
     if (Date.now() >= refreshAt) {
       const issuedAt = Date.now();
-      bearer = signTestIdentity(key, subject, {
+      bearer = signTestIdentity(key, subject, freshIdentity ?? {
         iss: 'https://t2-fixture.sage.invalid', aud: 'sage-t2-ningxia',
       });
       refreshAt = issuedAt + 240_000;
@@ -223,7 +225,7 @@ async function main() {
   let identity;
   if (subject !== 'anonymous') {
     try {
-      process.env.SAGE_T2_SIGNING_KEY_ARN = await aws('cloudformation', 'describe-stacks', '--stack-name', 'SageDomainsTestIdentity',
+      process.env.SAGE_T2_SIGNING_KEY_ARN = await aws('cloudformation', 'describe-stacks', '--stack-name', freshStack('Identity', 'SageDomainsTestIdentity'),
         '--query', "Stacks[0].Outputs[?OutputKey=='SigningKeyArn'].OutputValue | [0]", '--output', 'text');
     } catch {
       throw new Error('无法读取 SageDomainsTestIdentity 栈的签名公钥标识，请检查宁夏 profile 与 CloudFormation 读取权限。');
@@ -232,7 +234,7 @@ async function main() {
     try { identity(); } catch { throw new Error('宁夏 KMS 合成会话签名失败，请检查获准的签名 profile 和密钥策略。'); }
   }
   const upstreamPort = await availablePort();
-  const tunnel = spawn('bash', [fileURLToPath(new URL('./t2-ningxia.sh', import.meta.url)), 'tunnel', String(upstreamPort)],
+  const tunnel = spawn('bash', [fileURLToPath(new URL('../' + domainsTunnel[0], import.meta.url)), ...domainsTunnel.slice(1), String(upstreamPort)],
     { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const server = proxy(upstreamPort, identity, subject);
   let sessionId;

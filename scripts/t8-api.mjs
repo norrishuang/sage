@@ -1,3 +1,4 @@
+import { freshStack } from './t10-fresh-target.mjs';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,7 +14,7 @@ assert(!process.env.NODE_DEBUG && !process.env.NODE_DEBUG_NATIVE);
 process.env.AWS_PROFILE = 'cn';
 process.env.AWS_REGION = 'cn-northwest-1';
 process.env.SAGE_T2_SIGNING_KEY_ARN ??= chinaAws('cloudformation', 'describe-stacks',
-  '--stack-name', 'SageDomainsTestIdentity', '--query',
+  '--stack-name', freshStack('Identity', 'SageDomainsTestIdentity'), '--query',
   "Stacks[0].Outputs[?OutputKey=='SigningKeyArn'].OutputValue | [0]", '--output', 'text');
 
 const domain = '/v1/domains/replenishment';

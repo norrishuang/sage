@@ -5,6 +5,7 @@ import {
   aws_s3_deployment as deployment, custom_resources as cr,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
+import { bucketRemoval, freshName, freshTable } from './fresh-config.js';
 import { t6Table } from './t6-data.js';
 import { t7Table } from './t7-data.js';
 import { t9Columns, t9Table } from './t9-data.js';
@@ -16,21 +17,21 @@ const sourcePrefix = 'fixture/replenishment/east/inventory';
 const resultPrefix = 'results/sage-t4-probe/';
 const demandColumn = 'net_demand_7d_units';
 
-const exportName = (name: string) => 'SageT4Data:' + name;
+const exportName = (scope: Construct, name: string) => freshName(scope, 'SageT4Data:' + name);
 
 export function t4ServiceConfig(scope: Construct, enableT6 = false, enableT7 = false, enableT9 = false) {
-  const taskRole = iam.Role.fromRoleArn(scope, 'T4TaskRole', cdk.Fn.importValue(exportName('ProbeRoleArn')), {
+  const taskRole = iam.Role.fromRoleArn(scope, 'T4TaskRole', cdk.Fn.importValue(exportName(scope, 'ProbeRoleArn')), {
     mutable: false,
   });
   return {
     taskRole,
     taskEnvironment: {
-      SAGE_T4_BUCKET: cdk.Fn.importValue(exportName('Bucket')),
-      SAGE_T4_WORKGROUP: workgroupName,
+      SAGE_T4_BUCKET: cdk.Fn.importValue(exportName(scope, 'Bucket')),
+      SAGE_T4_WORKGROUP: freshName(scope, workgroupName),
       SAGE_T4_BINDINGS_JSON: JSON.stringify([{
         domainId: 'replenishment', plant: 'EAST',
         tables: [{
-          database: databaseName, table: tableName,
+          database: freshName(scope, databaseName, '_'), table: tableName,
           dependencies: [
             { kind: 'mapping', id: 'inventory-inventory_snapshot', columns: [
               demandColumn, 'available_units', 'inventory_snapshot_id', 'plant_id', 'component_id', 'snapshot_at_utc',
@@ -39,18 +40,18 @@ export function t4ServiceConfig(scope: Construct, enableT6 = false, enableT7 = f
             { kind: 'metric', id: 'inventory.shortage_components', columns: [demandColumn, 'available_units', 'component_id'] },
           ],
         }, ...(enableT6 ? [{
-          ...t6Table, dependencies: [{ kind: 'mapping', id: 'ontology', columns: [
+          ...freshTable(scope, t6Table), dependencies: [{ kind: 'mapping', id: 'ontology', columns: [
             'qualification_id', 'valid_from', 'valid_to',
           ] }],
         }] : []), ...(enableT7 ? [{
-          ...t7Table, dependencies: [
+          ...freshTable(scope, t7Table), dependencies: [
             { kind: 'metric', id: 'inventory.shortage_units', columns: ['stock_units', 'demand_units'] },
             { kind: 'metric', id: 'inventory.shortage_components', columns: ['stock_units', 'demand_units', 'component_id'] },
             { kind: 'metric', id: 'inventory.available_units', columns: ['stock_units', 'scheduled_receipt_units'] },
             { kind: 'metric', id: 'inventory.demand_units', columns: ['demand_units'] },
           ],
         }] : []), ...(enableT9 ? [{
-          ...t9Table, dependencies: [{ kind: 'mapping', id: 'supply', columns: t9Columns }],
+          ...freshTable(scope, t9Table), dependencies: [{ kind: 'mapping', id: 'supply', columns: t9Columns }],
         }] : [])],
       }]),
     },
@@ -60,6 +61,8 @@ export function t4ServiceConfig(scope: Construct, enableT6 = false, enableT7 = f
 export class T4Data extends cdk.Stack {
   constructor(scope: Construct, id: string, props: cdk.StackProps) {
     super(scope, id, props);
+    const catalogName = freshName(this, databaseName, '_');
+    const group = freshName(this, workgroupName);
     const fixtureColumn = new cdk.CfnParameter(this, 'DemandColumn', {
       type: 'String',
       default: demandColumn,
@@ -75,7 +78,7 @@ export class T4Data extends cdk.Stack {
       encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true,
       versioned: true,
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
+      ...bucketRemoval(this),
       lifecycleRules: [{
         prefix: resultPrefix,
         expiration: cdk.Duration.days(7),
@@ -123,7 +126,7 @@ export class T4Data extends cdk.Stack {
     const database = new glue.CfnDatabase(this, 'Catalog', {
       catalogId: this.account,
       databaseInput: {
-        name: databaseName,
+        name: catalogName,
         description: 'SAGE T4 synthetic replenishment catalog',
         locationUri: bucket.s3UrlForObject(sourcePrefix + '/'),
         createTableDefaultPermissions: [],
@@ -162,7 +165,7 @@ export class T4Data extends cdk.Stack {
     table.addDependency(location);
 
     const workgroup = new athena.CfnWorkGroup(this, 'Probe', {
-      name: workgroupName,
+      name: group,
       description: 'SAGE T4 synthetic EAST inventory read probe',
       recursiveDeleteOption: true,
       workGroupConfiguration: {
@@ -191,8 +194,8 @@ export class T4Data extends cdk.Stack {
     });
     const inventoryMetadataArns = [
       this.formatArn({ service: 'glue', resource: 'catalog' }),
-      resource('glue', 'database', databaseName),
-      resource('glue', 'table', databaseName + '/' + tableName),
+      resource('glue', 'database', catalogName),
+      resource('glue', 'table', catalogName + '/' + tableName),
     ];
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['glue:GetDatabase', 'glue:GetTable', 'glue:GetPartitions'],
@@ -293,7 +296,7 @@ exports.handler = async event => {
       Database: database.ref, Table: table.ref, DemandColumnName: fixtureColumn.valueAsString,
       ProbeSelectState: probeSelect.valueAsString,
     })) new cdk.CfnOutput(this, name, {
-      value, exportName: ['Bucket', 'ProbeRoleArn'].includes(name) ? exportName(name) : undefined,
+      value, exportName: ['Bucket', 'ProbeRoleArn'].includes(name) ? exportName(this, name) : undefined,
     });
   }
 }
