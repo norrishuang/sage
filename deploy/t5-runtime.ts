@@ -22,7 +22,7 @@ export function t5RuntimeImage(): ecs.ContainerImage {
       'runtime/*', '!runtime/domains', 'runtime/domains/*',
       '!runtime/domains/package.json', '!runtime/domains/package-lock.json', '!runtime/domains/*.mjs',
       '!runtime/domains/catalog.json', '!runtime/domains/manifest.schema.json',
-      '!runtime/domains/ui', '!runtime/domains/manifests',
+      '!runtime/domains/ui', '!runtime/domains/manifests', 'runtime/domains/*.test.mjs',
       'deploy/*', '!deploy/t5-runtime',
       'extensions/*', '!extensions/vocbench', 'extensions/vocbench/*', '!extensions/vocbench/t5-bootstrap.mjs',
     ],

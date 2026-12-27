@@ -50,8 +50,28 @@ function verifyMapping(mappingTurtle, mappingSha256, database, table) {
 
   let graph;
   try { graph = new Store(new Parser({ format: 'Turtle' }).parse(mappingTurtle)); } catch { invalidArtifact(); }
-  // Consume the actual sealed R2RML graph. Any leftover statement is outside
-  // this qualification profile, so no extra mapping behavior can be ignored.
+  // T6 validates only the configured qualification map in a multi-source seal.
+  // T5 and the T6 coordinator check all other maps against their T4 registrations.
+  const roots = graph.getQuads(null, rr + 'logicalTable', null, null);
+  if (roots.length > 1) {
+    const selected = roots.filter(({ object }) => graph.countQuads(object, rr + 'tableName', literal(database + '.' + table), null));
+    if (selected.length !== 1) invalidArtifact();
+    const pending = [selected[0].subject];
+    const visited = new Set();
+    const subgraph = new Store();
+    while (pending.length) {
+      const node = pending.pop();
+      if (visited.has(node.id)) continue;
+      visited.add(node.id);
+      for (const quad of graph.getQuads(node, null, null, null)) {
+        subgraph.addQuad(quad);
+        if (['logicalTable', 'subjectMap', 'predicateObjectMap', 'objectMap'].some(name => quad.predicate.value === rr + name)) {
+          pending.push(quad.object);
+        }
+      }
+    }
+    graph = subgraph;
+  }
   function take(subject, predicate, object = null) {
     const matches = graph.getQuads(subject, predicate, object, null);
     if (matches.length !== 1) invalidArtifact();

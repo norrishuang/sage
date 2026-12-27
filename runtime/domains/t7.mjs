@@ -144,7 +144,7 @@ function rowsFor(data, { plant, groupBy, component }) {
   return rows;
 }
 
-export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch } = {}) {
+export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch, pinRelease, queryPinned } = {}) {
   const { SAGE_T7_CUBE_URL: origin, SAGE_T7_BINDINGS_JSON: json } = env;
   if (!origin && !json) return null;
   if (!origin || !json || !t4) configError();
@@ -152,13 +152,15 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
   const loadCube = createCubeAdapter(privateOrigin(origin), fetcher);
   const enabled = domainId => bindings.has(domainId);
 
-  function definition(binding, view) {
+  function definition(binding, view, pinned) {
     const domain = catalog.domains.find(({ id }) => id === binding.domainId);
     const published = view === 'published';
     const definitionDigest = published ? binding.definitionDigest : binding.draftDefinitionDigest;
-    const refs = published ? [domain.activeReleaseId] : domain.candidates.map(({ revisionId }) => revisionId);
+    const manifests = published
+      ? [pinned === undefined ? getManifest(domain.activeReleaseId) : pinned]
+      : domain.candidates.map(({ revisionId }) => getManifest(revisionId));
     const baseline = binding.snapshots.find(snapshot => snapshot.id === binding.defaultSnapshotId);
-    const paired = refs.map(id => getManifest(id)).filter(manifest => manifest?.domainId === domain.id
+    const paired = manifests.filter(manifest => manifest?.domainId === domain.id
       && manifest.state === (published ? 'effective' : 'candidate') && manifest.scope.plants.includes(binding.plant)
       && manifest.cubeModel.sha256 === definitionDigest && manifest.scope.snapshotId === baseline.id
       && manifest.scope.dataAsOf === baseline.dataAsOf);
@@ -178,10 +180,20 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
   function list(context, view = 'published') {
     const { plants, scopes } = visible(context, view);
     if (!plants.size) fail('FORBIDDEN');
+    const pinned = view === 'published' && context.manifest;
+    if (pinned?.kind === 'product') {
+      if (pinned.domainId !== context.domainId || pinned.state !== 'effective') fail('NO_ACTIVE_RELEASE');
+      const { snapshotId, dataAsOf } = pinned.scope;
+      const authorized = pinned.scope.plants.filter(plant => plants.has(plant));
+      if (!authorized.length) fail('NO_ACTIVE_RELEASE');
+      return { metrics, dimensions, scopes: authorized.map(plant => ({
+        plant, defaultSnapshotId: snapshotId, snapshots: [{ id: snapshotId, dataAsOf }], modelRevision: pinned.cubeModel.sha256
+      })) };
+    }
     if (!scopes.length) fail('NO_ACTIVE_RELEASE');
     return { metrics, dimensions, scopes: scopes.map(binding => {
       const { plant, defaultSnapshotId, snapshots, modelRevision, draftModelRevision } = binding;
-      const manifest = definition(binding, view);
+      const manifest = definition(binding, view, context.manifest);
       return { plant, defaultSnapshotId, snapshots, modelRevision: view === 'draft' ? draftModelRevision : modelRevision,
         availableBasis: fixtureMetadata(manifest, 'metrics')?.availableBasis };
     }) };
@@ -198,13 +210,36 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
       || (snapshotId !== undefined && !matches(snapshotId, id))
       || (component !== undefined && (groupBy !== 'component' || !matches(component, componentId)))) fail('BAD_REQUEST');
     if (plant !== undefined && !plants.has(plant)) fail('FORBIDDEN');
+    const pinned = view === 'published'
+      ? context.manifest === undefined ? await pinRelease?.(domainId) : context.manifest : undefined;
+    if (pinned?.kind === 'product') {
+      if (pinned.domainId !== domainId || pinned.state !== 'effective') fail('NO_ACTIVE_RELEASE');
+      const selected = pinned.scope.plants.filter(allowed => plants.has(allowed) && (plant === undefined || plant === allowed));
+      if (!selected.length) fail('NO_ACTIVE_RELEASE');
+      if (selected.length > 1) fail('SCOPE_CONFLICT');
+      if (snapshotId !== undefined && snapshotId !== pinned.scope.snapshotId) fail('NOT_FOUND');
+      if (!queryPinned) fail('TOOL_UNAVAILABLE');
+      const result = await queryPinned({ manifest: pinned, plant: selected[0], payload, requestId });
+      const provenance = result?.provenance;
+      const source = provenance?.source;
+      if (result?.domainId !== domainId || result.plant !== selected[0] || result.view !== 'published'
+        || result.snapshotId !== pinned.scope.snapshotId || result.dataAsOf !== pinned.scope.dataAsOf
+        || provenance?.definitionReleaseId !== pinned.releaseId || provenance.definitionContentSha256 !== pinned.contentSha256
+        || provenance.modelRevision !== pinned.cubeModel.sha256 || provenance.modelDigest !== pinned.cubeModel.sha256
+        || !pinned.sources.some(({ id, database, table, binding }) => id === source?.id
+          && database === source.database && table === source.table
+          && binding.sha256 === source.sha256 && binding.revision === String(source.revision))) {
+        fail('TOOL_UNAVAILABLE');
+      }
+      return result;
+    }
     const selected = plant === undefined ? scopes : scopes.filter(scope => scope.plant === plant);
     if (selected.length === 0) fail('NO_ACTIVE_RELEASE');
     if (selected.length > 1) fail('SCOPE_CONFLICT');
     const [binding] = selected;
     const snapshot = binding.snapshots.find(item => item.id === (snapshotId ?? binding.defaultSnapshotId));
     if (!snapshot) fail('NOT_FOUND');
-    const manifest = definition(binding, view);
+    const manifest = definition(binding, view, pinned);
     const revision = view === 'draft' ? binding.draftModelRevision : binding.modelRevision;
     const scope = { plant: binding.plant, snapshotId: snapshot.id, snapshotAt: snapshot.dataAsOf, groupBy,
       ...(component === undefined ? {} : { component }) };
@@ -242,6 +277,37 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
     return query(context, { ...input, plant, snapshotId });
   }
 
-  return { enabled, list, query, runAgentTool,
+  async function releaseBinding(domainId, plant) {
+    const binding = bindings.get(domainId)?.find(item => item.plant === plant && item.draftModelRevision);
+    if (!binding) fail('NO_ACTIVE_RELEASE');
+    const { source, sha256 } = await t4({ action: 't7.source', domainId, plants: [plant],
+      resourceId: binding.sourceId, payload: { database: binding.database, table: binding.table } });
+    if (source.plant !== plant || source.database !== binding.database || source.table !== binding.table
+      || !matches(source.id, id) || !Number.isSafeInteger(source.sourceRevision) || source.sourceRevision < 1
+      || !matches(sha256, digest)) fail('METRICS_SOURCE_UNAVAILABLE');
+    const columns = new Set(source.scan.columns.map(({ name }) => name));
+    if ([...inventoryColumns, 'scheduled_receipt_units'].some(name => !columns.has(name))) fail('METRICS_SOURCE_UNAVAILABLE');
+    const manifest = definition(binding, 'draft');
+    return { source, sha256, snapshot: binding.snapshots.find(item => item.id === binding.defaultSnapshotId),
+      revision: binding.draftModelRevision, definitionSha256: manifest.cubeModel.sha256,
+      availableBasis: fixtureMetadata(manifest, 'metrics')?.availableBasis };
+  }
+
+  async function queryRelease({ revision, source, plant, snapshotId, dataAsOf, requestId,
+    groupBy = 'plant', component, originOverride }) {
+    if (!matches(revision, digest) || !matches(snapshotId, id) || !canonicalTime(dataAsOf)
+      || !dimensions.includes(groupBy) || (component !== undefined && (groupBy !== 'component' || !matches(component, componentId)))) {
+      fail('BAD_REQUEST');
+    }
+    const scope = { plant, snapshotId, snapshotAt: dataAsOf, groupBy, ...(component === undefined ? {} : { component }) };
+    try {
+      const load = originOverride ? createCubeAdapter(privateOrigin(originOverride), fetcher) : loadCube;
+      return rowsFor(await load({ revision, source, scope, requestId }), scope);
+    } catch {
+      fail('TOOL_UNAVAILABLE');
+    }
+  }
+
+  return { enabled, list, query, runAgentTool, releaseBinding, queryRelease,
     canPreviewDraft: context => visible(context, 'draft').scopes.length > 0 };
 }

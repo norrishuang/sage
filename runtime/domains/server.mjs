@@ -8,6 +8,8 @@ import { configureT4 } from './t4.mjs';
 import { configureT5 } from './t5.mjs';
 import { configureT6 } from './t6.mjs';
 import { configureT7 } from './t7.mjs';
+import { configureT8 } from './t8.mjs';
+import { configureT8Preparation } from './t8-prepare.mjs';
 import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
@@ -27,6 +29,11 @@ const messages = {
   VALIDATION_REQUIRED: [409, '发布前需完成候选资质校验。'],
   VALIDATION_FAILED: [409, '最新资质校验未通过，发布已阻止。'],
   VALIDATION_STALE: [409, '候选输入或资质样本已变化，请重新运行校验。'],
+  RELEASE_CONFLICT: [409, '发布指针或审核状态已变化，请刷新后重试。'],
+  RELEASE_PREPARATION_REQUIRED: [409, '请先准备候选及其验证证据。'],
+  RELEASE_APPROVAL_REQUIRED: [409, '此候选及其证据尚未获独立批准。'],
+  RELEASE_STALE: [409, '候选制品、数据或证据已变化，请重新准备并提交审核。'],
+  RECONCILIATION_FAILED: [409, 'Cube 汇总与 Ontop 明细未能在同一快照对账。'],
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
@@ -89,6 +96,10 @@ const maintenance = [
   route('POST', 'candidates', 'candidates.write'),
   route('POST', 'candidates/:id/submit', 'candidates.submit'),
   route('POST', 'candidates/:id/review', 'candidates.review'),
+  route('GET', 'releases', 'release.read', 'release.list'),
+  route('GET', 'releases/:id', 'release.read', 'release.detail'),
+  route('GET', 'candidates/:id/release', 'release.read', 'release.candidate'),
+  route('POST', 'candidates/:id/prepare', 'release.prepare'),
   route('POST', 'candidates/:id/publish', 'release.write', 'release.publish'),
   route('POST', 'releases/:id/rollback', 'release.write', 'release.rollback')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':id', '([a-z0-9.-]+)')
@@ -100,6 +111,13 @@ const t4Fields = {
   'sources.scan': ['operationId', 'expectedSourceRevision'],
   'sops.register': ['operationId', 'sop'],
   'sops.revision': null
+};
+
+const releaseFields = {
+  prepare: ['operationId', 'expectedPointerVersion'],
+  review: ['operationId', 'preparationId', 'decision', 'reason'],
+  publish: ['operationId', 'preparationId', 'expectedPointerVersion'],
+  rollback: ['operationId', 'expectedPointerVersion']
 };
 
 function jsonResponse(res, status, body) {
@@ -200,13 +218,22 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 }
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
-  registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies } = {}) {
+  registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
+  t8Dependencies } = {}) {
   const { catalog, getManifest } = registry;
   const authenticate = configureIdentity(env, catalog);
   const t4 = configureT4(env, catalog, t4Dependencies);
   const t5 = configureT5(env, catalog, t4, t5Dependencies);
   const t6 = configureT6(env, catalog, t4, t5, t6Dependencies);
-  const t7 = configureT7(env, registry, t4, t7Dependencies);
+  let t8;
+  const t7 = configureT7(env, registry, t4, {
+    ...t7Dependencies, pinRelease: domainId => t8?.enabled(domainId) ? t8.pin(domainId) : undefined,
+    queryPinned: input => t8.queryMetrics(input)
+  });
+  const preparation = t8Dependencies?.adapter
+    ?? (env.SAGE_T8_BUCKET ? configureT8Preparation(env, { registry, t4, t5, t6, t7 }, t8Dependencies?.preparation) : null);
+  t8 = configureT8(env, registry, preparation, t8Dependencies);
+  const pin = domain => t8?.enabled(domain.id) ? t8.pin(domain.id) : getManifest(domain.activeReleaseId);
 
   return createServer(async (req, res) => {
     const requestId = randomUUID();
@@ -297,6 +324,27 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const domain = catalog.domains.find(({ id }) => id === domainId);
       trace.domainId = domainId;
       const metricsContext = { domainId, grants, requestId };
+      const releaseAction = endpoint.action === 'candidates.review' ? 'review'
+        : endpoint.action.startsWith('release.') ? endpoint.action.slice('release.'.length) : null;
+      if (releaseAction && t8?.enabled(domainId)
+        && (!['publish', 'review'].includes(releaseAction) || t8.scope(domainId, resourceId))) {
+        trace.policyDecision = 'allowed';
+        trace.action = 'release.' + releaseAction;
+        const fields = releaseFields[releaseAction];
+        const payload = fields ? await readBody(req, fields) : undefined;
+        trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
+          ? payload.operationId : undefined;
+        const scope = t8.scope(domainId, resourceId);
+        if (scope) Object.assign(trace, { plant: scope.plant, candidateId: resourceId });
+        const result = await t8.handle({ action: releaseAction, domainId, resourceId, plants, actor: { issuer, subject },
+          payload, requestId, probes: probe => (trace.t8Probes ??= []).push(probe) });
+        const { event, manifest, prepared, replayed } = result;
+        trace.releaseId = manifest?.releaseId ?? prepared?.manifest.releaseId;
+        trace.contentSha256 = manifest?.contentSha256 ?? prepared?.manifest.contentSha256;
+        trace.t8 = { pointerVersion: event?.pointerVersion ?? result.pointerVersion, eventId: event?.eventId,
+          preparationId: prepared?.preparationId ?? payload?.preparationId, replayed };
+        return { domainId, ...result };
+      }
       if (['metrics.query', 'metrics.draft', 'metrics.draft.query'].includes(endpoint.action)) {
         if (!t7?.enabled(domainId)) reject('NOT_IMPLEMENTED');
         trace.policyDecision = 'allowed';
@@ -362,9 +410,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         'validation.read': ({ governance }) => ({ validation: governance.validation })
       };
       if (Object.hasOwn(releasedMetadata, endpoint.action)) {
+        const active = await pin(domain);
         const controlledMetrics = endpoint.action === 'metrics.read' && t7?.enabled(domainId)
-          ? { catalog: t7.list(metricsContext), canPreviewDraft: t7.canPreviewDraft(metricsContext) } : {};
-        const active = getManifest(domain.activeReleaseId);
+          ? { catalog: t7.list({ ...metricsContext, manifest: active }), canPreviewDraft: t7.canPreviewDraft(metricsContext) } : {};
         if (controlledMetrics.catalog && (!active || !active.scope.plants.every(plant => plants.includes(plant)))) {
           return { domainId, ...controlledMetrics };
         }
@@ -379,9 +427,10 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           ...releasedMetadata[endpoint.action](manifest), ...managed, ...quality, ...controlledMetrics };
       }
       if (endpoint.action === 'preview') {
-        const { question, candidateId } = await readQuestion(req, ['question', 'candidateId']);
+        const { question, candidateId, preparationId } = await readQuestion(req, ['question', 'candidateId', 'preparationId']);
         if (typeof candidateId !== 'string' || !/^[a-z0-9.-]{1,128}$/.test(candidateId)) reject('BAD_REQUEST');
-        return answer(question, 'preview', grants, domain, candidateId);
+        if (preparationId !== undefined && (typeof preparationId !== 'string' || !/^[a-f0-9]{64}$/.test(preparationId))) reject('BAD_REQUEST');
+        return answer(question, 'preview', grants, domain, candidateId, preparationId);
       }
       if (endpoint.action === 'candidates.list') {
         const candidates = domain.candidates.map(({ id, revisionId }) => ({ id, manifest: getManifest(revisionId) }))
@@ -401,13 +450,19 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       reject('NOT_IMPLEMENTED');
     }
 
-    async function answer(question, permission, grants, previewDomain, candidateId) {
+    async function answer(question, permission, grants, previewDomain, candidateId, preparationId) {
       const normalized = question.normalize('NFKC');
       const possible = resolveScope(catalog, grants, permission, normalized, previewDomain?.id);
       let candidate;
       if (previewDomain) {
-        candidate = guardManifest(getManifest(previewDomain.candidates.find(({ id }) => id === candidateId)?.revisionId),
-          previewDomain.id, plantAccess(grants, previewDomain.id, permission), 'NOT_FOUND');
+        const previewPlants = plantAccess(grants, previewDomain.id, permission);
+        if (t8?.scope(previewDomain.id, candidateId)) {
+          candidate = await t8.preview(previewDomain.id, candidateId, previewPlants, preparationId);
+        } else {
+          if (preparationId !== undefined) reject('NOT_FOUND');
+          candidate = guardManifest(getManifest(previewDomain.candidates.find(({ id }) => id === candidateId)?.revisionId),
+            previewDomain.id, previewPlants, 'NOT_FOUND');
+        }
       }
       const scope = candidate ? possible.filter(({ plant }) => candidate.scope.plants.includes(plant)) : possible;
       if (previewDomain && (scope.length === 0 || matching(catalog.plants, normalized)
@@ -423,14 +478,16 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
       const [{ domain, plant }] = scope;
       Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
-      const manifest = candidate ?? getManifest(domain.activeReleaseId);
+      const manifest = candidate ?? await pin(domain);
+      trace.releasePinnedAt = new Date().toISOString();
       if (!manifest || manifest.domainId !== domain.id || !manifest.scope.plants.includes(plant)
         || manifest.state !== (candidate ? 'candidate' : 'effective')) reject('NO_ACTIVE_RELEASE');
       const { releaseId, contentSha256, effectiveAt } = manifest;
       Object.assign(trace, { releaseId, contentSha256, dataAsOf: manifest.scope.dataAsOf, snapshotId: manifest.scope.snapshotId });
       let result;
       try {
-        result = await execute(Object.freeze({ manifest, plant, question: normalized }));
+        const engine = manifest.kind === 'product' && t8?.enabled(domain.id) ? t8.execute : execute;
+        result = await engine(Object.freeze({ manifest, plant, question: normalized, requestId }));
         if (!resultMatchesManifest(result, manifest)) reject('TOOL_UNAVAILABLE');
       } catch {
         reject('TOOL_UNAVAILABLE');

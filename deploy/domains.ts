@@ -1,10 +1,11 @@
 import {
-  Duration, RemovalPolicy,
+  Duration, IgnoreMode, RemovalPolicy,
   aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets,
   aws_iam as iam, aws_logs as logs, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
+import { readdirSync } from 'node:fs';
 import { t5RuntimeImage } from './t5-runtime.js';
 import { t7Port } from './t7-data.js';
 
@@ -26,6 +27,7 @@ interface DomainServiceProps {
   t5?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
   t6?: { taskEnvironment: Record<string, string>; rdf4jSecurityGroupId: string };
   t7?: { taskEnvironment: Record<string, string>; cubeSecurityGroupId: string };
+  t8?: { taskEnvironment: Record<string, string>; ontopEnvironment: Record<string, string>; policy: iam.CfnPolicy };
 }
 
 export class DomainService extends Construct {
@@ -43,6 +45,7 @@ export class DomainService extends Construct {
       ...props.t5?.taskEnvironment,
       ...props.t6?.taskEnvironment,
       ...props.t7?.taskEnvironment,
+      ...props.t8?.taskEnvironment,
       PORT: String(DomainService.port),
       SAGE_OIDC_ISSUER: oidc.issuer,
       SAGE_OIDC_AUDIENCE: oidc.audience,
@@ -54,6 +57,7 @@ export class DomainService extends Construct {
       vpc: cluster.vpc, allowAllOutbound: false,
     });
     this.securityGroup.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
+    if (props.t8) this.securityGroup.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(444));
     if (connectorSecurityGroupId) {
       const connector = ec2.SecurityGroup.fromSecurityGroupId(this, 'Connector', connectorSecurityGroupId, {
         allowAllOutbound: false,
@@ -74,7 +78,7 @@ export class DomainService extends Construct {
       retention: logs.RetentionDays.ONE_MONTH, removalPolicy: RemovalPolicy.RETAIN,
     });
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
-      cpu: 256, memoryLimitMiB: 512, taskRole: props.t4?.taskRole,
+      cpu: props.t8 ? 1024 : 256, memoryLimitMiB: props.t8 ? 4096 : 512, taskRole: props.t4?.taskRole,
     });
     const container = task.addContainer('Domains', {
       image: props.t5 ? t5RuntimeImage() : ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../runtime/domains/', import.meta.url)), {
@@ -89,12 +93,41 @@ export class DomainService extends Construct {
       },
     });
     container.addPortMappings({ containerPort: DomainService.port });
+    if (props.t8) {
+      const root = fileURLToPath(new URL('../', import.meta.url));
+      task.addContainer('Ontop', {
+        image: ecs.ContainerImage.fromAsset(root, {
+          file: 'runtime/domains/t8-ontop.Dockerfile',
+          platform: assets.Platform.LINUX_AMD64,
+          ignoreMode: IgnoreMode.DOCKER,
+          exclude: [
+            ...readdirSync(root).filter(entry => entry !== 'runtime'),
+            'runtime/*', '!runtime/domains', '!runtime/context',
+            'runtime/context/*', '!runtime/context/runtime.mjs',
+            'runtime/domains/*', '!runtime/domains/t8-ontop.Dockerfile',
+            '!runtime/domains/package.json', '!runtime/domains/package-lock.json',
+            '!runtime/domains/t4-aws.mjs', '!runtime/domains/t6-sample.mjs',
+            '!runtime/domains/t8-ontop-server.mjs', '!runtime/domains/t8-prepare-inventory.mjs',
+            '!runtime/domains/t8-prepare-ontop.mjs',
+          ],
+        }),
+        environment: props.t8.ontopEnvironment,
+        memoryLimitMiB: 3072,
+        logging: ecs.LogDrivers.awsLogs({ streamPrefix: 't8-ontop', logGroup: this.logGroup }),
+        healthCheck: {
+          command: ['CMD', 'node', '-e',
+            "fetch('http://127.0.0.1:18082/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"],
+          startPeriod: Duration.seconds(30),
+        },
+      });
+    }
     this.service = new ecs.FargateService(this, 'Service', {
       cluster, taskDefinition: task, vpcSubnets: props.subnets, securityGroups: [this.securityGroup],
       assignPublicIp: false, desiredCount: 1, minHealthyPercent: 100, circuitBreaker: { rollback: true },
       cloudMapOptions: { name: 'api', cloudMapNamespace: namespace, dnsTtl: Duration.seconds(10) },
     });
     if (props.t5) this.service.node.addDependency(props.t5.policy);
+    if (props.t8) this.service.node.addDependency(props.t8.policy);
     this.host = `api.${namespace.namespaceName}`;
   }
 }

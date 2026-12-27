@@ -5,6 +5,7 @@ import { managedSection, managedDetail } from './sources.mjs';
 import { ontologySection, ontologyWorkspace } from './ontologies.mjs';
 import { releaseValidation, validationDetail, validationSection } from './validation.mjs';
 import { metricDetail, metricSection } from './metrics.mjs';
+import { releaseCandidateView, releasePath, releaseSection, retainedReleaseView } from './releases.mjs';
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
@@ -82,6 +83,11 @@ function recover(error, route, retry) {
 }
 
 async function releaseData(domain, signal) {
+  try {
+    return { coordinator: await api(domainApi(domain, 'releases'), signal) };
+  } catch (error) {
+    if (!['NOT_FOUND', 'NOT_IMPLEMENTED'].includes(error.code)) throw error;
+  }
   const [active, candidates] = await Promise.all([
     api(domainApi(domain, 'manifest'), signal).catch(error => {
       if (['FORBIDDEN', 'NO_ACTIVE_RELEASE'].includes(error.code)) return error;
@@ -118,7 +124,7 @@ function domainActions(route, domain, signal) {
     signal, read: path => api(domainApi(domain, path), signal),
     write: (path, body, method) => api(domainApi(domain, path), signal, body, method),
     error: (error, retry) => recover(error, route, retry),
-    refresh: () => show({ focus: true }),
+    refresh: notice => show({ focus: true, notice: typeof notice === 'string' ? notice : undefined }),
     open: href => {
       history.pushState(null, '', href);
       show({ focus: true });
@@ -131,6 +137,7 @@ function readSection(route, domains, results, signal) {
   const sections = results.map(({ domain, data, error }) => {
     if (error) return el('section', { class: 'panel' }, el('h2', {}, domain.name), problem(error, () => show()));
     if (module === 'metrics' && data.catalog) return metricSection(domain, data.catalog);
+    if (module === 'releases' && data.coordinator) return releaseSection(domain, data.coordinator);
     const section = domainSection(module, domain, data);
     return module === 'sources' ? [managedSection(domain, data, domainActions(route, domain, signal)), section] : section;
   });
@@ -140,19 +147,44 @@ function readSection(route, domains, results, signal) {
 }
 
 function matchesFor({ module, id, kind }, results) {
-  return results.flatMap(({ domain, data }) =>
-    data ? (kind ? data[kind === 'glue' ? 'managedSources' : 'managedSops'] ?? []
-      : (module === 'metrics' ? data.catalog?.metrics : undefined) ?? recordsFor(module, data))
-      .filter(record => record.id === id || (module === 'metrics' && id === 'cube-replenishment-summary' &&
-        record.id === 'inventory.shortage_units')).map(record => ({ domain, data, record })) : []);
+  const retained = module === 'releases' && new URLSearchParams(location.search).get('record') === 'release';
+  return results.flatMap(({ domain, data }) => {
+    if (!data) return [];
+    if (data.coordinator) {
+      const candidate = !retained && data.coordinator.candidates.some(item => item.candidateId === id);
+      return candidate || data.coordinator.releases.some(item => item.releaseId === id)
+        ? [{ domain, data, record: { id, candidate } }] : [];
+    }
+    const records = kind ? data[kind === 'glue' ? 'managedSources' : 'managedSops'] ?? []
+      : (module === 'metrics' ? data.catalog?.metrics : undefined) ?? recordsFor(module, data);
+    return records.filter(record => record.id === id || (module === 'metrics' && id === 'cube-replenishment-summary' &&
+      record.id === 'inventory.shortage_units')).map(record => ({ domain, data, record }));
+  });
 }
 
 async function detailPage(route, results, signal) {
   const { module, id, kind, revision } = route;
-  const matches = matchesFor(route, results);
+  let matches = matchesFor(route, results);
+  if (!matches.length && module === 'releases' && new URLSearchParams(location.search).get('record') !== 'release') {
+    const historical = await Promise.all(results.filter(({ data }) => data?.coordinator).map(async ({ domain, data }) => {
+      const actions = domainActions(route, domain, signal);
+      try {
+        const candidate = await actions.read('candidates/' + encodeURIComponent(id));
+        if (!candidate.manifest) return null;
+        const activeId = data.coordinator.activeReleaseId;
+        const active = activeId && await actions.read('releases/' + encodeURIComponent(activeId));
+        return { domain, data: { active: active && { ...active, releaseId: activeId }, candidate },
+          record: { id, title: id, state: '草稿' } };
+      } catch (error) {
+        if (error.code === 'NOT_FOUND') return null;
+        throw error;
+      }
+    }));
+    matches = historical.filter(Boolean);
+  }
   if (matches.length > 1) return [heading(modules[module].label), state('请选择业务域', '此标识存在于多个业务域。',
-    el('ul', {}, matches.map(({ domain }) => el('li', {}, link(
-      kind ? managedPath(kind, id, domain.id, revision) : pagePath(module, id, domain.id), domain.name)))))];
+    el('ul', {}, matches.map(({ domain, data, record }) => el('li', {}, link(kind ? managedPath(kind, id, domain.id, revision)
+      : data.coordinator ? releasePath(id, domain.id, !record.candidate) : pagePath(module, id, domain.id), domain.name)))))];
   if (!matches.length) {
     const error = results.find(result => result.error)?.error
       ?? (results.length === 1 ? results[0].data?.activeError : null) ?? new RequestError('NOT_FOUND');
@@ -161,10 +193,29 @@ async function detailPage(route, results, signal) {
 
   const { domain, data, record } = matches[0];
   if (kind) return managedDetail(route, domain, record, domainActions(route, domain, signal));
+  if (data.coordinator) {
+    const actions = domainActions(route, domain, signal);
+    const releaseApi = id => 'releases/' + encodeURIComponent(id);
+    if (!record.candidate) {
+      const { manifest, prepared } = await actions.read(releaseApi(id));
+      return retainedReleaseView(domain, identity, manifest, prepared, data.coordinator, actions);
+    }
+    const candidate = await actions.read('candidates/' + encodeURIComponent(id) + '/release');
+    let active;
+    let activeError;
+    if (candidate.activeReleaseId) {
+      try { ({ manifest: active } = await actions.read(releaseApi(candidate.activeReleaseId))); }
+      catch (error) {
+        if (signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
+        activeError = error;
+      }
+    }
+    return releaseCandidateView(domain, identity, candidate, active, actions, activeError);
+  }
   if (module === 'metrics' && data.catalog) {
     return metricDetail(domain, record, data, domainActions(route, domain, signal));
   }
-  if (module === 'releases' && record.state === '草稿') {
+  if (module === 'releases' && record.state === '草稿' && !data.candidate) {
     data.candidate = await api(domainApi(domain, 'candidates/' + encodeURIComponent(id)), signal);
     if (record.validationManaged) {
       const candidate = data.candidate.candidate;
@@ -202,25 +253,40 @@ async function validationPage(route, domains, filtered, signal, selected) {
 }
 
 async function previewPage(route, domains, signal) {
+  const preparationId = new URLSearchParams(location.search).get('preparation');
   const matches = await Promise.all(domains.map(async domain => {
     try {
-      const result = await api(domainApi(domain, 'candidates/' + encodeURIComponent(route.id)), signal);
-      return { domain, result };
+      const path = 'candidates/' + encodeURIComponent(route.id);
+      try {
+        const { prepared } = await api(domainApi(domain, path + '/release'), signal);
+        if (!prepared || (preparationId && prepared.preparationId !== preparationId)) return { domain, stale: true };
+        return { domain, manifest: prepared.manifest, preparationId: prepared.preparationId };
+      } catch (error) {
+        if (!['NOT_FOUND', 'NOT_IMPLEMENTED'].includes(error.code)) throw error;
+      }
+      if (preparationId) return { domain, stale: true };
+      const { manifest } = await api(domainApi(domain, path), signal);
+      return manifest ? { domain, manifest } : null;
     } catch (error) {
       if (error.code === 'NOT_FOUND') return null;
       throw error;
     }
   }));
-  const available = matches.filter(match => match && canPreviewScope(match.domain, match.result.manifest.scope));
+  const available = matches.filter(match => match?.manifest && canPreviewScope(match.domain, match.manifest.scope));
+  if (!available.length && matches.some(match => match?.stale)) {
+    return [heading('草稿预览'), state('准备记录已变化', '请返回候选详情，核对最新准备记录和证据后再试问。',
+      link(pagePath('releases', route.id, domains.length === 1 ? domains[0].id : undefined), '返回候选详情'))];
+  }
   if (!available.length && matches.some(Boolean)) throw new RequestError('FORBIDDEN');
   if (!available.length) throw new RequestError('NOT_FOUND');
   if (available.length > 1) return [heading('草稿预览'), state('请选择业务域', '此候选标识存在于多个业务域。',
-    el('ul', {}, available.map(({ domain }) => el('li', {}, link(pagePath('preview', route.id, domain.id), domain.name)))))];
-  const [{ domain, result }] = available;
-  return questionPage(route, [domain], signal, result.manifest);
+    el('ul', {}, available.map(({ domain }) => el('li', {}, link(pagePath('preview', route.id, domain.id)
+      + (preparationId ? '&preparation=' + encodeURIComponent(preparationId) : ''), domain.name)))))];
+  const [{ domain, manifest, preparationId: boundPreparation }] = available;
+  return questionPage(route, [domain], signal, manifest, boundPreparation);
 }
 
-function questionPage(route, domains, signal, manifest) {
+function questionPage(route, domains, signal, manifest, preparationId) {
   const preview = route.module === 'preview';
   const domain = domains[0];
   const title = preview ? '草稿预览' : '你想了解什么？';
@@ -259,14 +325,23 @@ function questionPage(route, domains, signal, manifest) {
         }
       }
       const result = preview
-        ? await api(domainApi(domain, 'preview'), signal, { question, candidateId: route.id })
+        ? await api(domainApi(domain, 'preview'), signal, { question, candidateId: route.id,
+          ...(preparationId && { preparationId }) })
         : await api('/v1/ask', signal, { question });
       if (signal.aborted) return;
       const clarification = result.status === 'clarification_required';
+      if (preview && !clarification && result.contentSha256 !== manifest.contentSha256) {
+        output.append(state('准备记录已变化', '请返回候选详情，核对最新准备记录后再试问。',
+          link(pagePath('releases', route.id, domain.id), '返回候选详情')));
+        return;
+      }
       output.append(el('p', { class: 'asked' }, question), clarification
         ? panelClarification(result, question) : preview ? compareWithActive(result, question) : answerView(result, domains));
     } catch (error) {
-      if (!signal.aborted) output.append(recover(error, route, query));
+      if (!signal.aborted) output.append(preview && ['RELEASE_STALE', 'RELEASE_PREPARATION_REQUIRED'].includes(error.code)
+        ? state('准备记录已变化', '请返回候选详情，核对最新准备记录后再试问。',
+          link(pagePath('releases', route.id, domain.id), '返回候选详情'))
+        : recover(error, route, query));
     } finally {
       if (!signal.aborted) {
         busy = false;
@@ -296,8 +371,9 @@ function questionPage(route, domains, signal, manifest) {
       try {
         const result = await api('/v1/ask', signal, { question });
         if (signal.aborted || !comparison.isConnected) return;
+        const snapshot = draft.evidence?.[0]?.snapshotId;
         const aligned = result.domainId === draft.domainId && result.plant === draft.plant
-          && result.dataAsOf === draft.dataAsOf && result.evidence?.[0]?.snapshotId === draft.evidence[0]?.snapshotId;
+          && result.dataAsOf === draft.dataAsOf && snapshot && result.evidence?.[0]?.snapshotId === snapshot;
         activeOutput.replaceChildren(el('h2', {}, '生效口径'), aligned ? answerView(result, domains)
           : state('无法直接对照', '请使用包含明确业务域和工厂的同一问题查询同一数据快照。'));
       } catch (error) {
@@ -322,7 +398,7 @@ function questionPage(route, domains, signal, manifest) {
     output);
 }
 
-async function show({ focus = false } = {}) {
+async function show({ focus = false, notice } = {}) {
   navigation?.abort();
   navigation = new AbortController();
   const { signal } = navigation;
@@ -383,7 +459,8 @@ async function show({ focus = false } = {}) {
         if (workspaces) content.splice(2, 0, ...workspaces);
       }
     }
-    if (!signal.aborted) main.replaceChildren(...[content].flat(Infinity).filter(Boolean));
+    if (!signal.aborted) main.replaceChildren(...[notice && el('p', { class: 'release-notice', role: 'status' }, notice),
+      content].flat(Infinity).filter(Boolean));
   } catch (error) {
     if (!signal.aborted) {
       const retry = !['FORBIDDEN', 'NOT_FOUND'].includes(error.code) && (() => show({ focus }));

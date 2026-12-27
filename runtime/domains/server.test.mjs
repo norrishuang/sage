@@ -7,6 +7,7 @@ import { checkManifest, loadRegistry, queryFixture } from './registry.mjs';
 import { createApp } from './server.mjs';
 import { configureT4 } from './t4.mjs';
 import { configureT7 } from './t7.mjs';
+import { fail } from './t4-aws.mjs';
 import { allowedDomains, homeModule, legacyPath, parseRoute } from './ui/routes.mjs';
 
 const issuer = 'https://unit-fixture.sage.invalid';
@@ -954,4 +955,234 @@ test('T7 shares pinned Cube results across planner and BI, keeps drafts separate
   const existing = (await request('/v1/ask', { subject: 'planner-east', body: { question: east } })).data;
   assert.equal(existing.mode, 'fixture');
   assert.equal(existing.releaseId, active.releaseId);
+});
+
+function t8Fixture() {
+  const registry = loadRegistry();
+  const baseline = registry.getManifest('replenishment-2026-12-26.1');
+  const manifest = structuredClone(baseline);
+  manifest.kind = 'product';
+  manifest.releaseId = 'ontology';
+  manifest.state = 'candidate';
+  manifest.effectiveAt = null;
+  manifest.governance.approvals = [];
+  manifest.governance.submittedBy = { issuer, subject: 'editor-east' };
+  const scope = { domainId: baseline.domainId, candidateId: 'ontology', plant: 'EAST' };
+  const artifacts = new Map();
+  let state;
+  let etag = 0;
+  let loseCommit = false;
+  let interruptRead = false;
+  const store = {
+    async load() {
+      if (interruptRead) {
+        interruptRead = false;
+        throw new Error('read response interrupted');
+      }
+      return { etag, state: structuredClone(state) };
+    },
+    async save(_scope, expected, next) {
+      if (expected !== etag) return false;
+      state = structuredClone(next);
+      etag++;
+      if (loseCommit && next.pointerVersion > 0) {
+        loseCommit = false;
+        interruptRead = true;
+        throw new Error('write response interrupted');
+      }
+      return true;
+    },
+    async putArtifact(_scope, kind, id, value, { keepFirst } = {}) {
+      const key = kind + '/' + id;
+      if (artifacts.has(key)) {
+        if (!keepFirst) assert.equal(artifacts.get(key), value);
+      } else {
+        artifacts.set(key, value);
+      }
+      return artifacts.get(key);
+    },
+    async getArtifact(_scope, kind, id) {
+      return artifacts.get(kind + '/' + id);
+    }
+  };
+  const adapter = {
+    scopes: [scope],
+    async prepare() {
+      return { manifest, evidence: { materialSha256: 'a'.repeat(64), reportId: 'b'.repeat(64) } };
+    },
+    async verify() {},
+    async execute({ manifest: pinned, plant, question }) {
+      const result = queryFixture({ manifest: { ...pinned, kind: 'fixture' }, plant, question });
+      return { ...result, answer: 'Pinned product' };
+    }
+  };
+  return { registry, baseline, adapter, store, interrupt: () => { loseCommit = true; },
+    options: { registry, t8Dependencies: { adapter, store } } };
+}
+
+const t8Path = t4Path + '/candidates/ontology';
+const releasesPath = t4Path + '/releases';
+
+async function prepareT8(request, suffix = 'one', pointerVersion = 0) {
+  const prepared = await request(t8Path + '/prepare', { subject: 'editor-east',
+    body: { operationId: 'prepare-' + suffix, expectedPointerVersion: pointerVersion } });
+  assert.equal(prepared.status, 200);
+  return prepared.data.prepared;
+}
+
+const reviewT8 = (request, preparationId, suffix = 'one', extra = {}) => request(t8Path + '/review', {
+  subject: 'reviewer-east', body: { operationId: 'review-' + suffix, preparationId, decision: 'approved', ...extra }
+});
+
+const publishT8 = (request, preparationId, operationId, expectedPointerVersion = 0) => request(t8Path + '/publish', {
+  subject: 'publisher-east', body: { operationId, preparationId, expectedPointerVersion }
+});
+
+test('T8 authorizes release evidence and writes, rejects stale inputs, and atomically recovers durable receipts', async t => {
+  const fixture = t8Fixture();
+  let verifyCount = 0;
+  let verificationError;
+  fixture.adapter.verify = async () => {
+    verifyCount++;
+    if (verificationError) fail(verificationError);
+  };
+  const { request } = await service(t, fixture.options);
+  const get = (path, subject = 'publisher-east') => request(path, { subject });
+  error(await get(releasesPath, 'planner-east'), 403, 'FORBIDDEN');
+  error(await get(t8Path + '/release', 'planner-south'), 403, 'FORBIDDEN');
+  error(await request(t8Path + '/prepare', { subject: 'reviewer-east',
+    body: { operationId: 'forbidden', expectedPointerVersion: 0 } }), 403, 'FORBIDDEN');
+  error(await request(t8Path + '/prepare', { subject: 'editor-east',
+    body: { operationId: 'asserted', expectedPointerVersion: 0, approval: { actor: 'reviewer-east' } } }), 400, 'BAD_REQUEST');
+  error(await publishT8(request, 'a'.repeat(64), 'not-prepared'), 409, 'RELEASE_PREPARATION_REQUIRED');
+
+  const first = await prepareT8(request);
+  error(await publishT8(request, first.preparationId, 'not-approved'), 409, 'RELEASE_APPROVAL_REQUIRED');
+  error(await request(t8Path + '/review', { subject: 'editor-east',
+    body: { operationId: 'forbidden-review', preparationId: first.preparationId, decision: 'approved' } }), 403, 'FORBIDDEN');
+  const rejection = await reviewT8(request, first.preparationId, 'one', { decision: 'rejected', reason: 'Update the mapping.' });
+  assert.equal(rejection.data.prepared.review.reason, 'Update the mapping.');
+  assert.equal(rejection.data.prepared.approval, null);
+  error(await reviewT8(request, first.preparationId, 'double'), 409, 'RELEASE_CONFLICT');
+
+  const prepared = await prepareT8(request, 'two');
+  assert.notEqual(prepared.preparationId, first.preparationId);
+  error(await request(preview, { subject: 'editor-east', body: {
+    question: east, candidateId: 'ontology', preparationId: first.preparationId } }), 409, 'RELEASE_STALE');
+  const dry = await request(preview, { subject: 'editor-east', body: {
+    question: east, candidateId: 'ontology', preparationId: prepared.preparationId } });
+  assert.equal(dry.data.view, 'preview');
+  assert.equal(dry.data.contentSha256, prepared.manifest.contentSha256);
+  assert.equal((await reviewT8(request, prepared.preparationId, 'two')).data.prepared.approval.actor.subject, 'reviewer-east');
+
+  verificationError = 'RELEASE_STALE';
+  error(await publishT8(request, prepared.preparationId, 'publish-retry'), 409, 'RELEASE_STALE');
+  assert.equal((await get(releasesPath)).data.activeReleaseId, fixture.baseline.releaseId);
+  verificationError = 'TOOL_UNAVAILABLE';
+  error(await publishT8(request, prepared.preparationId, 'publish-retry'), 503, 'TOOL_UNAVAILABLE');
+  assert.deepEqual((await get(releasesPath)).data.history, []);
+  verificationError = undefined;
+  fixture.interrupt();
+  error(await publishT8(request, prepared.preparationId, 'publish-retry'), 503, 'TOOL_UNAVAILABLE');
+
+  const restarted = await service(t, fixture.options);
+  const switched = (await restarted.request(releasesPath, { subject: 'publisher-east' })).data;
+  assert.notEqual(switched.activeReleaseId, fixture.baseline.releaseId);
+  assert.equal(switched.pointerVersion, 1);
+  assert.equal(switched.history.length, 1);
+  const rolledBack = await restarted.request(releasesPath + '/' + fixture.baseline.releaseId + '/rollback', {
+    subject: 'publisher-east', body: { operationId: 'rollback', expectedPointerVersion: 1 }
+  });
+  assert.deepEqual(rolledBack.data.manifest, fixture.baseline);
+  assert.equal(rolledBack.data.event.previousReleaseId, switched.activeReleaseId);
+  assert.equal(rolledBack.data.event.pointerVersion, 2);
+  const rollbackRetry = await restarted.request(releasesPath + '/' + fixture.baseline.releaseId + '/rollback', {
+    subject: 'publisher-east', body: { operationId: 'rollback', expectedPointerVersion: 1 }
+  });
+  assert.equal(rollbackRetry.data.replayed, true);
+  assert.deepEqual(rollbackRetry.data.event, rolledBack.data.event);
+  const recovered = await publishT8(restarted.request, prepared.preparationId, 'publish-retry');
+  assert.equal(recovered.data.replayed, true);
+  assert.deepEqual(recovered.data.event, switched.history[0]);
+  assert.equal(verifyCount, 3);
+  error(await publishT8(restarted.request, prepared.preparationId, 'publish-retry', 1), 409, 'OPERATION_CONFLICT');
+  error(await publishT8(restarted.request, prepared.preparationId, 'publish-new'), 409, 'RELEASE_CONFLICT');
+  const retained = (await restarted.request(releasesPath + '/' + switched.activeReleaseId, { subject: 'reviewer-east' })).data;
+  assert.deepEqual(retained.manifest, recovered.data.manifest);
+  assert.equal(retained.prepared.preparationId, prepared.preparationId);
+  assert.deepEqual(retained.prepared.evidence, prepared.evidence);
+  const final = (await restarted.request(releasesPath, { subject: 'publisher-east' })).data;
+  assert.equal(final.activeReleaseId, fixture.baseline.releaseId);
+  assert.deepEqual(final.history.map(event => event.action), ['rollback', 'publish']);
+  assert.equal(final.releases.length, 2);
+});
+
+test('T8 rejects a concurrent pointer writer and keeps ask and BI requests pinned through pointer changes', async t => {
+  const fixture = t8Fixture();
+  const t4 = t4Fixture();
+  const oldAskStarted = Promise.withResolvers();
+  const releaseOldAsk = Promise.withResolvers();
+  const metricStarted = Promise.withResolvers();
+  const releaseMetric = Promise.withResolvers();
+  const concurrentReady = Promise.withResolvers();
+  let verifyRequests = 0;
+  fixture.adapter.verify = async () => {
+    if (++verifyRequests === 2) concurrentReady.resolve();
+    await concurrentReady.promise;
+  };
+  fixture.adapter.queryMetrics = async ({ manifest, plant }) => {
+    metricStarted.resolve();
+    await releaseMetric.promise;
+    const { snapshotId, dataAsOf } = manifest.scope;
+    return { domainId: manifest.domainId, plant, snapshotId, dataAsOf, view: 'published', status: 'answered',
+      rows: [{ shortageUnits: 0 }], provenance: { definitionReleaseId: manifest.releaseId,
+        definitionContentSha256: manifest.contentSha256, modelRevision: manifest.cubeModel.sha256,
+        modelDigest: manifest.cubeModel.sha256, source: {
+          id: 'stock', database: manifest.sources[0].database, table: manifest.sources[0].table,
+          revision: manifest.sources[0].binding.revision, sha256: manifest.sources[0].binding.sha256
+        } } };
+  };
+  const { request } = await service(t, {
+    ...t4.opts, ...fixture.options,
+    env: { ...t4.opts.env, SAGE_T7_CUBE_URL: 'http://cube.internal:14000',
+      SAGE_T7_BINDINGS_JSON: JSON.stringify([{
+        domainId: fixture.baseline.domainId, plant: 'EAST', ...t4.binding, modelRevision: '7'.repeat(64),
+        definitionDigest: fixture.baseline.cubeModel.sha256, defaultSnapshotId: fixture.baseline.scope.snapshotId,
+        snapshots: [{ id: fixture.baseline.scope.snapshotId, dataAsOf: fixture.baseline.scope.dataAsOf }]
+      }]) },
+    execute: async input => {
+      if (input.manifest.kind === 'fixture') {
+        oldAskStarted.resolve();
+        await releaseOldAsk.promise;
+      }
+      return queryFixture(input);
+    }
+  });
+  const ask = () => request('/v1/ask', { subject: 'planner-east', body: { question: east } });
+  const askBefore = ask();
+  await oldAskStarted.promise;
+  const prepared = await prepareT8(request);
+  assert.equal((await reviewT8(request, prepared.preparationId)).status, 200);
+  const publishes = await Promise.all([
+    publishT8(request, prepared.preparationId, 'concurrent-a'),
+    publishT8(request, prepared.preparationId, 'concurrent-b')
+  ]);
+  assert.deepEqual(publishes.map(item => item.status).sort(), [200, 409]);
+  assert.equal(publishes.find(item => item.status === 409).data.error.code, 'RELEASE_CONFLICT');
+  const winner = publishes.find(item => item.status === 200).data;
+  releaseOldAsk.resolve();
+  assert.equal((await askBefore).data.releaseId, fixture.baseline.releaseId);
+  assert.equal((await ask()).data.releaseId, winner.manifest.releaseId);
+  const metricsPath = t4Path + '/metrics/query';
+  error(await request(metricsPath, { subject: 'bi-east', body: { plant: 'SOUTH' } }), 403, 'FORBIDDEN');
+  error(await request(metricsPath, { subject: 'bi-east', body: { snapshotId: 'older-snapshot' } }), 404, 'NOT_FOUND');
+  const inFlightMetric = request(metricsPath, { subject: 'bi-east', body: {} });
+  await metricStarted.promise;
+  const rollback = await request(releasesPath + '/' + fixture.baseline.releaseId + '/rollback', {
+    subject: 'publisher-east', body: { operationId: 'restore', expectedPointerVersion: 1 }
+  });
+  assert.equal(rollback.status, 200);
+  releaseMetric.resolve();
+  assert.equal((await inFlightMetric).data.provenance.definitionReleaseId, winner.manifest.releaseId);
+  assert.equal((await ask()).data.releaseId, fixture.baseline.releaseId);
 });

@@ -338,6 +338,14 @@ export function configureT4(env, catalog, { store, probe, now = () => new Date()
         if (sha256(JSON.stringify(entry.source)) !== entry.artifact) fail('TOOL_UNAVAILABLE');
         return { source, sha256: entry.artifact };
       }
+      if (action === 't8.pinnedSource') {
+        if (scopes.length !== 1) fail('INVALID_MAPPING_BINDING');
+        const [scope] = scopes;
+        const source = await get(scope, 'sources', payload.sha256);
+        if (source.id !== resourceId || source.sourceRevision !== payload.revision || !source.scan.readable
+          || !scope.tables.some(binding => sameTable(binding, source))) fail('INVALID_MAPPING_BINDING');
+        return { source, sha256: payload.sha256 };
+      }
       if (action === 't5.mappingSources') return await mappingSources(scopes[0], payload, audit);
       if (action === 'sources.options') return await candidateOptions(scopes, audit);
       if (action === 'sops.revision') {

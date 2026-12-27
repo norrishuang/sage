@@ -224,6 +224,7 @@ export function configureT5(env, catalog, t4, { adapter, store, now = Date.now, 
       await reviewableMapping(scope, before.mapping, audit);
       return { ...next, status: 'pending_review', review: null,
         submission: { authorIri: pending[0].authorIri, pendingIris: before.staged, revision: next.revision,
+          submittedAt: new Date(now()).toISOString(),
           changes: pending.map(({ id, patchSha256 }) => ({ id, patchSha256 })) } };
     }
     if (action === 'review') {
@@ -381,19 +382,21 @@ export function configureT5(env, catalog, t4, { adapter, store, now = Date.now, 
       if (!plants.includes(plant)) fail('FORBIDDEN');
       const scope = scopes.get(domainId + '/' + plant);
       if (!scope) fail('NOT_FOUND');
-      if (action === 't6.sealed') {
+      if (action === 't6.sealed' || action === 't8.sealed') {
         if (candidateId !== scope.candidateId) fail('VALIDATION_INPUT_UNAVAILABLE');
         const { state } = await load(scope);
-        const { current, intent } = state;
-        if (intent || current.status !== 'exported' || !current.artifact || !current.mapping) {
+        const current = payload && action === 't8.sealed'
+          ? state.history.find(entry => entry.revision === payload.revision && entry.artifact?.sha256 === payload.sha256)
+          : state.current;
+        if ((!payload && state.intent) || current?.status !== 'exported' || !current.artifact || !current.mapping) {
           fail('VALIDATION_INPUT_UNAVAILABLE');
         }
-        const { revision, artifact, mapping } = current;
+        const { revision, artifact, mapping, author, review, submission } = current;
         const [owlBytes, mappingTurtle] = await Promise.all([
           checkedArtifact(scope, 'owl', artifact.sha256, sealedObject(artifact)),
           checkedArtifact(scope, 'mapping', mapping.sha256)
         ]);
-        return { revision, artifact, mapping, owlBytes, mappingTurtle };
+        return { revision, artifact, mapping, owlBytes, mappingTurtle, author, review, submission };
       }
       const result = payload ? await write(action, scope, actor, payload, audit)
         : await read(action, scope, (await load(scope)).state, actor, digest);

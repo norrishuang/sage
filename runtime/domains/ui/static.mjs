@@ -14,6 +14,7 @@ const assets = new Map([
   ['/sage-ui/ontologies.mjs', asset('ontologies.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/validation.mjs', asset('validation.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/metrics.mjs', asset('metrics.mjs', 'text/javascript; charset=utf-8')],
+  ['/sage-ui/releases.mjs', asset('releases.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/routes.mjs', asset('routes.mjs', 'text/javascript; charset=utf-8')]
 ]);
 

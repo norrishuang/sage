@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createS3Store, fail, T4Error } from './t4-aws.mjs';
+import { validateMapping } from './t5-mapping.mjs';
 
 const digestPattern = /^[a-f0-9]{64}$/;
 const idPattern = /^[a-z0-9][a-z0-9.-]{0,127}$/;
@@ -93,15 +94,25 @@ export function configureT6(env, catalog, t4, t5, { store, sampler, validator, r
       t5({ ...context, action: 't6.sealed', candidateId: scope.candidateId })
     ]);
     const { revision, artifact, mapping } = sealed;
-    const [binding] = mapping.bindings ?? [];
-    if (mapping.bindings?.length !== 1 || binding.sourceId !== source.id || binding.sourceRevision !== source.sourceRevision
+    const binding = mapping.bindings?.find(item => item.sourceId === source.id);
+    if (!binding || binding.sourceRevision !== source.sourceRevision
       || binding.columns.some(name => !source.scan.columns.some(column => column.name === name))) fail('INVALID_MAPPING_BINDING');
+    const extras = await Promise.all(mapping.bindings.filter(item => item !== binding).map(async item => {
+      const { source: registered, sha256 } = await t4({ ...context, action: 't6.source', resourceId: item.sourceId });
+      if (registered.sourceRevision !== item.sourceRevision
+        || item.columns.some(name => !registered.scan.columns.some(column => column.name === name))) fail('INVALID_MAPPING_BINDING');
+      return { id: registered.id, database: registered.database, table: registered.table, revision: registered.sourceRevision,
+        sha256, columns: item.columns };
+    }));
+    if (extras.length) validateMapping(sealed.mappingTurtle, [{ id: source.id, database: source.database, table: source.table,
+      columns: binding.columns }, ...extras]);
     const artifactHref = link(scope, '/ontologies/workspaces/' + scope.plant + '/artifacts/' + artifact.sha256);
     return { source, sealed, refs: {
       source: { id: source.id, revision: source.sourceRevision, sha256: sourceSha256, database: source.database,
         table: source.table, href: link(scope, '/sources/glue/' + source.id) },
       ontology: { revision, sha256: artifact.sha256, href: artifactHref },
-      mapping: { revision: mapping.revision, sha256: mapping.sha256, href: artifactHref }
+      mapping: { revision: mapping.revision, sha256: mapping.sha256, href: artifactHref },
+      ...(extras.length && { additionalSources: extras })
     } };
   }
 
@@ -283,7 +294,7 @@ export function configureT6(env, catalog, t4, t5, { store, sampler, validator, r
       if (materialKey(scope, refreshed.refs, sampleId, digest) !== report.materialSha256
         || (await store.load(storageScope(scope))).etag !== loaded.etag) fail('VALIDATION_STALE');
       return { reportId: latest.reportId, revision: state.revision, materialSha256: report.materialSha256,
-        dataSha256: captured.evidence.dataSha256 };
+        dataSha256: captured.evidence.dataSha256, report };
     } catch {
       // A report observed against changed or unavailable inputs stays stale, even
       // if a later request sees the old contents. Never invalidate a newer batch.
@@ -316,7 +327,8 @@ export function configureT6(env, catalog, t4, t5, { store, sampler, validator, r
       }
       const loaded = await store.load(storageScope(scope));
       if (action === 'release.publish') {
-        auditResult({ ...(await checkGate(scope, loaded, probes)), plant: scope.plant, gate: 'passed' });
+        const { report, ...gate } = await checkGate(scope, loaded, probes);
+        auditResult({ ...gate, plant: scope.plant, gate: 'passed' });
         return;
       }
       if (action === 'validation.report') {
@@ -333,5 +345,14 @@ export function configureT6(env, catalog, t4, t5, { store, sampler, validator, r
 
   const managedDomains = new Set([...scopes.values()].map(scope => scope.domainId));
   return { scope: (domainId, candidateId) => scopes.get(domainId + '/' + candidateId),
-    managesDomain: domainId => managedDomains.has(domainId), list, handle };
+    managesDomain: domainId => managedDomains.has(domainId), list, handle,
+    async liveGate(scope, probes = () => {}) {
+      if (scopes.get(scope.domainId + '/' + scope.candidateId) !== scope) fail('VALIDATION_REQUIRED');
+      try {
+        return await checkGate(scope, await store.load(storageScope(scope)), probes);
+      } catch (error) {
+        if (error instanceof T4Error) throw error;
+        fail('TOOL_UNAVAILABLE');
+      }
+    } };
 }

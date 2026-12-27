@@ -6,13 +6,15 @@ const rolePermissions = {
   metric_owner: ['metrics.read', 'metrics.write'],
   data_owner: ['manifest', 'sources.read', 'sources.write'],
   editor: ['ask', 'manifest', 'metrics.read', 'metrics.write', 'sources.read', 'ontologies.read',
-    'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit', 'preview', 'validation.read'],
-  reviewer: ['manifest', 'ontologies.read', 'candidates.read', 'candidates.review', 'validation.read'],
-  quality_owner: ['manifest', 'sources.read', 'ontologies.read', 'candidates.read', 'validation.read', 'validation.run'],
-  publisher: ['manifest', 'candidates.read', 'validation.read', 'release.write'],
+    'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit', 'preview', 'validation.read',
+    'release.read', 'release.prepare'],
+  reviewer: ['manifest', 'ontologies.read', 'candidates.read', 'candidates.review', 'validation.read', 'release.read'],
+  quality_owner: ['manifest', 'sources.read', 'ontologies.read', 'candidates.read', 'validation.read', 'validation.run',
+    'release.read'],
+  publisher: ['manifest', 'candidates.read', 'validation.read', 'release.read', 'release.write'],
   admin: ['ask', 'manifest', 'metrics.read', 'metrics.write', 'sources.read', 'sources.write',
     'ontologies.read', 'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit',
-    'candidates.review', 'preview', 'validation.read', 'validation.run', 'release.write']
+    'candidates.review', 'preview', 'validation.read', 'validation.run', 'release.read', 'release.prepare', 'release.write']
 };
 
 const testBindings = {

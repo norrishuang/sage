@@ -13,13 +13,13 @@ const loopback = '127.0.0.1';
 const remoteHost = 'api.domains.sage.internal';
 const region = 'cn-northwest-1';
 const subjects = ['planner-east', 'planner-south', 'editor-east', 'reviewer-east', 'publisher-east', 'data-owner-east', 'quality-owner-east', 'quality-owner-south', 'metric-owner-east', 'admin', 'anonymous'];
-const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, t5Timeout: 90_000, t6Timeout: 120_000, t7Timeout: 120_000, startupTimeout: 60_000, bodyBytes: 8_192,
+const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, t5Timeout: 90_000, t6Timeout: 120_000, queryTimeout: 120_000, t8Timeout: 240_000, startupTimeout: 60_000, bodyBytes: 8_192,
   sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024 };
 const t4WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/(sources|sops|sources\/[a-z0-9][a-z0-9.-]{0,63}\/scan)$/;
 const t4WriteDomains = new Map([['data-owner-east', ['replenishment']], ['admin', ['replenishment', 'quality']]]);
 const t5Path = /^\/v1\/domains\/([a-z0-9-]+)\/ontologies\/workspaces(?:\/([A-Z][A-Z0-9_-]{0,31})(?:\/(import|edit|editor|mapping|submit|review|export|diff|history|artifacts\/[a-f0-9]{64}))?)?$/;
 
-const t6WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/candidates\/([a-z0-9][a-z0-9.-]{0,127})\/(validation|publish)$/;
+const t6WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/candidates\/([a-z0-9][a-z0-9.-]{0,127})\/validation$/;
 const t7QueryPath = /^\/v1\/domains\/[a-z0-9-]+\/metrics\/query$/;
 const t7DraftPath = /^\/v1\/domains\/([a-z0-9-]+)\/metrics\/draft\/query$/;
 const t7DraftDomains = new Map([['metric-owner-east', ['replenishment']], ['editor-east', ['replenishment']],
@@ -28,11 +28,17 @@ const t6RunDomains = new Map([
   ['quality-owner-east', ['replenishment']], ['quality-owner-south', ['quality']],
   ['admin', ['replenishment', 'quality']]
 ]);
-const t6PublishDomains = new Map([['publisher-east', ['replenishment']], ['admin', ['replenishment', 'quality']]]);
+const t8CandidateWritePath = /^\/v1\/domains\/([a-z0-9-]+)\/candidates\/[a-z0-9][a-z0-9.-]{0,127}\/(prepare|review|publish)$/;
+const t8RollbackPath = /^\/v1\/domains\/([a-z0-9-]+)\/releases\/[a-z0-9][a-z0-9.-]{0,127}\/rollback$/;
+const t8Roles = { prepare: 'editor-east', review: 'reviewer-east', publish: 'publisher-east', rollback: 'publisher-east' };
 
-function allowValidationWrite(match, subject) {
-  const [, domain, , action] = match ?? [];
-  return (action === 'validation' ? t6RunDomains : t6PublishDomains).get(subject)?.includes(domain);
+function allowReleaseWrite(path, subject) {
+  const candidate = t8CandidateWritePath.exec(path);
+  const rollback = t8RollbackPath.exec(path);
+  const domain = (candidate ?? rollback)?.[1];
+  if (!domain) return false;
+  if (subject === 'admin') return ['replenishment', 'quality'].includes(domain);
+  return domain === 'replenishment' && subject === t8Roles[candidate?.[2] ?? 'rollback'];
 }
 
 function allowOntologyWrite(match, method, subject) {
@@ -100,14 +106,16 @@ export function proxy(upstreamPort, identity, subject) {
     const t5 = t5Path.exec(path);
     const t5Write = path === req.url && allowOntologyWrite(t5, req.method, subject);
     const t6 = post && path === req.url && t6WritePath.exec(path);
-    const t6Write = t6 && allowValidationWrite(t6, subject);
+    const t6Write = t6 && t6RunDomains.get(subject)?.includes(t6[1]);
+    const t8Write = post && allowReleaseWrite(req.url, subject);
     const t7DraftDomain = post && t7DraftPath.exec(req.url)?.[1];
     const t7Query = post && (t7QueryPath.test(req.url) || t7DraftDomains.get(subject)?.includes(t7DraftDomain));
+    const question = post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path);
     if (api && (site !== 'same-origin' || (write && req.headers.origin !== origin))) {
       return errorResponse(res, 403, 'FORBIDDEN', '请在同一工作台页面发起操作。');
     }
     if (!(req.method === 'GET' || (!api && req.method === 'HEAD') ||
-        t4Write || t5Write || t6Write || t7Query || (post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path)))) {
+        t4Write || t5Write || t6Write || t7Query || t8Write || question)) {
       return errorResponse(res, 405, 'METHOD_NOT_ALLOWED', '此工作台入口禁止执行该写入操作。');
     }
     const size = Number(req.headers['content-length'] ?? 0);
@@ -153,7 +161,9 @@ export function proxy(upstreamPort, identity, subject) {
       reply.on('error', () => res.destroy());
       reply.pipe(res);
     });
-    upstream.setTimeout(t7Query ? limits.t7Timeout : t6Write ? limits.t6Timeout : t5 ? limits.t5Timeout : t4Write ? limits.t4Timeout : limits.upstreamTimeout, () => upstream.destroy());
+    const timeout = t8Write ? limits.t8Timeout : t7Query || question ? limits.queryTimeout
+      : t6Write ? limits.t6Timeout : t5 ? limits.t5Timeout : t4Write ? limits.t4Timeout : limits.upstreamTimeout;
+    upstream.setTimeout(timeout, () => upstream.destroy());
     upstream.on('error', () => {
       if (res.headersSent) res.destroy();
       else errorResponse(res, 503, 'UPSTREAM_UNAVAILABLE', '宁夏工作台暂时无法连接，请重试。');

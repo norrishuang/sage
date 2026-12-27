@@ -137,3 +137,14 @@ test('invalid mapping, unrelated ontology and technical errors cannot yield posi
     assert.equal(events.at(-2)[1] + '/size', events.at(-1)[1]);
   }
 });
+
+test('validates the qualification target from an exact multi-source sealed mapping', async () => {
+  const { inventoryExample } = await import('./t8-prepare-inventory.mjs');
+  const { mapping: inventory } = inventoryExample('sample_inventory', 'inventory');
+  const combined = mapping + '\n' + inventory;
+  const good = rdf4jMock();
+  const result = await good.validate(testInput('2026-06-30', combined));
+  assert.equal(result.conforms, true);
+  const malformed = combined.replace('rr:column "valid_from"', 'rr:column "valid_to"');
+  await assert.rejects(() => rdf4jMock().validate(testInput('2026-06-30', malformed)), { code: 'T6_ARTIFACT_INVALID' });
+});

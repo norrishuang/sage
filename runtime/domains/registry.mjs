@@ -34,6 +34,9 @@ const validate = ajv.compile(readJson('./manifest.schema.json'));
 export function checkManifest(manifest) {
   if (!validate(manifest)) throw new Error('Invalid release manifest: ' + ajv.errorsText(validate.errors));
   const { effectiveAt, governance, scope, contentSha256 } = manifest;
+  const matchesEvidenceScope = evidence => manifest.kind === 'product' && evidence === governance.validation
+    ? orderedJson(evidence.scope.plants) === orderedJson(scope.plants)
+    : orderedJson(evidence.scope) === orderedJson(scope);
   if (contentDigest(manifest) !== contentSha256
     || governance.approvals.some(({ reviewer, submittedRevisionDigest, decidedAt }) =>
       (reviewer.issuer === governance.submittedBy.issuer && reviewer.subject === governance.submittedBy.subject)
@@ -42,7 +45,7 @@ export function checkManifest(manifest) {
       || (effectiveAt && Date.parse(decidedAt) > Date.parse(effectiveAt))
     )
     || [governance.validation, governance.regression].some(evidence => evidence
-      && (evidence.contentSha256 !== contentSha256 || orderedJson(evidence.scope) !== orderedJson(scope)
+      && (evidence.contentSha256 !== contentSha256 || !matchesEvidenceScope(evidence)
         || (effectiveAt && Date.parse(evidence.ranAt) > Date.parse(effectiveAt))))
     || !manifest.sources.every(source => source.columns.includes(source.plantColumn))
     || manifest.tools.some(tool => tool.kind === 'cube' && tool.revision !== manifest.cubeModel.sha256)

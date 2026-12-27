@@ -114,6 +114,17 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .source-form button:disabled { opacity: .65; cursor: wait; }
 .source-form .form-actions { flex-wrap: wrap; }
 .source-form .query-status:empty { display: none; }
+.release-table { overflow-x: auto; }
+.release-table small { display: block; }
+.release-table .metric-table td { min-width: 12rem; overflow-wrap: anywhere; text-align: left; white-space: normal; }
+.release-table .metric-table th { text-align: left; }
+.release-evidence { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .82rem; }
+.release-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.release-form legend { margin-bottom: 10px; }
+.release-form [data-action="retry-release"] { margin-top: 10px; }
+.release-reason { display: grid; gap: 6px; max-width: 40rem; margin-bottom: 10px; font-size: .88rem; }
+.release-reason textarea { width: 100%; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.release-notice { color: var(--teal); }
 .scan-form { margin-bottom: 14px; }
 .source-list, .sop-clauses { padding-left: 23px; margin: 0; overflow-wrap: anywhere; }
 .source-list li { padding: 6px 0; font-size: .9rem; }
