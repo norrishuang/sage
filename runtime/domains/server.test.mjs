@@ -331,6 +331,27 @@ function t4Fixture() {
       SAGE_T4_BINDINGS_JSON: JSON.stringify(configured) }, t4Dependencies: { store, probe } } };
 }
 
+test('managed sources can be registered and read before the first release', async t => {
+  const fixture = t4Fixture();
+  const registry = loadRegistry();
+  const catalog = { ...registry.catalog, domains: registry.catalog.domains.map(domain =>
+    domain.id === 'replenishment' ? { ...domain, activeReleaseId: null } : domain) };
+  const { request } = await service(t, { ...fixture.opts, registry: { ...registry, catalog } });
+  error(await request(manifestPath, { subject: 'planner-east' }), 409, 'NO_ACTIVE_RELEASE');
+  error(await request(t4Path + '/sources', { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  const read = () => request(t4Path + '/sources', { subject: dataOwner });
+  const initial = await read();
+  assert.equal(initial.status, 200);
+  assert.deepEqual(initial.data.managedSources, []);
+  const registered = await request(t4Path + '/sources', { subject: dataOwner, body: {
+    operationId: 'first-source', sourceBinding: { id: 'inventory-east', ...fixture.binding }
+  } });
+  assert.equal(registered.status, 200);
+  const after = await read();
+  assert.deepEqual(after.data.managedSources, [registered.data.source]);
+  assert.deepEqual(after.data.sources, []);
+});
+
 test('T4 filters source authorization, records real probe outcomes and serializes concurrent revisions', async t => {
   const fixture = t4Fixture();
   const { request, traces } = await service(t, fixture.opts);

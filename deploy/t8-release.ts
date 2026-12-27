@@ -4,7 +4,7 @@ import {
   aws_s3 as s3, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { bucketRemoval, freshDns, freshName, freshNamespace, freshTable } from './fresh-config.js';
+import { athenaScanLimit, bucketRemoval, freshDns, freshName, freshNamespace, freshTable, productionDeployment } from './fresh-config.js';
 import { t6Table } from './t6-data.js';
 import { t7Port, t7SecurityExport, t7Table } from './t7-data.js';
 
@@ -40,7 +40,7 @@ export class T8Release extends cdk.Stack {
       ...(freshNamespace(this) ? { recursiveDeleteOption: true } : {}), description: 'SAGE T8 release reconciliation via Ontop',
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: true, publishCloudWatchMetricsEnabled: true,
-        bytesScannedCutoffPerQuery: 10_000_000,
+        bytesScannedCutoffPerQuery: athenaScanLimit(this, 10_000_000),
         engineVersion: { selectedEngineVersion: 'Athena engine version 3' },
         resultConfiguration: {
           outputLocation: bucket.s3UrlForObject(resultPrefix), encryptionConfiguration: { encryptionOption: 'SSE_S3' },
@@ -80,6 +80,7 @@ export class T8Release extends cdk.Stack {
 
 export function t8ServiceConfig(scope: Construct, role: iam.IRole, t9AvailableBasis?: string) {
   const stack = cdk.Stack.of(scope);
+  const production = productionDeployment(scope);
   const bucket = s3.Bucket.fromBucketName(scope, 'T8ReleaseStore', cdk.Fn.importValue(freshName(scope, bucketExport)));
   const arn = (service: string, resource: string, resourceName?: string) => stack.formatArn({
     service, resource, resourceName, arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
@@ -128,8 +129,8 @@ export function t8ServiceConfig(scope: Construct, role: iam.IRole, t9AvailableBa
       SAGE_T8_CUBE_URL: `http://candidate.${freshDns(scope, namespaceName)}:${t7Port}`,
       SAGE_T8_BINDINGS_JSON: JSON.stringify([{
         domainId: 'replenishment', plant: 'EAST', candidateId: 'ontology',
-        sopId: t9AvailableBasis ? 't9-release-sop' : 't8-release-sop',
-        ...(t9AvailableBasis ? { supplySourceId: 'supply-t9-east', availableBasis: t9AvailableBasis } : {}),
+        sopId: production ? 'expedited-replenishment' : t9AvailableBasis ? 't9-release-sop' : 't8-release-sop',
+        ...(t9AvailableBasis ? { supplySourceId: production ? 'supply-east' : 'supply-t9-east', availableBasis: t9AvailableBasis } : {}),
       }]),
     },
     ontopEnvironment: {

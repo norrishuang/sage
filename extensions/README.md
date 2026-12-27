@@ -11,7 +11,7 @@ export AWS_PROFILE=cn
 export AWS_REGION=cn-northwest-1
 sage_seed_principal=$(aws sts get-caller-identity --query Arn --output text)
 
-npx cdk deploy SageExtensions \
+npx cdk --app 'npx tsx bin/sage.ts' deploy SageExtensions \
   -c "seedPrincipalArn=$sage_seed_principal" \
   -c sessionAccess=true -c lakeFormationQueryGrants=database \
   -c "deepSeekSecretArn=$SAGE_DEEPSEEK_SECRET_ARN" \
@@ -52,4 +52,4 @@ RDF4J 脚本加载 OWL 和 SHACL，验证合规写入返回 HTTP 204，缺少结
 
 ## 回收
 
-先结束 SSM 会话。部署上下文保留 `productionExtensions=true` 和 `sessionAccess=true`，按原部署参数执行 `npx cdk destroy SageExtensions`，再按需销毁基础栈。EFS 文件系统设置为保留，删除前导出或备份项目数据。重新打开同一验证环境时，需按组织流程处理保留的文件系统及项目数据。
+先结束 SSM 会话。部署上下文保留 `productionExtensions=true` 和 `sessionAccess=true`，按原部署参数执行 `npx cdk --app 'npx tsx bin/sage.ts' destroy SageExtensions`，再按需销毁基础栈。EFS 文件系统设置为保留，删除前导出或备份项目数据。重新打开同一验证环境时，需按组织流程处理保留的文件系统及项目数据。

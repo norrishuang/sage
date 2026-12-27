@@ -6,7 +6,7 @@ import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
 
 import { defineFreshCoreFixtures } from './fresh-core.js';
-import { bucketRemoval, dataRemoval, freshDns, freshName, freshNamespace } from './fresh-config.js';
+import { athenaScanLimit, bucketRemoval, dataRemoval, freshDns, freshName, freshNamespace, productionDeployment } from './fresh-config.js';
 
 export const db = 'replenishment_poc';
 
@@ -56,7 +56,7 @@ export class SageData extends cdk.Stack {
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: enforce,
         publishCloudWatchMetricsEnabled: true,
-        bytesScannedCutoffPerQuery: 100_000_000,
+        bytesScannedCutoffPerQuery: athenaScanLimit(this, 100_000_000),
         engineVersion: { selectedEngineVersion: 'Athena engine version 3' },
         resultConfiguration: {
           outputLocation: this.bucket.s3UrlForObject('results/' + name + '/'),
@@ -124,6 +124,7 @@ export class SageRuntime extends cdk.Stack {
 
   constructor(scope: Construct, id: string, props: cdk.StackProps, data: SageData) {
     super(scope, id, props);
+    const production = productionDeployment(this);
     const ingressCidr = this.node.tryGetContext('ingressCidr') as string | undefined;
     const certificateArn = this.node.tryGetContext('certificateArn') as string | undefined;
     const sessionAccess = this.node.tryGetContext('sessionAccess') === 'true';
@@ -135,8 +136,8 @@ export class SageRuntime extends cdk.Stack {
     if (agentCoreMode && !['preview', 'active'].includes(agentCoreMode)) {
       throw new Error('agentCoreMode must be preview or active.');
     }
-    const model = this.node.tryGetContext('deepSeekModel') as string | undefined;
-    const modelSecretArn = this.node.tryGetContext('deepSeekSecretArn') as string | undefined;
+    const model = production ? undefined : this.node.tryGetContext('deepSeekModel') as string | undefined;
+    const modelSecretArn = production ? undefined : this.node.tryGetContext('deepSeekSecretArn') as string | undefined;
     const externalModel = this.node.tryGetContext('externalModel');
     if (externalModel !== undefined && externalModel !== 'enabled' && externalModel !== 'disabled') {
       throw new Error('externalModel must be enabled or disabled.');
@@ -149,7 +150,10 @@ export class SageRuntime extends cdk.Stack {
       throw new Error('Provide both deepSeekModel and deepSeekSecretArn, or leave both unset for fixed QA.');
     }
 
-    const vpc = this.vpc = new ec2.Vpc(this, 'Network', { maxAzs: 2, natGateways: 1 });
+    const vpc = this.vpc = new ec2.Vpc(this, 'Network', {
+      maxAzs: 2, natGateways: production ? 2 : 1,
+      ...(production ? { ipAddresses: ec2.IpAddresses.cidr(this.node.getContext('sageProductionVpcCidr')) } : {}),
+    });
     vpc.addGatewayEndpoint('S3Endpoint', { service: ec2.GatewayVpcEndpointAwsService.S3 });
     const cluster = this.cluster = new ecs.Cluster(this, 'Cluster', {
       vpc, defaultCloudMapNamespace: { name: freshDns(this, 'sage.internal') },
@@ -182,7 +186,8 @@ export class SageRuntime extends cdk.Stack {
         } : {}),
         logging: freshNamespace(this)
           ? ecs.LogDrivers.awsLogs({ streamPrefix: name, logGroup: new logs.LogGroup(this, name + 'Logs', {
-            retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.DESTROY,
+            retention: production ? logs.RetentionDays.ONE_YEAR : logs.RetentionDays.ONE_MONTH,
+            removalPolicy: production ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
           }) })
           : ecs.LogDrivers.awsLogs({ streamPrefix: name, logRetention: logs.RetentionDays.ONE_MONTH }),
       });
@@ -231,12 +236,12 @@ export class SageRuntime extends cdk.Stack {
           agentCoreMode && model ? { cloudMapOptions: { name: 'model-relay' } } : {}),
       });
     const ontopService = service('OntopService', ontop.definition, ontopSg);
-    const agentService = service('AgentService', agent.definition, agentSg);
+    const agentService = production ? undefined : service('AgentService', agent.definition, agentSg);
     for (const [target, contextKey] of [
       [ontopService, 'ontopRolloutNonce'], [agentService, 'agentRolloutNonce'],
     ] as const) {
       const rolloutNonce = this.node.tryGetContext(contextKey) as string | undefined;
-      if (rolloutNonce) {
+      if (target && rolloutNonce) {
         const resource = target.node.defaultChild as ecs.CfnService;
         resource.addPropertyOverride('ForceNewDeployment', {
           EnableForceNewDeployment: true, ForceNewDeploymentNonce: rolloutNonce,
@@ -322,7 +327,7 @@ export class SageRuntime extends cdk.Stack {
           AgentRuntimeVersion: runtime.getAtt('AgentRuntimeVersion').toString() },
       });
       const logsKey = new kms.Key(this, 'AgentCoreLogsKey', {
-        enableKeyRotation: true, removalPolicy: cdk.RemovalPolicy.DESTROY,
+        enableKeyRotation: true, removalPolicy: production ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
       });
       logsKey.addToResourcePolicy(new iam.PolicyStatement({
         principals: [new iam.ServicePrincipal('logs.' + this.region + '.amazonaws.com')],
@@ -332,7 +337,8 @@ export class SageRuntime extends cdk.Stack {
       }));
       const runtimeLogs = new logs.LogGroup(this, 'AgentCoreWebLogs', {
         logGroupName: cdk.Fn.join('', ['/aws/bedrock-agentcore/runtimes/', runtime.getAtt('AgentRuntimeId').toString(), '-', endpointName]),
-        encryptionKey: logsKey, retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.DESTROY,
+        encryptionKey: logsKey, retention: production ? logs.RetentionDays.ONE_YEAR : logs.RetentionDays.ONE_MONTH,
+        removalPolicy: production ? cdk.RemovalPolicy.RETAIN : cdk.RemovalPolicy.DESTROY,
       });
       endpoint.node.addDependency(runtimeLogs);
       const runtimeArn = runtime.getAtt('AgentRuntimeArn').toString();
@@ -347,26 +353,9 @@ export class SageRuntime extends cdk.Stack {
       new cdk.CfnOutput(this, 'AgentCoreRuntimeId', { value: runtime.getAtt('AgentRuntimeId').toString() });
       new cdk.CfnOutput(this, 'AgentCoreQualifier', { value: endpointName });
     }
-    const lbSg = taskSg('LoadBalancerSecurity');
-    lbSg.addEgressRule(agentSg, ec2.Port.tcp(8080));
-    agentSg.addIngressRule(lbSg, ec2.Port.tcp(8080));
-    const lb = new elb.ApplicationLoadBalancer(this, 'Web', {
-      vpc, internetFacing: false, securityGroup: lbSg, idleTimeout: cdk.Duration.seconds(150),
-    });
-    const port = certificateArn ? 443 : 80;
-    const listener = lb.addListener('WebListener', {
-      port, open: false,
-      ...(certificateArn ? { certificates: [elb.ListenerCertificate.fromArn(certificateArn)] } : {}),
-    });
-    if (ingressCidr) lbSg.addIngressRule(ec2.Peer.ipv4(ingressCidr), ec2.Port.tcp(port));
-    listener.addTargets('AgentTarget', {
-      port: 8080, targets: [agentService], healthCheck: { path: '/health' },
-    });
     if (sessionAccess) {
       const connectorSg = this.sessionSecurity = taskSg('SessionSecurity');
       connectorSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
-      connectorSg.addEgressRule(lbSg, ec2.Port.tcp(port));
-      lbSg.addIngressRule(connectorSg, ec2.Port.tcp(port));
       if (ontopPortal) {
         connectorSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
         ontopSg.addIngressRule(connectorSg, ec2.Port.tcp(8080));
@@ -389,8 +378,35 @@ export class SageRuntime extends cdk.Stack {
       cdk.Tags.of(connector).add('SageSessionConnector', 'true');
       new cdk.CfnOutput(this, 'SessionInstanceId', { value: connector.instanceId });
     }
+    if (agentService) {
+      const lbSg = taskSg('LoadBalancerSecurity');
+      lbSg.addEgressRule(agentSg, ec2.Port.tcp(8080));
+      agentSg.addIngressRule(lbSg, ec2.Port.tcp(8080));
+      const lb = new elb.ApplicationLoadBalancer(this, 'Web', {
+        vpc, internetFacing: false, securityGroup: lbSg, idleTimeout: cdk.Duration.seconds(150),
+      });
+      const port = certificateArn ? 443 : 80;
+      const listener = lb.addListener('WebListener', {
+        port, open: false,
+        ...(certificateArn ? { certificates: [elb.ListenerCertificate.fromArn(certificateArn)] } : {}),
+      });
+      if (ingressCidr) lbSg.addIngressRule(ec2.Peer.ipv4(ingressCidr), ec2.Port.tcp(port));
+      listener.addTargets('AgentTarget', {
+        port: 8080, targets: [agentService], healthCheck: { path: '/health' },
+      });
+      if (this.sessionSecurity) {
+        this.sessionSecurity.addEgressRule(lbSg, ec2.Port.tcp(port));
+        lbSg.addIngressRule(this.sessionSecurity, ec2.Port.tcp(port));
+      }
+      new cdk.CfnOutput(this, 'WebHost', { value: lb.loadBalancerDnsName });
+      new cdk.CfnOutput(this, 'WebPort', { value: String(port) });
+    }
+    if (production) {
+      new cdk.CfnOutput(this, 'VpcId', { value: vpc.vpcId });
+      new cdk.CfnOutput(this, 'PrivateSubnets', {
+        value: cdk.Fn.join(',', vpc.privateSubnets.map(subnet => subnet.subnetId)),
+      });
+    }
     new cdk.CfnOutput(this, 'OntopQueryRoleArn', { value: ontop.definition.taskRole.roleArn });
-    new cdk.CfnOutput(this, 'WebHost', { value: lb.loadBalancerDnsName });
-    new cdk.CfnOutput(this, 'WebPort', { value: String(port) });
   }
 }

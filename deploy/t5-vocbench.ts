@@ -5,7 +5,7 @@ import {
 } from 'aws-cdk-lib';
 import { fileURLToPath } from 'node:url';
 import { Construct } from 'constructs';
-import { dataRemoval, freshDns, freshNamespace } from './fresh-config.js';
+import { dataRemoval, freshDns, freshNamespace, productionDeployment } from './fresh-config.js';
 
 export const t5Host = 'vocbench.t5.sage.internal';
 export const t5Port = 1979;
@@ -47,7 +47,7 @@ export class T5VocBench extends cdk.Stack {
     const storageSecurity = new ec2.SecurityGroup(this, 'StorageSecurity', { vpc, allowAllOutbound: false });
     const storage = new efs.FileSystem(this, 'Data', {
       vpc, vpcSubnets: subnets, encrypted: true, allowAnonymousAccess: false,
-      enableAutomaticBackups: !freshNamespace(this), removalPolicy: dataRemoval(this),
+      enableAutomaticBackups: productionDeployment(this) || !freshNamespace(this), removalPolicy: dataRemoval(this),
       securityGroup: storageSecurity,
     });
     const storageResource = storage.node.defaultChild as efs.CfnFileSystem;

@@ -1,0 +1,31 @@
+{
+  "account": "111122223333",
+  "namespace": "sage-prod",
+  "vpcCidr": "10.220.0.0/20",
+  "athenaScanLimitBytes": 1000000000,
+  "vocbenchBaseIri": "https://data.example.com/ontology/replenishment",
+  "ingress": {
+    "cidr": "10.30.0.0/24",
+    "certificateArn": "arn:aws-cn:acm:cn-northwest-1:111122223333:certificate/00000000-0000-0000-0000-000000000000"
+  },
+  "oidc": {
+    "issuer": "https://idp.example.com",
+    "audience": "sage-workbench",
+    "jwksUrl": "https://idp.example.com/.well-known/jwks.json",
+    "roles": {
+      "replace-with-editor-sub": ["editor"],
+      "replace-with-reviewer-sub": ["reviewer"],
+      "replace-with-data-owner-sub": ["data_owner"],
+      "replace-with-quality-owner-sub": ["quality_owner"],
+      "replace-with-publisher-sub": ["publisher"],
+      "replace-with-planner-sub": ["planner"],
+      "replace-with-bi-reader-sub": ["bi_reader"]
+    }
+  },
+  "qualificationSnapshots": [
+    { "id": "qualification-2026-12-27", "at": "2026-12-27T01:00:00.000Z" }
+  ],
+  "inventorySnapshots": [
+    { "id": "inventory-2026-12-27", "at": "2026-12-27T01:00:00.000Z" }
+  ]
+}

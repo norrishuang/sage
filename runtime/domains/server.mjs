@@ -222,7 +222,7 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 }
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
-  registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
+  registry = loadRegistry({ production: env.SAGE_PRODUCTION === 'true' }), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
   t8Dependencies, t9Dependencies } = {}) {
   const t9Mode = env.SAGE_T9_MODE;
   if (t9Mode !== undefined && !['candidate', 'active'].includes(t9Mode)) throw new Error('Invalid T9 mode');
@@ -427,6 +427,12 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       };
       if (Object.hasOwn(releasedMetadata, endpoint.action)) {
         const active = await pin(domain);
+        if (!active && endpoint.action === 'sources.read' && t4) {
+          return { domainId, sources: [], sops: [], ...await t4(t4Context) };
+        }
+        if (!active && endpoint.action === 'validation.read' && t6?.managesDomain(domainId)) {
+          return { domainId, validation: null, validationCandidates: await t6.list(domainId, plants) };
+        }
         const controlledMetrics = endpoint.action === 'metrics.read' && t7?.enabled(domainId)
           ? { catalog: t7.list({ ...metricsContext, manifest: active }), canPreviewDraft: t7.canPreviewDraft(metricsContext) } : {};
         if (controlledMetrics.catalog && (!active || !active.scope.plants.every(plant => plants.includes(plant)))) {

@@ -4,10 +4,10 @@ import {
   custom_resources as cr, Duration,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { dataRemoval, freshDns, freshNamespace } from './fresh-config.js';
+import { dataRemoval, freshDns, freshNamespace, productionDeployment } from './fresh-config.js';
 import { readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { t5Arn, t5UpstreamEnvironment } from './t5-config.js';
+import { t5Arn, t5UpstreamEnvironment, type VocBenchWorkspace } from './t5-config.js';
 import { t5Host, t5Port } from './t5-vocbench.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -35,6 +35,7 @@ interface T5BootstrapProps extends StackProps {
   zones: string[];
   vocbenchSecurityGroup: string;
   issuer: string;
+  workspace?: VocBenchWorkspace;
   invocation?: { id: string; flag: string; cluster: string; subnets: string[] };
 }
 
@@ -74,7 +75,8 @@ export class T5Bootstrap extends Stack {
     task.addContainer('Bootstrap', {
       image: t5RuntimeImage(),
       environment: {
-        ...t5UpstreamEnvironment(props.issuer, true, this),
+        ...t5UpstreamEnvironment(props.issuer, true, this, props.workspace),
+        ...(productionDeployment(this) ? { SAGE_VOCBENCH_WAIT_FOR_READY: 'true' } : {}),
         ...(bootstrapAlias ? { SAGE_T5_ST_URL: `http://${t5Host}:${t5Port}` } : {}),
       },
       command: ['node', 'extensions/vocbench/t5-bootstrap.mjs'],

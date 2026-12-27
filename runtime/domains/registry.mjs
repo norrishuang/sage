@@ -90,8 +90,14 @@ export function fixtureMetadata(manifest, module) {
   };
 }
 
-export function loadRegistry() {
-  const catalog = freeze(readJson('./catalog.json'));
+export function loadRegistry({ production = false } = {}) {
+  const catalog = readJson('./catalog.json');
+  if (production) {
+    catalog.plants = catalog.plants.filter(({ id }) => id === 'EAST');
+    catalog.domains = catalog.domains.filter(({ id }) => id === 'replenishment')
+      .map(domain => ({ ...domain, plants: ['EAST'], activeReleaseId: null, candidates: [], exampleQuestions: [] }));
+  }
+  freeze(catalog);
   const manifests = new Map();
   for (const domain of catalog.domains) {
     for (const id of [domain.activeReleaseId, ...domain.candidates.map(({ revisionId }) => revisionId)].filter(Boolean)) {

@@ -3,7 +3,7 @@ import { aws_athena as athena, aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as
   aws_efs as efs, aws_iam as iam, aws_lakeformation as lake, aws_logs as logs } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
-import { dataRemoval, freshDns, freshNamespace } from './fresh-config.js';
+import { dataRemoval, freshDns, freshNamespace, productionDeployment } from './fresh-config.js';
 import { db, SageData, SageRuntime } from './stacks.js';
 
 export class SageExtensions extends cdk.Stack {
@@ -21,6 +21,7 @@ export class SageExtensions extends cdk.Stack {
     const fileSystem = new efs.FileSystem(this, 'ProjectStorage', {
       vpc, vpcSubnets: subnets, encrypted: true, allowAnonymousAccess: false,
       removalPolicy: dataRemoval(this),
+      ...(productionDeployment(this) ? { enableAutomaticBackups: true } : {}),
     });
     const appSecurity = this.securityGroup = new ec2.SecurityGroup(this, 'Applications', { vpc, allowAllOutbound: false });
     appSecurity.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
@@ -113,6 +114,7 @@ export class SageExtensions extends cdk.Stack {
       new cdk.CfnOutput(this, app.id + 'Address', { value: `${freshDns(this, app.host + '.extensions.sage.internal')}:${app.port}` });
     }
     if (workgroup) new cdk.CfnOutput(this, 'MetricsWorkgroupName', { value: workgroup!.name });
+    if (productionDeployment(this)) new cdk.CfnOutput(this, 'FileSystemId', { value: fileSystem.fileSystemId });
     if (fresh) new cdk.CfnOutput(this, 'Rdf4jSecurityGroup', { value: appSecurity.securityGroupId });
     new cdk.CfnOutput(this, 'RetainedFileSystem', { value: fileSystem.fileSystemId });
   }

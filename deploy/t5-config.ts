@@ -43,15 +43,22 @@ export class T5Credentials extends cdk.Stack {
   }
 }
 
-export function t5UpstreamEnvironment(issuer: string, bootstrap = false, construct?: Construct) {
+export interface VocBenchWorkspace {
+  editor: string;
+  reviewer: string;
+  baseIri: string;
+}
+
+export function t5UpstreamEnvironment(issuer: string, bootstrap = false, construct?: Construct,
+  workspace: VocBenchWorkspace = { editor: 'editor-east', reviewer: 'reviewer-east', baseIri: t5Fixture.baseIri }) {
   const roles = bootstrap ? [...t5ApplicationUsers, 'bootstrap'] as const : t5ApplicationUsers;
   const { baseIri, ...scope } = t5Fixture;
   return {
     SAGE_T5_ST_URL: `http://${construct ? freshDns(construct, t5Host) : t5Host}:${t5Port}`,
-    SAGE_T5_ST_PROJECTS_JSON: JSON.stringify([t5Fixture]),
+    SAGE_T5_ST_PROJECTS_JSON: JSON.stringify([{ ...t5Fixture, baseIri: workspace.baseIri }]),
     SAGE_T5_ST_IDENTITIES_JSON: JSON.stringify([
-      { issuer, subject: 'editor-east', role: 'editor', ...t5Users.editor },
-      { issuer, subject: 'reviewer-east', role: 'reviewer', ...t5Users.reviewer },
+      { issuer, subject: workspace.editor, role: 'editor', ...t5Users.editor },
+      { issuer, subject: workspace.reviewer, role: 'reviewer', ...t5Users.reviewer },
     ]),
     SAGE_T5_ST_SEALER_JSON: JSON.stringify(t5Users.sealer),
     SAGE_T5_WORKSPACES_JSON: JSON.stringify([scope]),
@@ -62,7 +69,7 @@ export function t5UpstreamEnvironment(issuer: string, bootstrap = false, constru
   };
 }
 
-export function t5ServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.IRole) {
+export function t5ServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.IRole, workspace?: VocBenchWorkspace) {
   const bucketName = cdk.Fn.importValue(exportName('Bucket', stack));
   const bucket = s3.Bucket.fromBucketName(stack, 'T5ArtifactBucket', bucketName);
   // The T4 task role is imported as immutable. Manage only this separate policy in SageDomains.
@@ -81,5 +88,5 @@ export function t5ServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.
       ],
     }),
   });
-  return { policy, taskEnvironment: { ...t5UpstreamEnvironment(issuer, false, stack), SAGE_T5_BUCKET: bucketName } };
+  return { policy, taskEnvironment: { ...t5UpstreamEnvironment(issuer, false, stack, workspace), SAGE_T5_BUCKET: bucketName } };
 }

@@ -149,10 +149,24 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
   if (!origin && !json) return null;
   if (!origin || !json || !t4) configError();
   const bindings = readBindings(json, catalog);
+  const production = env.SAGE_PRODUCTION === 'true';
   const loadCube = createCubeAdapter(privateOrigin(origin), fetcher);
   const enabled = domainId => bindings.has(domainId);
 
+  function provisionedDefinition(binding, view) {
+    const published = view === 'published';
+    const sha256 = published ? binding.definitionDigest : binding.draftDefinitionDigest;
+    return {
+      releaseId: 'model-' + sha256, sha256, contentSha256: sha256,
+      availableBasis: published ? 'stock' : 'stock-and-scheduled-receipts'
+    };
+  }
+
   function definition(binding, view, pinned) {
+    if (production) {
+      if (view === 'draft') return provisionedDefinition(binding, view);
+      fail('NO_ACTIVE_RELEASE');
+    }
     const domain = catalog.domains.find(({ id }) => id === binding.domainId);
     const published = view === 'published';
     const definitionDigest = published ? binding.definitionDigest : binding.draftDefinitionDigest;
@@ -165,7 +179,9 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
       && manifest.cubeModel.sha256 === definitionDigest && manifest.scope.snapshotId === baseline.id
       && manifest.scope.dataAsOf === baseline.dataAsOf);
     if (paired.length !== 1) fail('NO_ACTIVE_RELEASE');
-    return paired[0];
+    const [manifest] = paired;
+    return { releaseId: manifest.releaseId, sha256: manifest.cubeModel.sha256, contentSha256: manifest.contentSha256,
+      availableBasis: fixtureMetadata(manifest, 'metrics')?.availableBasis };
   }
 
   function visible({ domainId, grants }, view) {
@@ -193,9 +209,9 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
     if (!scopes.length) fail('NO_ACTIVE_RELEASE');
     return { metrics, dimensions, scopes: scopes.map(binding => {
       const { plant, defaultSnapshotId, snapshots, modelRevision, draftModelRevision } = binding;
-      const manifest = definition(binding, view, context.manifest);
+      const { availableBasis } = definition(binding, view, context.manifest);
       return { plant, defaultSnapshotId, snapshots, modelRevision: view === 'draft' ? draftModelRevision : modelRevision,
-        availableBasis: fixtureMetadata(manifest, 'metrics')?.availableBasis };
+        availableBasis };
     }) };
   }
 
@@ -287,10 +303,10 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
       || !matches(sha256, digest)) fail('METRICS_SOURCE_UNAVAILABLE');
     const columns = new Set(source.scan.columns.map(({ name }) => name));
     if ([...inventoryColumns, 'scheduled_receipt_units'].some(name => !columns.has(name))) fail('METRICS_SOURCE_UNAVAILABLE');
-    const manifest = definition(binding, view);
+    const model = production ? provisionedDefinition(binding, view) : definition(binding, view);
     return { source, sha256, snapshot: binding.snapshots.find(item => item.id === binding.defaultSnapshotId),
-      revision: view === 'published' ? binding.modelRevision : binding.draftModelRevision, definitionSha256: manifest.cubeModel.sha256,
-      availableBasis: fixtureMetadata(manifest, 'metrics')?.availableBasis };
+      revision: view === 'published' ? binding.modelRevision : binding.draftModelRevision, definitionSha256: model.sha256,
+      availableBasis: model.availableBasis };
   }
 
   async function queryRelease({ revision, source, plant, snapshotId, dataAsOf, requestId,

@@ -11,7 +11,7 @@ export AWS_PROFILE=cn
 export AWS_REGION=cn-northwest-1
 npm ci
 sage_seed_principal=$(aws sts get-caller-identity --query Arn --output text)
-npx cdk diff SageData -c "seedPrincipalArn=$sage_seed_principal"
+npx cdk --app 'npx tsx bin/sage.ts' diff SageData -c "seedPrincipalArn=$sage_seed_principal"
 npm run deploy:data -- -c "seedPrincipalArn=$sage_seed_principal"
 node scripts/seed.mjs
 ```
@@ -23,7 +23,7 @@ node scripts/seed.mjs
 先以固定查询路径验收。示例启用 SSM 连接器，内部 ALB 无互联网入口。会创建按量计费的 NAT、Fargate、ALB 和可选的 EC2。复用企业内网时，应另配置网络路径、接入身份和证书。
 
 ```bash
-npx cdk diff SageRuntime -c "seedPrincipalArn=$sage_seed_principal" \
+npx cdk --app 'npx tsx bin/sage.ts' diff SageRuntime -c "seedPrincipalArn=$sage_seed_principal" \
   -c sessionAccess=true -c lakeFormationQueryGrants=database
 npm run deploy:runtime -- -c "seedPrincipalArn=$sage_seed_principal" \
   -c sessionAccess=true -c lakeFormationQueryGrants=database
@@ -82,6 +82,6 @@ bash scripts/open-ontop.sh
 先关闭 SSM 会话，按实际部署时的 CDK context 回收 `SageRuntime` 和 `SageData`。S3 数据桶和 Glue 数据库被 CDK 保留。记录桶和库名，按保留政策处理数据、表和孤立目录。销毁后再次部署前，先处理同名 Glue 数据库，或按 CloudFormation 支持的方式导入保留资源。运行栈使用 30 天日志保留期，CDK bootstrap 资产独立管理。
 
 ```bash
-npx cdk destroy SageRuntime SageData -c "seedPrincipalArn=$sage_seed_principal" \
+npx cdk --app 'npx tsx bin/sage.ts' destroy SageRuntime SageData -c "seedPrincipalArn=$sage_seed_principal" \
   -c sessionAccess=true -c lakeFormationQueryGrants=database
 ```

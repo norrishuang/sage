@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import { Construct } from 'constructs';
-import { bucketRemoval, dataRemoval, freshDns, freshName, freshNamespace, freshTable } from './fresh-config.js';
+import { athenaScanLimit, bucketRemoval, dataRemoval, freshDns, freshName, freshNamespace, freshTable, productionDeployment } from './fresh-config.js';
 
 type Model = { revision: string; modelDigest: string; definitionDigest: string; content: string; port: number };
 const require = createRequire(import.meta.url);
@@ -31,7 +31,7 @@ function modelsFor(scope: Construct): Model[] {
   });
 }
 
-export function t7ServiceEnvironment(scope?: Construct): Record<string, string> {
+export function t7ServiceEnvironment(scope?: Construct, snapshots?: { id: string; dataAsOf: string }[]): Record<string, string> {
   const environment = models.serviceEnvironment();
   if (!scope || !freshNamespace(scope)) return environment;
   const [binding] = JSON.parse(environment.SAGE_T7_BINDINGS_JSON);
@@ -40,7 +40,10 @@ export function t7ServiceEnvironment(scope?: Construct): Record<string, string> 
     ...environment,
     SAGE_T7_CUBE_URL: `http://${freshDns(scope, 'cube.metrics.sage.internal')}:14000`,
     SAGE_T7_BINDINGS_JSON: JSON.stringify([{
-      ...binding, ...freshTable(scope, t7Table), modelRevision: effective.revision, draftModelRevision: draft.revision,
+      ...binding, ...freshTable(scope, t7Table),
+      ...(productionDeployment(scope) ? { sourceId: 'inventory-east' } : {}),
+      ...(snapshots ? { snapshots, defaultSnapshotId: snapshots[0].id } : {}),
+      modelRevision: effective.revision, draftModelRevision: draft.revision,
     }]),
   };
 }
@@ -49,7 +52,6 @@ export const t7SecurityExport = 'SageT7Metrics:SecurityGroup';
 
 const workgroupName = 'sage-t7-metrics';
 const prefix = 'fixture/replenishment/inventory/t7-v1';
-const fixtureKey = prefix + '/snapshots.csv';
 
 interface T7Props extends cdk.StackProps {
   vpcId: string;
@@ -67,6 +69,9 @@ export class T7Metrics extends cdk.Stack {
   readonly namespaceId: string;
   constructor(scope: Construct, id: string, props: T7Props) {
     super(scope, id, props);
+    const production = productionDeployment(this);
+    const inputPrefix = production ? 'inputs/metrics-inventory' : prefix;
+    const fixtureKey = prefix + '/snapshots.csv';
     const catalogSource = freshTable(this, t7Table);
     const { database: databaseName, table: tableName } = catalogSource;
     const [latest, older] = models.snapshots;
@@ -81,7 +86,7 @@ export class T7Metrics extends cdk.Stack {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL, encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true, versioned: true, ...bucketRemoval(this),
     });
-    const seed = new cr.AwsCustomResource(this, 'Seed', {
+    const seed = production ? undefined : new cr.AwsCustomResource(this, 'Seed', {
       onCreate: {
         service: 'S3', action: 'putObject',
         parameters: { Bucket: bucket.bucketName, Key: fixtureKey, Body: fixtureRows,
@@ -99,27 +104,28 @@ export class T7Metrics extends cdk.Stack {
     });
     locationRole.addToPolicy(new iam.PolicyStatement({
       actions: ['s3:ListBucket'], resources: [bucket.bucketArn],
-      conditions: { StringLike: { 's3:prefix': [prefix, prefix + '/*'] } },
+      conditions: { StringLike: { 's3:prefix': [inputPrefix, inputPrefix + '/*'] } },
     }));
     locationRole.addToPolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject'], resources: [bucket.arnForObjects(fixtureKey)],
+      actions: ['s3:GetObject'], resources: [bucket.arnForObjects(production ? inputPrefix + '/*' : fixtureKey)],
     }));
     const location = new lake.CfnResource(this, 'Location', {
-      resourceArn: bucket.arnForObjects(prefix), roleArn: locationRole.roleArn,
+      resourceArn: bucket.arnForObjects(inputPrefix), roleArn: locationRole.roleArn,
       useServiceLinkedRole: false, hybridAccessEnabled: false,
     });
-    location.node.addDependency(locationRole, seed);
+    location.node.addDependency(locationRole);
+    if (seed) location.node.addDependency(seed);
     const database = new glue.CfnDatabase(this, 'Catalog', {
       catalogId: this.account,
-      databaseInput: { name: databaseName, description: 'SAGE T7 synthetic inventory snapshots',
-        locationUri: bucket.s3UrlForObject(prefix + '/') },
+      databaseInput: { name: databaseName, description: production ? 'SAGE inventory metrics catalog' : 'SAGE T7 synthetic inventory snapshots',
+        locationUri: bucket.s3UrlForObject(inputPrefix + '/') },
     });
     database.addPropertyOverride('DatabaseInput.CreateTableDefaultPermissions', []);
     location.addDependency(database);
     const table = new glue.CfnTable(this, 'Inventory', {
       catalogId: this.account, databaseName: database.ref,
       tableInput: {
-        name: tableName, description: 'SAGE T7 synthetic inventory in two business snapshots',
+        name: tableName, description: production ? 'SAGE inventory metrics snapshots' : 'SAGE T7 synthetic inventory in two business snapshots',
         tableType: 'EXTERNAL_TABLE', parameters: { classification: 'csv', EXTERNAL: 'TRUE' },
         storageDescriptor: {
           columns: [
@@ -132,7 +138,7 @@ export class T7Metrics extends cdk.Stack {
             { name: 'scheduled_receipt_units', type: 'int' },
             { name: 'demand_units', type: 'int' },
           ],
-          location: bucket.s3UrlForObject(prefix + '/'),
+          location: bucket.s3UrlForObject(inputPrefix + '/'),
           inputFormat: 'org.apache.hadoop.mapred.TextInputFormat',
           outputFormat: 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
           serdeInfo: {
@@ -143,12 +149,19 @@ export class T7Metrics extends cdk.Stack {
       },
     });
     table.addDependency(location);
+    if (production) {
+      database.applyRemovalPolicy(dataRemoval(this));
+      table.applyRemovalPolicy(dataRemoval(this));
+      new cdk.CfnOutput(this, 'Database', { value: database.ref });
+      new cdk.CfnOutput(this, 'Table', { value: table.ref });
+      new cdk.CfnOutput(this, 'InputLocation', { value: bucket.s3UrlForObject(inputPrefix + '/') });
+    }
     const workgroup = new athena.CfnWorkGroup(this, 'Workgroup', {
       name: freshName(this, workgroupName), description: 'SAGE T7 revision-bound metrics',
       ...(freshNamespace(this) ? { recursiveDeleteOption: true } : {}),
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: true, publishCloudWatchMetricsEnabled: true,
-        bytesScannedCutoffPerQuery: 10_000_000,
+        bytesScannedCutoffPerQuery: athenaScanLimit(this, 10_000_000),
         engineVersion: { selectedEngineVersion: 'Athena engine version 3' },
       },
     });
@@ -271,7 +284,7 @@ export class T7Metrics extends cdk.Stack {
     new cdk.CfnOutput(this, 'LogGroup', { value: logGroup.logGroupName });
     new cdk.CfnOutput(this, 'ClusterName', { value: cluster.clusterName });
     new cdk.CfnOutput(this, 'ServiceName', { value: service.serviceName });
-    new cdk.CfnOutput(this, 'FixtureVersion', { value: seed.getResponseField('VersionId') });
+    if (seed) new cdk.CfnOutput(this, 'FixtureVersion', { value: seed.getResponseField('VersionId') });
     new cdk.CfnOutput(this, 'WorkgroupName', { value: workgroup.ref });
     if (freshNamespace(this)) new cdk.CfnOutput(this, 'ServiceHost', { value: 'cube.' + namespace.namespaceName });
     this.taskDefinitionArn = task.taskDefinitionArn;

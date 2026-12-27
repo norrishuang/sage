@@ -9,7 +9,7 @@
 ```bash
 export AWS_PROFILE=cn AWS_REGION=cn-northwest-1
 sage_seed_principal=$(aws sts get-caller-identity --query Arn --output text)
-npx cdk deploy SageContext \
+npx cdk --app 'npx tsx bin/sage.ts' deploy SageContext \
   -c "seedPrincipalArn=$sage_seed_principal" \
   -c sessionAccess=true -c lakeFormationQueryGrants=database \
   -c "deepSeekSecretArn=$SAGE_DEEPSEEK_SECRET_ARN" \

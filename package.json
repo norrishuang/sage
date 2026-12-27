@@ -7,9 +7,12 @@
   "scripts": {
     "build": "tsc --noEmit",
     "test": "node --test runtime/agent/agent.test.mjs",
-    "synth": "cdk synth SageData SageRuntime",
-    "deploy:data": "cdk deploy SageData",
-    "deploy:runtime": "cdk deploy SageRuntime"
+    "synth": "bash scripts/deploy.sh synth",
+    "diff": "bash scripts/deploy.sh diff",
+    "deploy": "bash scripts/deploy.sh deploy",
+    "deploy:initialize": "bash scripts/deploy.sh initialize",
+    "deploy:data": "cdk deploy SageData --app 'npx tsx bin/sage.ts'",
+    "deploy:runtime": "cdk deploy SageRuntime --app 'npx tsx bin/sage.ts'"
   },
   "dependencies": { "aws-cdk-lib": "2.204.0", "constructs": "10.4.2" },
   "devDependencies": { "@types/node": "^22.0.0", "aws-cdk": "2.1022.0", "tsx": "^4.19.0", "typescript": "^5.8.0" }

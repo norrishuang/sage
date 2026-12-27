@@ -1,5 +1,6 @@
 import {
   Duration, IgnoreMode,
+  aws_cloudwatch as cloudwatch, aws_elasticloadbalancingv2 as elb,
   aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets,
   aws_iam as iam, aws_logs as logs, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
@@ -7,7 +8,7 @@ import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
 import { readdirSync } from 'node:fs';
 import { t5RuntimeImage } from './t5-runtime.js';
-import { dataRemoval } from './fresh-config.js';
+import { dataRemoval, productionDeployment } from './fresh-config.js';
 import { t7Port } from './t7-data.js';
 
 export type OidcConfiguration = {
@@ -15,7 +16,7 @@ export type OidcConfiguration = {
   audience: string;
 } & (
   { mode: 'test'; jwks: string } |
-  { mode: 'enterprise'; jwksUrl: string; bindings: string }
+  { mode: 'enterprise'; jwksUrl: string; bindings: string; jwksCaPem?: string }
 );
 
 interface DomainServiceProps {
@@ -25,6 +26,7 @@ interface DomainServiceProps {
   oidc: OidcConfiguration;
   connectorSecurityGroupId?: string;
   workbenchSecurity?: ec2.ISecurityGroup;
+  https?: { certificateArn: string; ingressCidr: string };
   t4?: { taskEnvironment: Record<string, string>; taskRole: iam.IRole };
   t5?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
   t6?: { taskEnvironment: Record<string, string>; rdf4jSecurityGroupId: string };
@@ -39,11 +41,14 @@ export class DomainService extends Construct {
   readonly securityGroup: ec2.SecurityGroup;
   readonly host: string;
   readonly logGroup: logs.LogGroup;
+  readonly loadBalancer?: elb.ApplicationLoadBalancer;
 
   constructor(scope: Construct, id: string, props: DomainServiceProps) {
     super(scope, id);
     const { cluster, oidc, namespace, connectorSecurityGroupId } = props;
+    const production = productionDeployment(this);
     const environment: Record<string, string> = {
+      ...(production ? { SAGE_PRODUCTION: 'true' } : {}),
       ...props.t4?.taskEnvironment,
       ...props.t5?.taskEnvironment,
       ...props.t6?.taskEnvironment,
@@ -55,14 +60,16 @@ export class DomainService extends Construct {
       SAGE_OIDC_AUDIENCE: oidc.audience,
       ...(oidc.mode === 'test'
         ? { SAGE_OIDC_JWKS_JSON: oidc.jwks }
-        : { SAGE_OIDC_JWKS_URL: oidc.jwksUrl, SAGE_OIDC_BINDINGS_JSON: oidc.bindings }),
+        : { SAGE_OIDC_JWKS_URL: oidc.jwksUrl, SAGE_OIDC_BINDINGS_JSON: oidc.bindings,
+          ...(oidc.jwksCaPem ? { SAGE_OIDC_JWKS_CA_PEM: oidc.jwksCaPem } : {}),
+        }),
     };
     this.securityGroup = new ec2.SecurityGroup(this, 'Security', {
       vpc: cluster.vpc, allowAllOutbound: false,
     });
     this.securityGroup.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
     if (props.t8) this.securityGroup.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(444));
-    if (connectorSecurityGroupId) {
+    if (connectorSecurityGroupId && !props.https) {
       const connector = ec2.SecurityGroup.fromSecurityGroupId(this, 'Connector', connectorSecurityGroupId, {
         allowAllOutbound: false,
       });
@@ -79,7 +86,7 @@ export class DomainService extends Construct {
     }
 
     this.logGroup = new logs.LogGroup(this, 'Logs', {
-      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: dataRemoval(this),
+      retention: production ? logs.RetentionDays.ONE_YEAR : logs.RetentionDays.ONE_MONTH, removalPolicy: dataRemoval(this),
     });
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
       cpu: props.t8 ? 1024 : 256, memoryLimitMiB: props.t8 ? 4096 : 512, taskRole: props.t4?.taskRole,
@@ -126,11 +133,44 @@ export class DomainService extends Construct {
         },
       });
     }
+    const networkSecurity = props.workbenchSecurity && props.https
+      ? ec2.SecurityGroup.fromSecurityGroupId(this, 'WorkbenchNetwork', props.workbenchSecurity.securityGroupId, { mutable: false })
+      : props.workbenchSecurity;
     this.service = new ecs.FargateService(this, 'Service', {
-      cluster, taskDefinition: task, vpcSubnets: props.subnets, securityGroups: [this.securityGroup, ...(props.workbenchSecurity ? [props.workbenchSecurity] : [])],
-      assignPublicIp: false, desiredCount: 1, minHealthyPercent: 100, circuitBreaker: { rollback: true },
+      cluster, taskDefinition: task, vpcSubnets: props.subnets,
+      securityGroups: [this.securityGroup, ...(networkSecurity ? [networkSecurity] : [])],
+      assignPublicIp: false, desiredCount: production ? 2 : 1, minHealthyPercent: 100, circuitBreaker: { rollback: true },
       cloudMapOptions: { name: 'api', cloudMapNamespace: namespace, dnsTtl: Duration.seconds(10) },
     });
+    if (props.https) {
+      const lbSecurity = new ec2.SecurityGroup(this, 'HttpsIngress', { vpc: cluster.vpc, allowAllOutbound: false });
+      lbSecurity.addIngressRule(ec2.Peer.ipv4(props.https.ingressCidr), ec2.Port.tcp(443));
+      if (connectorSecurityGroupId) {
+        const connector = ec2.SecurityGroup.fromSecurityGroupId(this, 'HttpsConnector', connectorSecurityGroupId, {
+          allowAllOutbound: false,
+        });
+        lbSecurity.connections.allowFrom(connector, ec2.Port.tcp(443));
+      }
+      lbSecurity.connections.allowTo(this.securityGroup, ec2.Port.tcp(DomainService.port));
+      const lb = this.loadBalancer = new elb.ApplicationLoadBalancer(this, 'Https', {
+        vpc: cluster.vpc, vpcSubnets: props.subnets, securityGroup: lbSecurity, internetFacing: false,
+        deletionProtection: true, idleTimeout: Duration.seconds(150),
+      });
+      const listener = lb.addListener('Listener', {
+        port: 443, open: false, sslPolicy: elb.SslPolicy.RECOMMENDED_TLS,
+        certificates: [elb.ListenerCertificate.fromArn(props.https.certificateArn)],
+      });
+      const targets = listener.addTargets('Workbench', {
+        port: DomainService.port, targets: [this.service], healthCheck: { path: '/health' },
+        stickinessCookieDuration: Duration.minutes(20), deregistrationDelay: Duration.seconds(60),
+      });
+      new cloudwatch.Alarm(this, 'UnhealthyWorkbench', {
+        metric: targets.metrics.healthyHostCount({ period: Duration.minutes(1), statistic: 'Minimum' }),
+        evaluationPeriods: 3, threshold: 2,
+        comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+        treatMissingData: cloudwatch.TreatMissingData.BREACHING,
+      });
+    }
     if (props.t5) this.service.node.addDependency(props.t5.policy);
     if (props.t8) this.service.node.addDependency(props.t8.policy);
     if (props.t9) this.service.node.addDependency(props.t9.policy);

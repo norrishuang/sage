@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const source = new URL('../../runtime/domains/t5-vocbench-client.mjs', import.meta.url);
 const { accountPassword, checkProject, createSession, fail, hasProject, iri, owl, projectAccess, readVocbenchConfig,
@@ -105,12 +106,28 @@ async function setupProject(admin, entry, config, openOnly) {
   }, post);
 }
 
+async function waitForVocBench(origin) {
+  const user = new URL('/semanticturkey/it.uniroma2.art.semanticturkey/st-core-services/Users/getUser', origin);
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(user, { signal: AbortSignal.timeout(2500), redirect: 'error' });
+      if (response.ok && (await response.json()).result) return;
+    } catch (error) {
+      if (!(error instanceof TypeError || error instanceof SyntaxError) && error.name !== 'TimeoutError') throw error;
+    }
+    await delay(2000);
+  }
+  fail();
+}
+
 async function bootstrap(env) {
   const config = readVocbenchConfig(env);
   const administrator = JSON.parse(env.SAGE_T5_ST_BOOTSTRAP_JSON);
   validateAccount(administrator);
   if (config.origin.hostname !== 'vocbench.t5.sage.internal'
     || config.projects.some(entry => !entry.project.startsWith('sage-t5-'))) fail();
+  if (env.SAGE_VOCBENCH_WAIT_FOR_READY === 'true') await waitForVocBench(config.origin);
   const accounts = [...config.identities, config.sealer];
   if (accounts.some(account => account.email === administrator.email || account.passwordEnv === administrator.passwordEnv)) fail();
   const admin = createSession(config.origin);

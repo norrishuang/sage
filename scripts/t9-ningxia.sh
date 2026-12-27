@@ -29,7 +29,7 @@ case "${1:-}" in
     ontop_nonce=$(jq -er '.Resources.OntopService70FE21AB.Properties.ForceNewDeployment.ForceNewDeploymentNonce // ""' <<< "$template")
     rollout=()
     if [[ -n "$ontop_nonce" ]]; then rollout+=(-c "ontopRolloutNonce=$ontop_nonce"); fi
-    exec npx --no-install cdk "${1#runtime-}" SageRuntime --exclusively --profile cn \
+    exec npx --no-install cdk "${1#runtime-}" SageRuntime --app 'npx --no-install tsx bin/sage.ts' --exclusively --profile cn \
       --output "${SAGE_T9_RUNTIME_CDK_OUT:-cdk.out/t9-runtime}" \
       -c "seedPrincipalArn=$seed_principal" -c sessionAccess=true -c lakeFormationQueryGrants=database \
       -c "deepSeekSecretArn=$model_ref" -c "deepSeekModel=$model_name" -c agentCoreMode=active \

@@ -5,7 +5,7 @@ import {
   aws_s3_deployment as deployment, custom_resources as cr,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { bucketRemoval, freshName, freshTable } from './fresh-config.js';
+import { athenaScanLimit, bucketRemoval, dataRemoval, freshName, freshTable, productionDeployment } from './fresh-config.js';
 import { t6Table } from './t6-data.js';
 import { t7Table } from './t7-data.js';
 import { t9Columns, t9Table } from './t9-data.js';
@@ -61,14 +61,16 @@ export function t4ServiceConfig(scope: Construct, enableT6 = false, enableT7 = f
 export class T4Data extends cdk.Stack {
   constructor(scope: Construct, id: string, props: cdk.StackProps) {
     super(scope, id, props);
+    const production = productionDeployment(this);
+    const inputPrefix = production ? 'inputs/source-inventory' : sourcePrefix;
     const catalogName = freshName(this, databaseName, '_');
     const group = freshName(this, workgroupName);
-    const fixtureColumn = new cdk.CfnParameter(this, 'DemandColumn', {
+    const sourceDemandColumn = production ? demandColumn : new cdk.CfnParameter(this, 'DemandColumn', {
       type: 'String',
       default: demandColumn,
       allowedValues: [demandColumn, 'planned_demand_7d_units'],
-    });
-    const probeSelect = new cdk.CfnParameter(this, 'ProbeSelect', {
+    }).valueAsString;
+    const probeSelect = production ? undefined : new cdk.CfnParameter(this, 'ProbeSelect', {
       type: 'String',
       default: 'enabled',
       allowedValues: ['enabled', 'revoked'],
@@ -87,17 +89,17 @@ export class T4Data extends cdk.Stack {
       }],
     });
 
-    const seed = new deployment.BucketDeployment(this, 'Fixture', {
+    const seed = production ? undefined : new deployment.BucketDeployment(this, 'Fixture', {
       sources: [deployment.Source.data('inventory.csv',
         'T4-001,EAST,A,2026-06-15 01:00:00,80,120\nT4-002,EAST,B,2026-06-15 01:00:00,100,70\n')],
       destinationBucket: bucket,
-      destinationKeyPrefix: sourcePrefix,
+      destinationKeyPrefix: inputPrefix,
       prune: false,
       retainOnDelete: true,
       logRetention: cdk.aws_logs.RetentionDays.ONE_WEEK,
     });
 
-    seed.handlerRole.addToPrincipalPolicy(new iam.PolicyStatement({
+    seed?.handlerRole.addToPrincipalPolicy(new iam.PolicyStatement({
       effect: iam.Effect.DENY,
       actions: ['s3:*'],
       resources: [bucket.arnForObjects('t4/*'), bucket.arnForObjects(resultPrefix + '*')],
@@ -109,26 +111,26 @@ export class T4Data extends cdk.Stack {
     lakeRole.addToPolicy(new iam.PolicyStatement({
       actions: ['s3:ListBucket'],
       resources: [bucket.bucketArn],
-      conditions: { StringLike: { 's3:prefix': [sourcePrefix, sourcePrefix + '/*'] } },
+      conditions: { StringLike: { 's3:prefix': [inputPrefix, inputPrefix + '/*'] } },
     }));
     lakeRole.addToPolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject'], resources: [bucket.arnForObjects(sourcePrefix + '/*')],
+      actions: ['s3:GetObject'], resources: [bucket.arnForObjects(inputPrefix + '/*')],
     }));
     const location = new lake.CfnResource(this, 'Location', {
-      resourceArn: bucket.arnForObjects(sourcePrefix),
+      resourceArn: bucket.arnForObjects(inputPrefix),
       roleArn: lakeRole.roleArn,
       useServiceLinkedRole: false,
       hybridAccessEnabled: false,
     });
     location.node.addDependency(lakeRole);
-    location.node.addDependency(seed);
+    if (seed) location.node.addDependency(seed);
 
     const database = new glue.CfnDatabase(this, 'Catalog', {
       catalogId: this.account,
       databaseInput: {
         name: catalogName,
-        description: 'SAGE T4 synthetic replenishment catalog',
-        locationUri: bucket.s3UrlForObject(sourcePrefix + '/'),
+        description: production ? 'SAGE replenishment source catalog' : 'SAGE T4 synthetic replenishment catalog',
+        locationUri: bucket.s3UrlForObject(inputPrefix + '/'),
         createTableDefaultPermissions: [],
       },
     });
@@ -140,7 +142,7 @@ export class T4Data extends cdk.Stack {
       databaseName: database.ref,
       tableInput: {
         name: tableName,
-        description: 'SAGE T4 synthetic EAST inventory',
+        description: production ? 'SAGE inventory source' : 'SAGE T4 synthetic EAST inventory',
         tableType: 'EXTERNAL_TABLE',
         parameters: { classification: 'csv', EXTERNAL: 'TRUE' },
         storageDescriptor: {
@@ -150,9 +152,9 @@ export class T4Data extends cdk.Stack {
             { name: 'component_id', type: 'string' },
             { name: 'snapshot_at_utc', type: 'timestamp' },
             { name: 'available_units', type: 'int' },
-            { name: fixtureColumn.valueAsString, type: 'int' },
+            { name: sourceDemandColumn, type: 'int' },
           ],
-          location: bucket.s3UrlForObject(sourcePrefix + '/'),
+          location: bucket.s3UrlForObject(inputPrefix + '/'),
           inputFormat: 'org.apache.hadoop.mapred.TextInputFormat',
           outputFormat: 'org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat',
           serdeInfo: {
@@ -163,6 +165,11 @@ export class T4Data extends cdk.Stack {
       },
     });
     table.addDependency(location);
+    if (production) {
+      database.applyRemovalPolicy(dataRemoval(this));
+      table.applyRemovalPolicy(dataRemoval(this));
+      new cdk.CfnOutput(this, 'InputLocation', { value: bucket.s3UrlForObject(inputPrefix + '/') });
+    }
 
     const workgroup = new athena.CfnWorkGroup(this, 'Probe', {
       name: group,
@@ -171,7 +178,7 @@ export class T4Data extends cdk.Stack {
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: true,
         publishCloudWatchMetricsEnabled: true,
-        bytesScannedCutoffPerQuery: 10_000_000,
+        bytesScannedCutoffPerQuery: athenaScanLimit(this, 10_000_000),
         engineVersion: { selectedEngineVersion: 'Athena engine version 3' },
         resultConfiguration: {
           outputLocation: bucket.s3UrlForObject(resultPrefix),
@@ -232,20 +239,21 @@ export class T4Data extends cdk.Stack {
       permissions: ['DESCRIBE'], permissionsWithGrantOption: [],
     });
     const inventory = { catalogId: this.account, databaseName: database.ref, name: table.ref };
-    const tablePermission = new lake.CfnPermissions(this, 'TablePermission', {
-      dataLakePrincipal: principal,
-      resource: { tableResource: inventory },
-      permissions: ['DESCRIBE'], permissionsWithGrantOption: [],
-    });
+    if (probeSelect) {
+      const tablePermission = new lake.CfnPermissions(this, 'TablePermission', {
+        dataLakePrincipal: principal,
+        resource: { tableResource: inventory },
+        permissions: ['DESCRIBE'], permissionsWithGrantOption: [],
+      });
 
-    // The CloudFormation Permissions update grants the requested set but does not
-    // revoke removed entries. Own SELECT explicitly through the Lake Formation API.
-    const selectController = new lambda.Function(this, 'ProbeSelectController', {
-      runtime: lambda.Runtime.NODEJS_22_X,
-      handler: 'index.handler',
-      timeout: cdk.Duration.seconds(20),
-      logGroup: new logs.LogGroup(this, 'ProbeSelectLogs', { retention: logs.RetentionDays.ONE_WEEK }),
-      code: lambda.Code.fromInline(`
+      // The CloudFormation Permissions update grants the requested set but does not
+      // revoke removed entries. Own SELECT explicitly through the Lake Formation API.
+      const selectController = new lambda.Function(this, 'ProbeSelectController', {
+        runtime: lambda.Runtime.NODEJS_22_X,
+        handler: 'index.handler',
+        timeout: cdk.Duration.seconds(20),
+        logGroup: new logs.LogGroup(this, 'ProbeSelectLogs', { retention: logs.RetentionDays.ONE_WEEK }),
+        code: lambda.Code.fromInline(`
 const { LakeFormationClient, GrantPermissionsCommand, RevokePermissionsCommand } = require('@aws-sdk/client-lakeformation');
 const client = new LakeFormationClient({ maxAttempts: 2 });
 exports.handler = async event => {
@@ -266,35 +274,41 @@ exports.handler = async event => {
   return { PhysicalResourceId };
 };
 `),
-    });
-    selectController.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['lakeformation:GrantPermissions', 'lakeformation:RevokePermissions'],
-      resources: ['*'],
-      conditions: { StringEquals: { 'aws:RequestedRegion': this.region } },
-    }));
-    selectController.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['glue:GetDatabase', 'glue:GetTable'],
-      resources: inventoryMetadataArns,
-    }));
-    const controllerGrant = new lake.CfnPermissions(this, 'ControllerGrant', {
-      dataLakePrincipal: { dataLakePrincipalIdentifier: selectController.role!.roleArn },
-      resource: { tableResource: inventory },
-      permissions: ['SELECT'], permissionsWithGrantOption: ['SELECT'],
-    });
-    const provider = new cr.Provider(this, 'ProbeSelectProvider', { onEventHandler: selectController });
-    const managedSelect = new cdk.CustomResource(this, 'ProbeSelectPermission', {
-      serviceToken: provider.serviceToken,
-      properties: {
-        Account: this.account, Database: database.ref, Table: table.ref, RoleArn: role.roleArn,
-        State: probeSelect.valueAsString,
-      },
-    });
-    managedSelect.node.addDependency(tablePermission, controllerGrant, selectController.role!);
+      });
+      selectController.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['lakeformation:GrantPermissions', 'lakeformation:RevokePermissions'],
+        resources: ['*'],
+        conditions: { StringEquals: { 'aws:RequestedRegion': this.region } },
+      }));
+      selectController.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['glue:GetDatabase', 'glue:GetTable'],
+        resources: inventoryMetadataArns,
+      }));
+      const controllerGrant = new lake.CfnPermissions(this, 'ControllerGrant', {
+        dataLakePrincipal: { dataLakePrincipalIdentifier: selectController.role!.roleArn },
+        resource: { tableResource: inventory },
+        permissions: ['SELECT'], permissionsWithGrantOption: ['SELECT'],
+      });
+      const provider = new cr.Provider(this, 'ProbeSelectProvider', { onEventHandler: selectController });
+      const managedSelect = new cdk.CustomResource(this, 'ProbeSelectPermission', {
+        serviceToken: provider.serviceToken,
+        properties: {
+          Account: this.account, Database: database.ref, Table: table.ref, RoleArn: role.roleArn,
+          State: probeSelect.valueAsString,
+        },
+      });
+      managedSelect.node.addDependency(tablePermission, controllerGrant, selectController.role!);
+    } else {
+      new lake.CfnPrincipalPermissions(this, 'TableRead', {
+        principal, resource: { table: inventory },
+        permissions: ['DESCRIBE', 'SELECT'], permissionsWithGrantOption: [],
+      });
+    }
 
     for (const [name, value] of Object.entries({
       Bucket: bucket.bucketName, ProbeRoleArn: role.roleArn, Workgroup: workgroup.name,
-      Database: database.ref, Table: table.ref, DemandColumnName: fixtureColumn.valueAsString,
-      ProbeSelectState: probeSelect.valueAsString,
+      Database: database.ref, Table: table.ref, DemandColumnName: sourceDemandColumn,
+      ...(probeSelect ? { ProbeSelectState: probeSelect.valueAsString } : {}),
     })) new cdk.CfnOutput(this, name, {
       value, exportName: ['Bucket', 'ProbeRoleArn'].includes(name) ? exportName(this, name) : undefined,
     });

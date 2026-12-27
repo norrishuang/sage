@@ -1,0 +1,93 @@
+# SAGE 生产部署
+
+一个 CDK App 在 AWS 中国区宁夏部署工作台及其依赖。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。当前业务范围是 `replenishment` 域的 `EAST` 工厂，问答使用确定性处理模式。已存在的演示栈和发布数据需要按下文接入流程迁入一个新命名空间。
+
+## 部署前准备
+
+- 使用目标 AWS 中国区账号的 AWS CLI v2 profile。账号管理员需预先完成宁夏 CDK Bootstrap，并按组织策略授权 CDK 部署角色、CloudFormation 执行角色及 Lake Formation 管理操作。部署者还需要启动初始化任务的 `ecs:RunTask`、目标任务角色的 `iam:PassRole` 和状态查询权限。 [CDK Bootstrap](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
+- 本地需要 Node.js 22+、npm、`jq`、Bash 和 Docker BuildKit。构建机应能构建 Linux AMD64 和 ARM64 镜像，并可访问各 Dockerfile 使用的镜像及制品源。镜像由 CDK 发布至目标账号的 Bootstrap ECR。
+- 由网络团队分配独立 VPC CIDR，建立企业入口到工作台私有 ALB 的路由和 DNS。准备一张与工作台内网域名匹配、位于同账号和宁夏的 ACM 证书。ALB 的 443 入站仅面向配置中的入口 CIDR 与运维 SSM 连接器。
+- 浏览器使用已有企业登录代理。代理应通过 TLS 连接工作台并校验证书，用服务端会话始终覆盖客户端的 `Authorization`，向后端转发企业 IdP 签发的当前用户 access token。API 支持直接发送相同 audience 的 bearer。工作台自行验证 RS256、issuer、audience、有效期和 subject，任务需要能通过 HTTPS 访问 JWKS。转发浏览器写请求时，代理应执行同源校验并保留 ALB 的会话 Cookie。
+
+## 配置与部署
+
+```bash
+npm ci
+mkdir -p .sage-local
+cp config/production.example.json .sage-local/production.json
+# 用实际账号、网络、企业身份和快照替换示例值，并选用目标账号的 AWS_PROFILE。
+npm run synth -- .sage-local/production.json
+npm run deploy -- .sage-local/production.json
+```
+
+| 配置项 | 填写要求 |
+| --- | --- |
+| `account`、`namespace` | AWS 账号和该环境的固定前缀，例如 `sage-prod`。更换前缀会创建另一套环境。 |
+| `vpcCidr`、`ingress` | VPC CIDR 与可访问私有 ALB 的企业入口网段、ACM 证书 ARN。 |
+| `athenaScanLimitBytes` | 单次 Athena 查询的扫描字节上限。根据真实快照规模和预算设置。 |
+| `vocbenchBaseIri` | 本环境 VocBench 项目的 HTTPS 基础 IRI。 |
+| `oidc` | 企业 JWT 的固定 issuer、audience、HTTPS JWKS URL 与主体角色表。内部 CA 签发的 JWKS 服务可通过 `jwksCaPem` 指定信任证书，其作用范围仅为 JWKS 请求。VocBench 当前每个环境绑定一名编辑者和一名审核者，必须使用不同 subject。还应为数据负责人、质量负责人、发布者及问答和 BI 验收账号配置角色。 |
+| `inventorySnapshots`、`qualificationSnapshots` | 已计划的业务快照 ID 和毫秒精度 UTC ISO 8601 时点。每组第一条为默认快照。发布库存与供应数据使用相同的库存快照 ID 和时点。 |
+
+`npm run deploy` 核对 AWS 调用账号，生成一次 cloud assembly，从同一产物执行 diff 与部署。终端会打印产物目录，保留对应源版本、配置和镜像摘要用于追踪和回退。也可用 `npm run diff -- .sage-local/production.json` 单独审查变更。所有业务栈使用 CloudFormation 删除保护，初始化参数和主体映射是部署配置，VocBench 密码在 ECS 任务内解析。
+
+首次安装在基础设施就绪后执行一次 VocBench 项目初始化。初始化同时检查服务就绪和任务退出码。已创建管理员或从备份恢复的项目用 `reconcile` 恢复初始化，常规代码更新运行部署命令即可。
+
+```bash
+npm run deploy:initialize -- .sage-local/production.json
+# 管理员已存在时
+npm run deploy:initialize -- .sage-local/production.json reconcile
+```
+
+在 `<namespace>-Workbench` 栈读取 `HttpsLoadBalancer` 输出，再把证书覆盖的私有域名指向该 ALB。企业代理的 TLS SNI 应使用该域名。
+
+## 导入数据并发布
+
+生产存储启动时为空。按 CloudFormation 的 `InputLocation` 输出，由数据接入角色向 S3 写入逐快照文件。输入使用无表头的 UTF-8 CSV，按列顺序写入，值中避免逗号和换行。已发布快照通过新增对象和快照 ID 更新，保留已发布的文件版本。表名和数据库可通过对应栈输出与 Glue 控制台确认。
+
+| 栈后缀 | 输入用途 | CSV 列顺序 |
+| --- | --- | --- |
+| `Metrics` | 发布和 BI 使用的库存 | `inventory_snapshot_id, snapshot_id, plant_id, component_id, snapshot_at_utc, stock_units, scheduled_receipt_units, demand_units` |
+| `Quality` | RDF4J 校验的供应资质 | `qualification_id, plant_id, snapshot_id, valid_from, valid_to` |
+| `Supply` | 成品、资质及报价 | `plant_id, snapshot_id, snapshot_at_utc, record_kind, record_id, component_id, product_id, product_name, supplier_id, supplier_name, valid_from, valid_to, quote_version, unit_price_cny` |
+| `Sources` | 独立数据源探测 | `inventory_snapshot_id, plant_id, component_id, snapshot_at_utc, available_units, net_demand_7d_units` |
+
+库存时间列使用 Athena `timestamp` 格式，例如 `2026-12-27 01:00:00`。供应表的时点是毫秒精度的 UTC ISO 字符串，记录类型为 `bom`、`qualification` 或 `quote`。日期用 `YYYY-MM-DD`。资质表用 `\N` 表示空值。现有发布引擎按工厂快照校验，库存明细和供应明细各限 250 条，资质校验限 100 条。上线前按真实快照规模核对这些限制。
+
+1. 数据负责人在工作台登记库存指标、资质和供应三张表，分别使用来源 ID `inventory-east`、`supplier-qualification-east` 和 `supply-east`。登记获批的加急补货 SOP，ID 为 `expedited-replenishment`，包含供货核验条款 4.2。
+2. 编辑者导入生产 OWL，配置 R2RML 与已登记的库存、资质来源，再送审。R2RML 使用应用的[补货与资质词汇](../extensions/rdf4j/qualification-shapes.ttl)。审核者批准后封存项目版本。质量负责人用已接入的资质快照运行 RDF4J 校验。
+3. 编辑者准备首个候选，核对 Ontop 与 Cube 对账结果。由独立审核者批准具体候选，再由发布者切换生效指针。正式问答与 BI 从该时点起共享同一份发布清单。
+4. 分别用企业授权身份检查 `GET /v1/me`、`POST /v1/ask` 与 `POST /v1/domains/replenishment/metrics/query`。问答和 BI 应返回同一业务快照与生效版本，未授权身份应被拒绝。检查 Workbench 的两个 ALB 目标健康、AgentCore `WEB` 端点为 READY，并把工作台健康告警接入运维通知。
+
+## 更新、备份与回退
+
+保持账号、命名空间和网络设置稳定，用相同配置执行 `npm run deploy`。审查变更集中的状态资源替换和 IAM 变更，更新后重复问答、BI、授权和目标健康检查。应用制品回退使用上一个经验证的 cloud assembly 或同一源版本重新部署。业务数据回退在工作台切回已批准的旧发布，并核对固定快照、证据和 SOP。保留旧镜像与制品，避免基础设施和业务指针回退后引用已清理的内容。
+
+需要从已归档的程序集恢复应用版本时，在同一目标账号执行以下命令。若变更涉及数据或资源结构，先确认旧版本可读取当前的持久状态。
+
+```bash
+npx cdk diff --app "$previous_assembly" --all
+npx cdk deploy --app "$previous_assembly" --all --require-approval broadening
+```
+
+S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号的 AWS Backup 保留策略，按组织要求配置独立恢复点并定期验证恢复。Workbench 两个任务跨可用区运行，ALB 为浏览器保持会话关联。当前对话状态留在任务进程中，任务替换后客户端从新对话开始。VocBench 使用单写服务，服务替换时安排治理维护窗口。
+
+## 2026 年 12 月 27 日宁夏部署与验收
+
+在 `cn-northwest-1` 的 `sage-prodval` 命名空间验证了生产 CDK 入口。使用合成业务快照、私网 HTTPS JWKS、临时测试 OIDC 签发者和短期 ACM 证书。验收结束后保留该环境运行。测试证书有效至 2027 年 1 月 3 日。
+
+| 检查项 | 实测结果 |
+| --- | --- |
+| 镜像与部署 | 构建 7 个 Linux AMD64 镜像和 1 个 Linux ARM64 镜像，并核对最终程序集对应的 8 个 ECR 摘要。12 个业务栈均达到 `CREATE_COMPLETE` 或 `UPDATE_COMPLETE`。 |
+| 运行状态 | Workbench 在 `cn-northwest-1a` 和 `cn-northwest-1b` 各运行一个健康任务，两个 ALB 目标均健康。AgentCore `WEB` 端点为 `READY`，VocBench 初始化任务以退出码 0 结束。 |
+| 首个业务发布 | 验证了空发布状态的数据源登记、OWL 与 R2RML 导入、独立审核、VocBench 封存、RDF4J SHACL 校验，以及 Ontop 与 Cube 对账。独立审核者批准候选后，发布指针切换至修订 1。 |
+| 正式查询 | AgentCore、Cube BI 和 Orca 浏览器对同一发布、同一快照得出华东缺料 **40 件、1 种组件**。组件 A 的供货明细包含供应商甲、报价 `QT-001`、350 元及 SOP 4.2。组件 B 有记录且缺口为零，组件 Z 无记录。 |
+| 接入与权限 | 通过 SSM 验证私网 HTTPS、证书主机名和远程 JWKS 读取。匿名请求与错误 issuer 返回 401，跨工厂查询返回 403。 |
+
+生效发布为 `release-2fc095e645aef4a13c5a2a731e3d421dd2f7211a28e24b31e028225be8daa924`，绑定库存快照 `replenishment-east-2026-06-15t0100z`。发布请求 ID 为 `f43bf4ef-4f95-47e4-8b18-f347c33c7b56`。
+
+本次验收修复了首发前的数据源和质量校验入口。具备对应权限的用户可以准备数据和校验候选，正式问答与 BI 继续要求生效发布。私有 CA 通过 `oidc.jwksCaPem` 单独应用于远程 JWKS 请求，仍执行 TLS 主机名校验。
+
+回收旧调试环境时，先解除旧 Cube 与 VocBench 对已退役工作台安全组的引用，再清理两个非空的旧 Athena 工作组。14 个旧 CloudFormation 栈均达到 `DELETE_COMPLETE`。原保留策略留下了 8 个 S3 桶、2 个 EFS 文件系统、1 个 Glue 数据库、12 个 CloudWatch 日志组、4 项 Secrets Manager 凭据和 2 个 KMS 密钥。旧环境下线后，新环境的问答、BI 和权限复测通过，问答请求 ID 为 `c4b63c0e-e45b-45e7-9f6a-4ac7409464a6`。
+
+本次操作的 ECR 摘要、栈终态、验收日志和浏览器截图保存在执行机的 `.sage-local/ningxia-production-validation/`。

@@ -1,4 +1,5 @@
-import { createLocalJWKSet, createRemoteJWKSet, errors, jwtVerify } from 'jose';
+import { createLocalJWKSet, createRemoteJWKSet, customFetch, errors, jwtVerify } from 'jose';
+import { get } from 'node:https';
 
 const rolePermissions = {
   planner: ['ask', 'manifest', 'metrics.read'],
@@ -75,12 +76,36 @@ function readBindings(source, catalog) {
   return bindings;
 }
 
+function trustedJwksFetch(ca) {
+  return (url, { headers, signal }) => new Promise((resolve, reject) => {
+    const fail = cause => reject(new TypeError('OIDC JWKS HTTPS request failed', { cause }));
+    const request = get(url, { ca, headers: Object.fromEntries(headers), signal }, response => {
+      response.on('error', fail);
+      if (response.statusCode !== 200) {
+        response.resume();
+        resolve(new Response(null, { status: response.statusCode }));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      response.on('data', chunk => {
+        size += chunk.length;
+        if (size <= 64 * 1024) chunks.push(chunk);
+        else request.destroy(new Error('OIDC JWKS response exceeds 64 KiB'));
+      });
+      response.on('end', () => resolve(new Response(Buffer.concat(chunks))));
+    });
+    request.on('error', fail);
+  });
+}
+
 export function configureIdentity(env, catalog) {
   const {
     SAGE_OIDC_ISSUER: issuer, SAGE_OIDC_AUDIENCE: audience,
-    SAGE_OIDC_JWKS_JSON: local, SAGE_OIDC_JWKS_URL: remote, SAGE_OIDC_BINDINGS_JSON: bindingsJson
+    SAGE_OIDC_JWKS_JSON: local, SAGE_OIDC_JWKS_URL: remote, SAGE_OIDC_JWKS_CA_PEM: ca,
+    SAGE_OIDC_BINDINGS_JSON: bindingsJson
   } = env;
-  if (!issuer || !audience || Boolean(local) === Boolean(remote) || (local && bindingsJson)) {
+  if (!issuer || !audience || Boolean(local) === Boolean(remote) || (local && (bindingsJson || ca))) {
     throw new Error('Configure one OIDC issuer, audience and key source');
   }
   httpsUrl(issuer);
@@ -97,7 +122,9 @@ export function configureIdentity(env, catalog) {
     }
     keySet = createLocalJWKSet(jwks);
   } else {
-    keySet = createRemoteJWKSet(httpsUrl(remote), { timeoutDuration: 3000 });
+    keySet = createRemoteJWKSet(httpsUrl(remote), {
+      timeoutDuration: 3000, ...(ca ? { [customFetch]: trustedJwksFetch(ca) } : {})
+    });
   }
   const bindings = readBindings(local ? testBindings : readConfigJson(bindingsJson ?? '{}'), catalog);
 
