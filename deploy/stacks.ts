@@ -4,6 +4,7 @@ import { aws_athena as athena, aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as
   aws_kms as kms, aws_logs as logs, aws_s3 as s3, aws_secretsmanager as secrets } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
+import { readdirSync } from 'node:fs';
 
 import { defineFreshCoreFixtures } from './fresh-core.js';
 import { athenaScanLimit, bucketRemoval, dataRemoval, freshDns, freshName, freshNamespace, productionDeployment } from './fresh-config.js';
@@ -143,6 +144,7 @@ export class SageRuntime extends cdk.Stack {
       throw new Error('externalModel must be enabled or disabled.');
     }
     const modelDisabled = externalModel === 'disabled';
+    const contextMcp = this.node.tryGetContext('sageContextMcpUrl') as string | undefined;
     if (ingressCidr && (ingressCidr.split('/')[1] === '0' || !certificateArn)) {
       throw new Error('Direct ingress requires a restricted CIDR and a regional ACM certificate.');
     }
@@ -254,6 +256,9 @@ export class SageRuntime extends cdk.Stack {
       const runtimeSg = taskSg('AgentCoreSecurity');
       // The private runtime pulls from ECR and contacts CloudWatch over the existing NAT route.
       runtimeSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
+      if (contextMcp && this.node.tryGetContext('sageContextDeepSeek')) {
+        runtimeSg.addEgressRule(ec2.Peer.ipv4(this.node.getContext('sageProductionVpcCidr')), ec2.Port.tcp(8443));
+      }
       ontopSg.addIngressRule(runtimeSg, ec2.Port.tcp(8080));
       runtimeSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
       if (model && !modelDisabled) {
@@ -263,10 +268,24 @@ export class SageRuntime extends cdk.Stack {
         agent.container.addEnvironment('SAGE_ENABLE_MODEL_RELAY', 'true');
       }
 
+      const root = fileURLToPath(new URL('../', import.meta.url));
       const image = new assets.DockerImageAsset(this, 'AgentCoreImage', {
-        directory: fileURLToPath(new URL('../runtime/agent/', import.meta.url)),
-        target: 'runtime', platform: assets.Platform.LINUX_ARM64,
-        exclude: ['node_modules', '.env*', '**/.env*'],
+        platform: assets.Platform.LINUX_ARM64,
+        ...(contextMcp ? {
+          directory: root, file: 'runtime/agent/Dockerfile.context', ignoreMode: cdk.IgnoreMode.DOCKER,
+          exclude: [
+            ...readdirSync(root).filter(entry => entry !== 'runtime'),
+            'runtime/*', '!runtime/agent', '!runtime/domains',
+            'runtime/agent/*', '!runtime/agent/Dockerfile.context', '!runtime/agent/package.json',
+            '!runtime/agent/package-lock.json', '!runtime/agent/agent.mjs', '!runtime/agent/context-agent.mjs',
+            '!runtime/agent/governed.mjs', '!runtime/agent/index.html', '!runtime/agent/queries',
+            '!runtime/agent/expedited-replenishment-sop.txt',
+            'runtime/domains/*', '!runtime/domains/t9-result.mjs',
+          ],
+        } : {
+          directory: fileURLToPath(new URL('../runtime/agent/', import.meta.url)),
+          target: 'runtime', exclude: ['node_modules', '.env*', '**/.env*'],
+        }),
       });
       const role = new iam.Role(this, 'AgentCoreExecution', {
         assumedBy: new iam.ServicePrincipal('bedrock-agentcore.amazonaws.com', {
@@ -310,8 +329,14 @@ export class SageRuntime extends cdk.Stack {
             Subnets: vpc.selectSubnets({ subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }).subnetIds,
             SecurityGroups: [runtimeSg.securityGroupId],
           } },
+          ...(contextMcp ? { RequestHeaderConfiguration: {
+            RequestHeaderAllowlist: ['X-Amzn-Bedrock-AgentCore-Runtime-Custom-SageAuthorization'],
+          } } : {}),
           EnvironmentVariables: {
             SAGE_HOST_MODE: 'agentcore',
+            ...(contextMcp ? { SAGE_CONTEXT_MCP_URL: contextMcp } : {}),
+            ...(contextMcp && this.node.tryGetContext('sageContextMcpCaBase64')
+              ? { SAGE_CONTEXT_MCP_CA_BASE64: this.node.getContext('sageContextMcpCaBase64') } : {}),
             ...(this.node.tryGetContext('contextWorkbench') === 'true' ? { SAGE_CONTEXT_URL: 'http://workbench.context.sage.internal:8083' } : {}),
             SAGE_SPARQL_URL: `http://${ontopHost}:8080/sparql`,
             ...(modelDisabled ? { SAGE_EXTERNAL_MODEL: 'disabled' } : {}),

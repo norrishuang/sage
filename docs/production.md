@@ -1,12 +1,12 @@
 # SAGE 生产部署
 
-一个 CDK App 在 AWS 中国区宁夏部署工作台及其依赖。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。当前业务范围是 `replenishment` 域的 `EAST` 工厂，问答使用确定性处理模式。已存在的演示栈和发布数据需要按下文接入流程迁入一个新命名空间。
+一个 CDK App 在 AWS 中国区宁夏部署工作台及其依赖。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。当前业务范围是 `replenishment` 域的 `EAST` 工厂。Playground 使用 AgentCore 执行问答。AgentCore 通过 MCP 取得已发布的 Context，生成并执行受控 SQL。已存在的演示栈和发布数据需要按下文接入流程迁入一个新命名空间。
 
 ## 部署前准备
 
 - 使用目标 AWS 中国区账号的 AWS CLI v2 profile。账号管理员需预先完成宁夏 CDK Bootstrap，并按组织策略授权 CDK 部署角色、CloudFormation 执行角色及 Lake Formation 管理操作。部署者还需要启动初始化任务的 `ecs:RunTask`、目标任务角色的 `iam:PassRole` 和状态查询权限。 [CDK Bootstrap](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
 - 本地需要 Node.js 22+、npm、`jq`、Bash 和 Docker BuildKit。构建机应能构建 Linux AMD64 和 ARM64 镜像，并可访问各 Dockerfile 使用的镜像及制品源。镜像由 CDK 发布至目标账号的 Bootstrap ECR。
-- 由网络团队分配独立 VPC CIDR，建立企业入口到工作台私有 ALB 的路由和 DNS。准备一张与工作台内网域名匹配、位于同账号和宁夏的 ACM 证书。ALB 的 443 入站仅面向配置中的入口 CIDR 与运维 SSM 连接器。
+- 由网络团队分配独立 VPC CIDR，建立企业入口到工作台私有 ALB 的路由和 DNS。准备一张与工作台内网域名匹配、位于同账号和宁夏的 ACM 证书。ALB 的 443 入站面向配置中的入口 CIDR、运维 SSM 连接器和 AgentCore 安全组。工作台域名必须在企业网络及部署 VPC 内解析到该私有 ALB。
 - 浏览器使用已有企业登录代理。代理应通过 TLS 连接工作台并校验证书，用服务端会话始终覆盖客户端的 `Authorization`，向后端转发企业 IdP 签发的当前用户 access token。API 支持直接发送相同 audience 的 bearer。工作台自行验证 RS256、issuer、audience、有效期和 subject，任务需要能通过 HTTPS 访问 JWKS。转发浏览器写请求时，代理应执行同源校验并保留 ALB 的会话 Cookie。
 
 ## 配置与部署
@@ -24,6 +24,8 @@ npm run deploy -- .sage-local/production.json
 | --- | --- |
 | `account`、`namespace` | AWS 账号和该环境的固定前缀，例如 `sage-prod`。更换前缀会创建另一套环境。 |
 | `vpcCidr`、`ingress` | VPC CIDR 与可访问私有 ALB 的企业入口网段、ACM 证书 ARN。 |
+| `contextMcp` | `url` 为工作台域名下的 HTTPS `/mcp`，例如 `https://workbench.example.com/mcp`。已有环境升级时补齐该字段。私有 CA 可用 `caPem` 配置 AgentCore 到工作台的单独信任证书。 |
+| `deepSeek` | 可选。填写 `model` 和同账号、同区域的完整 `secretArn`。JSON 格式的凭据填写 `secretJsonKey`，已有纯文本 SecretString 可省略该字段。凭据若由客户管理 KMS 密钥加密，还需在密钥策略中授权 Workbench 任务角色对该凭据解密。 |
 | `athenaScanLimitBytes` | 单次 Athena 查询的扫描字节上限。根据真实快照规模和预算设置。 |
 | `vocbenchBaseIri` | 本环境 VocBench 项目的 HTTPS 基础 IRI。 |
 | `oidc` | 企业 JWT 的固定 issuer、audience、HTTPS JWKS URL 与主体角色表。内部 CA 签发的 JWKS 服务可通过 `jwksCaPem` 指定信任证书，其作用范围仅为 JWKS 请求。VocBench 当前每个环境绑定一名编辑者和一名审核者，必须使用不同 subject。还应为数据负责人、质量负责人、发布者及问答和 BI 验收账号配置角色。 |
@@ -39,7 +41,7 @@ npm run deploy:initialize -- .sage-local/production.json
 npm run deploy:initialize -- .sage-local/production.json reconcile
 ```
 
-在 `<namespace>-Workbench` 栈读取 `HttpsLoadBalancer` 输出，再把证书覆盖的私有域名指向该 ALB。企业代理的 TLS SNI 应使用该域名。
+在 `<namespace>-Workbench` 栈读取 `HttpsLoadBalancer` 输出，再把证书覆盖的私有域名指向该 ALB。企业代理的 TLS SNI 应使用该域名。提供给集成方的端点见同一栈的 `ContextMcpUrl` 输出。
 
 ## 导入数据并发布
 
@@ -58,6 +60,21 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 2. 编辑者导入生产 OWL，配置 R2RML 与已登记的库存、资质来源，再送审。R2RML 使用应用的[补货与资质词汇](../extensions/rdf4j/qualification-shapes.ttl)。审核者批准后封存项目版本。质量负责人用已接入的资质快照运行 RDF4J 校验。
 3. 编辑者准备首个候选，核对 Ontop 与 Cube 对账结果。由独立审核者批准具体候选，再由发布者切换生效指针。正式问答与 BI 从该时点起共享同一份发布清单。
 4. 分别用企业授权身份检查 `GET /v1/me`、`POST /v1/ask` 与 `POST /v1/domains/replenishment/metrics/query`。问答和 BI 应返回同一业务快照与生效版本，未授权身份应被拒绝。检查 Workbench 的两个 ALB 目标健康、AgentCore `WEB` 端点为 READY，并把工作台健康告警接入运维通知。
+
+## Playground 与 MCP 接入
+
+`Playground → AgentCore → MCP get_context → SQL 生成 → MCP query_sql → Athena → Playground`
+
+AgentCore 在每轮开始时取得授权工厂的已发布 Context。配置 DeepSeek 后，Playground 默认用指定模型生成 SQL。模型请求经 ALB 的 8443 专用监听器转发，安全组将该端口限定给 AgentCore。凭据由 Workbench 任务通过 `asm-exec` 解析。外发内容包含用户问题、识别出的查询意图和 SQL 所需的表结构、示例与指标语义。Athena 数据行、报价结果、SOP 正文和用户 access token 留在服务端。启用前按既有数据出境规则核对问题内容和表元数据。省略 `deepSeek` 时使用固定 SQL。已启用模型的环境也可在 `POST /v1/ask` 中传入 `"useModel": false`。请求模型的问答若调用失败，会返回查询错误。
+
+其他 Agent 或 MCP 客户端可在企业网络内直接使用 `ContextMcpUrl`。选择 **Streamable HTTP**，在每次请求中发送企业 IdP 签发的 `Authorization: Bearer <access token>`，audience 使用配置的工作台 audience。主体需要所查工厂的 `ask` 权限，例如 `planner`。客户端先完成 MCP `initialize`，再用 `tools/list` 发现工具。服务端采用无状态请求，客户端需要自行从企业 IdP 获取和刷新 access token。
+
+| 工具 | 参数及结果 |
+| --- | --- |
+| `get_context` | 参数 `domainId`、`plant`，例如 `replenishment / EAST`。返回生效 `releaseId`、发布校验摘要、快照、字段和业务语义，以及支持的 `statements`。 |
+| `query_sql` | 参数 `domainId`、`plant`、`releaseId`、`operation`、`sql`。选取 Context 给出的 `inventory` 或 `supply` 查询，保留 `?` 占位符。返回经发布摘要校验的行、来源、Athena `queryExecutionId`，以及适用的 SOP 依据。 |
+
+查询入口只执行当前 Context 批准的参数化 SELECT，由服务端绑定工厂、快照 ID 和时间戳。每种查询上限为 250 行，使用具有单次扫描上限的 Athena 工作组。发布在两次调用之间切换时，客户端需重新读取 Context。Playground 在答案依据中显示执行引擎和 SQL 执行 ID。独立 BI 查询仍使用 Cube，与问答共享同一份发布清单。
 
 ## 更新、备份与回退
 
@@ -91,3 +108,16 @@ S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号�
 回收旧调试环境时，先解除旧 Cube 与 VocBench 对已退役工作台安全组的引用，再清理两个非空的旧 Athena 工作组。14 个旧 CloudFormation 栈均达到 `DELETE_COMPLETE`。原保留策略留下了 8 个 S3 桶、2 个 EFS 文件系统、1 个 Glue 数据库、12 个 CloudWatch 日志组、4 项 Secrets Manager 凭据和 2 个 KMS 密钥。旧环境下线后，新环境的问答、BI 和权限复测通过，问答请求 ID 为 `c4b63c0e-e45b-45e7-9f6a-4ac7409464a6`。
 
 本次操作的 ECR 摘要、栈终态、验收日志和浏览器截图保存在执行机的 `.sage-local/ningxia-production-validation/`。
+
+## 2026 年 12 月 27 日宁夏 DeepSeek 与 MCP 复验
+
+在 `sage-prodval` 使用原合成快照 `replenishment-east-2026-06-15t0100z` 和已生效发布复验。宁夏私网 MCP 端点为 `https://workbench.sage-prodval.sage.invalid/mcp`。
+
+| 检查项 | 实测结果 |
+| --- | --- |
+| 镜像与运行状态 | 构建并发布本次变更的四个 ECR 镜像。Runtime、Workbench 与 VocBenchInitialization 栈均达到 `UPDATE_COMPLETE`。AgentCore `WEB` 端点运行版本 3 并处于 `READY`。Workbench 在两个可用区各有一个健康 ALB 目标。 |
+| Playground | `deepseek-v4-flash` 生成补货 SQL，Athena 返回华东缺料 **40 件、1 种组件**，与同发布的 Cube BI 一致。组件 A 返回成品甲、成品乙、供应商甲、报价 `QT-001` 及 SOP 4.2。组件 B 缺口为零，组件 Z 无记录。浏览器的答案依据显示 DeepSeek 模型和 Athena 执行 ID。 |
+| 独立 MCP 客户端 | 完成 `initialize`、`tools/list`、`get_context` 与库存、供应两类 `query_sql`。核对了发布版本、缺口、报价和 SOP。 |
+| 访问控制 | 匿名 MCP 请求返回 401，只有 BI 权限的身份及外部浏览器 Origin 返回 403。工具拒绝跨工厂、过期发布和清单之外的 SQL。标准 HTTPS 监听器访问模型转发路径返回 404。 |
+
+补货汇总的请求 ID 为 `33c80784-40c8-4c6b-a4d7-bf4dc0f34e06`，Athena 执行 ID 为 `46b6a320-1de6-4f5e-a99a-768a3feec046`。独立 MCP 客户端的库存和供应执行 ID 分别为 `68343e7a-9f06-44f5-94ec-c6ed13976834` 和 `cd637969-1daf-4c7e-b360-ef02e0467ff6`。ECR 摘要、测试日志和截图保存在执行机的 `.sage-local/ningxia-production-validation/`。

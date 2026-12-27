@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { configureIdentity, permits } from './auth.mjs';
 import { fixtureMetadata, loadRegistry, queryFixture } from './registry.mjs';
-import { T4Error } from './t4-aws.mjs';
+import { fail, T4Error } from './t4-aws.mjs';
 import { configureT4 } from './t4.mjs';
 import { configureT5 } from './t5.mjs';
 import { configureT6 } from './t6.mjs';
@@ -11,6 +11,9 @@ import { configureT7 } from './t7.mjs';
 import { configureT8 } from './t8.mjs';
 import { configureT8Preparation } from './t8-prepare.mjs';
 import { configureT9Agent } from './t9-agentcore.mjs';
+import { configureContext, contextFor } from './t9-context-mcp.mjs';
+import { configureSql } from './t9-sql.mjs';
+import { configureSqlModel } from './t9-deepseek.mjs';
 import { clarificationOptions, conversationStore, resolveT9Scope, runT9Turn, scopeKey } from './t9-turn.mjs';
 import { serveUi } from './ui/static.mjs';
 
@@ -227,6 +230,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   const t9Mode = env.SAGE_T9_MODE;
   if (t9Mode !== undefined && !['candidate', 'active'].includes(t9Mode)) throw new Error('Invalid T9 mode');
   const agent = t9Mode && (t9Dependencies?.agent ?? configureT9Agent(env));
+  const mcpOrigin = env.SAGE_CONTEXT_MCP_ORIGIN;
+  const contextSql = mcpOrigin && configureSql(env, audit);
+  const model = mcpOrigin && configureSqlModel(env, audit);
   const conversations = t9Mode && conversationStore(t9Dependencies?.now);
   const { catalog, getManifest } = registry;
   const authenticate = configureIdentity(env, catalog);
@@ -271,7 +277,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
     trace.status = status;
     trace.durationMs = Math.round(performance.now() - started);
     if (trace.action !== 'health') audit(trace);
-    jsonResponse(res, status, { requestId, ...body });
+    if (!res.headersSent) jsonResponse(res, status, { requestId, ...body });
 
     async function handle(url) {
       const { pathname } = url;
@@ -287,6 +293,35 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const { issuer, subject, grants } = auth.identity;
       trace.actor = { issuer, subject };
       if (url.search) reject('BAD_REQUEST');
+      if (mcpOrigin && (pathname === '/mcp' || pathname === '/internal/model/sql')) {
+        const authorize = (domainId, plant) => {
+          const domain = catalog.domains.find(item => item.id === domainId);
+          if (!domain || !plantAccess(grants, domainId, 'ask').includes(plant)) fail('FORBIDDEN');
+          return domain;
+        };
+        if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
+        const context = configureContext({ pin, authorize, t8, querySql: contextSql,
+          audit: event => audit({ ...trace, ...event }) });
+        trace.action = pathname === '/mcp' ? 'mcp' : 'model.sql';
+        if (pathname === '/mcp') {
+          const origin = req.headersDistinct.origin;
+          if (origin && (origin.length !== 1 || origin[0] !== mcpOrigin)) reject('FORBIDDEN');
+          const message = req.method === 'POST'
+            ? await readBody(req, ['jsonrpc', 'id', 'method', 'params'], 16_384) : undefined;
+          await context.handle(req, res, message, requestId);
+          status = res.statusCode;
+          return;
+        }
+        if (req.method !== 'POST' || !model) reject('NOT_FOUND');
+        const input = await readQuestion(req, ['question', 'domainId', 'plant', 'releaseId', 'plan', 'operations']);
+        const operations = input.operations;
+        if (typeof input.domainId !== 'string' || typeof input.plant !== 'string' || typeof input.releaseId !== 'string'
+          || !Array.isArray(operations) || !operations.length || new Set(operations).size !== operations.length
+          || operations.some(operation => !['inventory', 'supply'].includes(operation))) reject('BAD_REQUEST');
+        const manifest = await context.getRelease(input);
+        trace.releaseId = manifest.releaseId;
+        return model({ ...input, context: contextFor(manifest), requestId });
+      }
       if (pathname === '/v1/me' && req.method === 'GET') {
         trace.action = 'me';
         return { issuer, subject, roles: [...new Set(grants.map(grant => grant.role))], domains: displayScopes(grants, catalog) };
@@ -302,8 +337,10 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         if (t9Mode === 'active' || pathname === '/v1/ask/t9') {
           const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel']);
           if (payload.useModel !== undefined && typeof payload.useModel !== 'boolean') reject('BAD_REQUEST');
-          if (payload.useModel && (env.SAGE_T9_USE_MODEL !== 'true' || !env.SAGE_OIDC_JWKS_JSON)) reject('FORBIDDEN');
-          return runConversation(payload, auth.identity);
+          if (payload.useModel && (mcpOrigin ? !model : (env.SAGE_T9_USE_MODEL !== 'true' || !env.SAGE_OIDC_JWKS_JSON))) {
+            reject('FORBIDDEN');
+          }
+          return runConversation(payload, auth.identity, authorization[0]);
         }
         const { question } = await readQuestion(req, ['question']);
         return answer(question, 'ask', grants);
@@ -472,7 +509,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       reject('NOT_IMPLEMENTED');
     }
 
-    async function runConversation(payload, identity) {
+    async function runConversation(payload, identity, bearer) {
       const turn = conversations.begin(payload, identity);
       let update;
       try {
@@ -480,7 +517,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           turn, optionId: payload.optionId, matching, plantAccess });
         if (!resolved.scope) {
           const options = clarificationOptions(resolved.scopes, plantName);
-          update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel === true } : undefined };
+          update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel ?? Boolean(model) } : undefined };
           trace.resolution = options.length ? 'ambiguous' : 'unmatched';
           return { status: 'clarification_required', conversationId: turn.id,
             clarification: options.length ? '请确认要查询哪项业务和哪个工厂。' : '请补充要查询的业务事项或使用可见业务域的示例。',
@@ -490,8 +527,10 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const { domain, plant } = resolved.scope;
         const selected = scopeKey(resolved.scope);
         const previous = selected === turn.selected ? turn.previous : undefined;
-        const useModel = payload.useModel === true && (!resolved.reusedQuestion || turn.pending?.useModel === true);
-        const result = await answerT9({ domain, plant, question: resolved.question, grants: identity.grants, previous, useModel });
+        const useModel = mcpOrigin
+          ? (resolved.reusedQuestion ? turn.pending?.useModel ?? false : payload.useModel ?? Boolean(model))
+          : payload.useModel === true && (!resolved.reusedQuestion || turn.pending?.useModel === true);
+        const result = await answerT9({ domain, plant, question: resolved.question, grants: identity.grants, previous, useModel, bearer });
         update = { selected, pending: undefined, previous: result.planHistory };
         return { ...result.body, conversationId: turn.id };
       } finally {
@@ -499,7 +538,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
     }
 
-    async function answerT9({ domain, plant, question, grants, previous, candidate, candidateId, useModel = false }) {
+    async function answerT9({ domain, plant, question, grants, previous, candidate, candidateId, useModel = false, bearer }) {
       Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
       const manifest = candidate ?? await pin(domain);
       trace.releasePinnedAt = new Date().toISOString();
@@ -515,6 +554,14 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           if (!resultMatchesManifest(result, manifest)) reject('TOOL_UNAVAILABLE');
           trace.backend = 'fixture';
           response = { result: { ...result, mode: 'fixture', snapshotId: manifest.scope.snapshotId } };
+        } else if (!preview && mcpOrigin && manifest.kind === 'product') {
+          response = await agent({ action: 'context-turn', question, previous, useModel, requestId,
+            releaseId, domainId: domain.id, plant, plantName: plantName(plant) }, bearer);
+          const { context, result } = response;
+          if (context?.releaseId !== releaseId || context.protocol !== 'mcp' || !result
+            || (result.status !== 'clarification_required' && (!resultMatchesManifest(result, manifest)
+              || context.sqlProvider !== (useModel ? 'deepseek' : 'fixed')))) reject('TOOL_UNAVAILABLE');
+          trace.agent = { backend: 'agentcore', invocationRequestId: response.invocationRequestId, ...context };
         } else {
           response = await runT9Turn({ agent, t7, t8, manifest, plant, plantName: plantName(plant), grants, question, previous,
             requestId, trace, preview, useModel });
@@ -523,11 +570,11 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         if (error instanceof T4Error && ['FORBIDDEN', 'NO_ACTIVE_RELEASE'].includes(error.code)) throw error;
         reject('TOOL_UNAVAILABLE');
       }
-      const { result, planHistory } = response;
+      const { result, planHistory, context } = response;
       trace.tools = result.evidence?.map(({ toolId, revision }) => ({ toolId, revision }));
       trace.resolution = result.status;
       return { planHistory, body: { ...result, domainId: domain.id, plant, releaseId, contentSha256, effectiveAt,
-        ...(candidate ? { candidateId } : {}), view: preview ? 'preview' : 'published' } };
+        ...(candidate ? { candidateId } : {}), ...(context ? { context } : {}), view: preview ? 'preview' : 'published' } };
     }
 
     async function answer(question, permission, grants, previewDomain, candidateId, preparationId) {

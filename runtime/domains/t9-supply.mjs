@@ -62,6 +62,14 @@ const recordFields = {
   quote: ['supplier_id', 'valid_from', 'valid_to', 'quote_version', 'unit_price_cny']
 };
 
+export function supplySqlBindings(rows) {
+  return { results: { bindings: rows.map(row => ({
+    row: { type: 'uri', value: ns + row.plant_id + '/' + row.record_kind + '/' + row.record_id },
+    ...Object.fromEntries(supplyColumns.filter(column => row[column] !== undefined)
+      .map(column => [column, { type: 'literal', value: row[column] }]))
+  })) } };
+}
+
 export function supplyRows(result, { plant, snapshotId, dataAsOf }) {
   const rows = result?.results?.bindings;
   if (!Array.isArray(rows) || rows.length > 250) fail('TOOL_UNAVAILABLE');

@@ -118,6 +118,21 @@ function text(term, datatype = xsd + 'string') {
   return term.value;
 }
 
+export function inventorySqlBindings(rows) {
+  return { results: { bindings: rows.map(row => {
+    const id = row.inventory_snapshot_id;
+    if (typeof id !== 'string' || !id.length) fail('TOOL_UNAVAILABLE');
+    // Match Ontop 5.5's R2RML template encoding so published row IRIs keep their digest.
+    const iriId = id.replace(/[\x20-\x7E]/g, char => /[A-Za-z0-9._~-]/.test(char)
+      ? char : '%' + char.charCodeAt(0).toString(16).toUpperCase());
+    return {
+      row: { type: 'uri', value: inventoryNamespace + iriId },
+      ...Object.fromEntries(fields.map(([name, , column, datatype]) => [name,
+        { type: 'literal', datatype: xsd + datatype, value: row[column] }]))
+    };
+  }) } };
+}
+
 export function inventoryRows(result, { plant, snapshotId, dataAsOf }, availableBasis) {
   const rows = result?.results?.bindings;
   if (!Array.isArray(rows) || rows.length > 250

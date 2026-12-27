@@ -25,6 +25,17 @@ function https(value: unknown, field: string): string {
   return address;
 }
 
+function certificate(value: unknown, field: string) {
+  if (value === undefined) return undefined;
+  const pem = string(typeof value === 'string' ? value.trim() : value, field, /^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----$/);
+  try {
+    new X509Certificate(pem);
+  } catch {
+    throw new Error(field + ' must be an X.509 PEM certificate.');
+  }
+  return pem;
+}
+
 const roles = new Set(['planner', 'bi_reader', 'metric_owner', 'data_owner', 'editor',
   'reviewer', 'quality_owner', 'publisher', 'admin']);
 
@@ -73,16 +84,7 @@ export function readProductionConfig(filename: string | undefined) {
   const identity = record(value.oidc, 'oidc');
   const issuer = https(identity.issuer, 'oidc.issuer');
   const jwksUrl = https(identity.jwksUrl, 'oidc.jwksUrl');
-  let jwksCaPem: string | undefined;
-  if (identity.jwksCaPem !== undefined) {
-    jwksCaPem = string(identity.jwksCaPem, 'oidc.jwksCaPem',
-      /^-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----$/);
-    try {
-      new X509Certificate(jwksCaPem);
-    } catch {
-      throw new Error('oidc.jwksCaPem must be an X.509 PEM certificate.');
-    }
-  }
+  const jwksCaPem = certificate(identity.jwksCaPem, 'oidc.jwksCaPem');
   const audience = string(identity.audience, 'oidc.audience');
   const assignments = record(identity.roles, 'oidc.roles');
   const entries = Object.entries(assignments).map(([subject, assigned]) => {
@@ -105,10 +107,26 @@ export function readProductionConfig(filename: string | undefined) {
     subject, assigned.map(role => ({ role, domainId: 'replenishment', plants: ['EAST'] })),
   ])));
 
+  const mcp = record(value.contextMcp, 'contextMcp');
+  const mcpUrl = new URL(https(mcp.url, 'contextMcp.url'));
+  if (mcpUrl.pathname !== '/mcp' || mcpUrl.search || mcpUrl.port) {
+    throw new Error('contextMcp.url must use the HTTPS Workbench host and /mcp path.');
+  }
+  const deepSeek = value.deepSeek === undefined ? undefined : record(value.deepSeek, 'deepSeek');
+  const model = deepSeek && {
+    model: string(deepSeek.model, 'deepSeek.model', /^deepseek-[a-z0-9-]{1,40}$/),
+    secretArn: string(deepSeek.secretArn, 'deepSeek.secretArn', new RegExp(
+      '^arn:aws-cn:secretsmanager:' + productionRegion + ':' + account + ':secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$')),
+    secretJsonKey: deepSeek.secretJsonKey === undefined ? undefined
+      : string(deepSeek.secretJsonKey, 'deepSeek.secretJsonKey', /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/),
+  };
+
   return {
     account, namespace, vpcCidr, scanLimit,
     vocbenchBaseIri: https(value.vocbenchBaseIri, 'vocbenchBaseIri'),
     ingress: { ingressCidr, certificateArn },
+    contextMcp: { url: mcpUrl.href, origin: mcpUrl.origin, caPem: certificate(mcp.caPem, 'contextMcp.caPem') },
+    deepSeek: model,
     oidc: { mode: 'enterprise' as const, issuer, audience, jwksUrl, bindings, jwksCaPem },
     subjects: { editor, reviewer },
     qualification: snapshots(value.qualificationSnapshots, 'qualificationSnapshots', 16)

@@ -1,8 +1,8 @@
 import { contentDigest, checkManifest } from './registry.mjs';
 import { fail, T4Error } from './t4-aws.mjs';
 import { sha256 } from './t6-sample.mjs';
-import { checkInventoryMapping, inventoryColumns, inventoryQuery, inventoryRows, reconcile } from './t8-prepare-inventory.mjs';
-import { supplyColumns, supplyOperation, supplyRows, supplyRuntime } from './t9-supply.mjs';
+import { checkInventoryMapping, inventoryColumns, inventoryQuery, inventoryRows, inventorySqlBindings, reconcile } from './t8-prepare-inventory.mjs';
+import { supplyColumns, supplyOperation, supplyRows, supplySqlBindings, supplyRuntime } from './t9-supply.mjs';
 import { configDigest, createOntopAdapter, defaultOntopOrigin, ontopVersion } from './t8-prepare-ontop.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
@@ -330,7 +330,7 @@ export function configureT8Preparation(env, { t4, t5, t6, t7 }, { ontop, fetcher
     return readSource({ sourceId: declared.id, sourceRevision: Number(declared.binding.revision), columns: declared.columns }, pinned, scope.plant);
   }
 
-  async function readOntop(manifest, scope, source, requestId) {
+  async function readOntop(manifest, scope, source, requestId, readSql) {
     const sealed = await t5({ ...scope, action: 't8.sealed',
       payload: { revision: Number(manifest.ontology.revision), sha256: manifest.ontology.sha256 } });
     const approved = sealedEvidence(sealed);
@@ -343,18 +343,19 @@ export function configureT8Preparation(env, { t4, t5, t6, t7 }, { ontop, fetcher
       owlSha256: manifest.ontology.sha256, mappingSha256: manifest.mapping.sha256, availableBasis }))
       .find(candidate => configDigest(candidate) === tool.revision);
     if (!config) fail('TOOL_UNAVAILABLE');
-    const rows = inventoryRows(await ontop({ config, revision: tool.revision, owlBytes: sealed.owlBytes,
-      mappingTurtle: sealed.mappingTurtle, requestId }), config, config.availableBasis);
+    const raw = readSql ? inventorySqlBindings(await readSql(source))
+      : await ontop({ config, revision: tool.revision, owlBytes: sealed.owlBytes, mappingTurtle: sealed.mappingTurtle, requestId });
+    const rows = inventoryRows(raw, config, config.availableBasis);
     if (configDigest(rows) !== manifest.snapshot.sha256) fail('TOOL_UNAVAILABLE');
     return rows;
   }
 
-  async function queryInventory({ manifest, plant, requestId }) {
+  async function queryInventory({ manifest, plant, requestId, readSql }) {
     const scope = pinnedScope(manifest, plant);
-    return readOntop(manifest, scope, await pinnedSource(manifest, scope), requestId);
+    return readOntop(manifest, scope, await pinnedSource(manifest, scope), requestId, readSql);
   }
 
-  async function querySupply({ manifest, plant, requestId }) {
+  async function querySupply({ manifest, plant, requestId, readSql }) {
     const scope = pinnedScope(manifest, plant);
     const tool = manifest.tools.find(item => item.kind === 'ontop' && item.operationId === supplyOperation);
     if (!tool) fail('TOOL_UNAVAILABLE');
@@ -379,7 +380,8 @@ export function configureT8Preparation(env, { t4, t5, t6, t7 }, { ontop, fetcher
     const runtime = supplyRuntime(source, manifest.scope, { id: sop.id, revision: sop.revision, sha256: sop.contentSha256 });
     if (runtime.revision !== tool.revision || tool.config.revision !== tool.revision
       || configDigest({ revision: runtime.revision, dataSha256 }) !== tool.config.sha256) fail('TOOL_UNAVAILABLE');
-    const rows = supplyRows(await ontop({ ...runtime, requestId }), runtime.config);
+    const raw = readSql ? supplySqlBindings(await readSql(source)) : await ontop({ ...runtime, requestId });
+    const rows = supplyRows(raw, runtime.config);
     if (configDigest(rows) !== dataSha256) fail('TOOL_UNAVAILABLE');
     return { rows, source: declared.binding, dataSha256,
       sop: { id: sop.id, title: sop.title, revision: String(sop.revision), sha256: sop.contentSha256,

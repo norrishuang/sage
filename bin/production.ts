@@ -21,6 +21,8 @@ for (const [key, value] of Object.entries({
   sageProductionScanLimit: config.scanLimit,
   sessionAccess: 'true', ontopPortal: 'false', agentCoreMode: 'active',
   contextWorkbench: 'false', externalModel: 'disabled',
+  sageContextMcpUrl: config.contextMcp.url, sageContextMcpCaBase64: config.contextMcp.caPem ? Buffer.from(config.contextMcp.caPem).toString('base64') : '',
+  sageContextDeepSeek: Boolean(config.deepSeek),
 })) app.node.setContext(key, value);
 
 const props = { env: { account: config.account, region: productionRegion }, terminationProtection: true };
@@ -75,6 +77,8 @@ const service = new DomainService(workbench, 'Domains', {
   }),
   oidc: config.oidc, https: config.ingress, connectorSecurityGroupId: network.connectorSecurityGroupId,
   workbenchSecurity: runtime.workbenchSecurity, t4,
+  contextMcp: { origin: config.contextMcp.origin, agentSecurityGroupId: runtime.contextAgent!.security.securityGroupId,
+    deepSeek: config.deepSeek },
   t5: t5ServiceConfig(workbench, config.oidc.issuer, t4.taskRole, workspace),
   t6: { taskEnvironment: t6ServiceEnvironment(workbench, config.qualification),
     rdf4jSecurityGroupId: rdf4j.securityGroup.securityGroupId },
@@ -86,3 +90,5 @@ const service = new DomainService(workbench, 'Domains', {
 new cdk.CfnOutput(workbench, 'HttpsLoadBalancer', { value: service.loadBalancer!.loadBalancerDnsName });
 new cdk.CfnOutput(workbench, 'ServiceName', { value: service.service.serviceName });
 new cdk.CfnOutput(workbench, 'LogGroup', { value: service.logGroup.logGroupName });
+
+new cdk.CfnOutput(workbench, 'ContextMcpUrl', { value: config.contextMcp.url });

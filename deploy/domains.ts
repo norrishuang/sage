@@ -32,6 +32,11 @@ interface DomainServiceProps {
   t6?: { taskEnvironment: Record<string, string>; rdf4jSecurityGroupId: string };
   t7?: { taskEnvironment: Record<string, string>; cubeSecurityGroupId: string };
   t8?: { taskEnvironment: Record<string, string>; ontopEnvironment: Record<string, string>; policy: iam.CfnPolicy };
+  contextMcp?: {
+    origin: string;
+    agentSecurityGroupId: string;
+    deepSeek?: { model: string; secretArn: string; secretJsonKey?: string };
+  };
   t9?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
 }
 
@@ -47,6 +52,11 @@ export class DomainService extends Construct {
     super(scope, id);
     const { cluster, oidc, namespace, connectorSecurityGroupId } = props;
     const production = productionDeployment(this);
+    const { contextMcp } = props;
+    const deepSeek = contextMcp?.deepSeek;
+    if (contextMcp && (!props.https || !props.t8 || !props.t4)) {
+      throw new Error('The Context MCP endpoint requires HTTPS and governed data access.');
+    }
     const environment: Record<string, string> = {
       ...(production ? { SAGE_PRODUCTION: 'true' } : {}),
       ...props.t4?.taskEnvironment,
@@ -55,6 +65,10 @@ export class DomainService extends Construct {
       ...props.t7?.taskEnvironment,
       ...props.t8?.taskEnvironment,
       ...props.t9?.taskEnvironment,
+      ...(contextMcp ? { SAGE_CONTEXT_MCP_ORIGIN: contextMcp.origin,
+        SAGE_CONTEXT_ATHENA_WORKGROUP: props.t8!.ontopEnvironment.SAGE_T8_ONTOP_WORKGROUP } : {}),
+      ...(deepSeek ? { SAGE_CONTEXT_DEEPSEEK_MODEL: deepSeek.model, SAGE_CONTEXT_DEEPSEEK_SECRET_ARN: deepSeek.secretArn,
+        ...(deepSeek.secretJsonKey ? { SAGE_CONTEXT_DEEPSEEK_SECRET_KEY: deepSeek.secretJsonKey } : {}) } : {}),
       PORT: String(DomainService.port),
       SAGE_OIDC_ISSUER: oidc.issuer,
       SAGE_OIDC_AUDIENCE: oidc.audience,
@@ -90,6 +104,12 @@ export class DomainService extends Construct {
     });
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
       cpu: props.t8 ? 1024 : 256, memoryLimitMiB: props.t8 ? 4096 : 512, taskRole: props.t4?.taskRole,
+    });
+    const deepSeekPolicy = deepSeek && new iam.CfnPolicy(this, 'DeepSeekCredentialAccess', {
+      roles: [task.taskRole.roleName], policyName: 'sage-deepseek-credential',
+      policyDocument: new iam.PolicyDocument({ statements: [new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue'], resources: [deepSeek.secretArn],
+      })] }),
     });
     const container = task.addContainer('Domains', {
       image: props.t5 ? t5RuntimeImage() : ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../runtime/domains/', import.meta.url)), {
@@ -151,6 +171,12 @@ export class DomainService extends Construct {
         });
         lbSecurity.connections.allowFrom(connector, ec2.Port.tcp(443));
       }
+      if (contextMcp) {
+        new ec2.CfnSecurityGroupIngress(this, 'AgentCoreMcpIngress', {
+          groupId: lbSecurity.securityGroupId, sourceSecurityGroupId: contextMcp.agentSecurityGroupId,
+          ipProtocol: 'tcp', fromPort: 443, toPort: 443,
+        });
+      }
       lbSecurity.connections.allowTo(this.securityGroup, ec2.Port.tcp(DomainService.port));
       const lb = this.loadBalancer = new elb.ApplicationLoadBalancer(this, 'Https', {
         vpc: cluster.vpc, vpcSubnets: props.subnets, securityGroup: lbSecurity, internetFacing: false,
@@ -164,6 +190,24 @@ export class DomainService extends Construct {
         port: DomainService.port, targets: [this.service], healthCheck: { path: '/health' },
         stickinessCookieDuration: Duration.minutes(20), deregistrationDelay: Duration.seconds(60),
       });
+      if (contextMcp) listener.addAction('BlockInternalRoutes', {
+        priority: 10, conditions: [elb.ListenerCondition.pathPatterns(['/internal/*'])],
+        action: elb.ListenerAction.fixedResponse(404),
+      });
+      if (deepSeek) {
+        new ec2.CfnSecurityGroupIngress(this, 'AgentCoreModelIngress', {
+          groupId: lbSecurity.securityGroupId, sourceSecurityGroupId: contextMcp!.agentSecurityGroupId,
+          ipProtocol: 'tcp', fromPort: 8443, toPort: 8443,
+        });
+        const relay = lb.addListener('ModelHttps', {
+          port: 8443, open: false, sslPolicy: elb.SslPolicy.RECOMMENDED_TLS,
+          certificates: [elb.ListenerCertificate.fromArn(props.https.certificateArn)],
+          defaultAction: elb.ListenerAction.fixedResponse(404),
+        });
+        relay.addAction('GenerateSql', { priority: 10,
+          conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/sql'])], action: elb.ListenerAction.forward([targets]),
+        });
+      }
       new cloudwatch.Alarm(this, 'UnhealthyWorkbench', {
         metric: targets.metrics.healthyHostCount({ period: Duration.minutes(1), statistic: 'Minimum' }),
         evaluationPeriods: 3, threshold: 2,
@@ -174,6 +218,7 @@ export class DomainService extends Construct {
     if (props.t5) this.service.node.addDependency(props.t5.policy);
     if (props.t8) this.service.node.addDependency(props.t8.policy);
     if (props.t9) this.service.node.addDependency(props.t9.policy);
+    if (deepSeekPolicy) this.service.node.addDependency(deepSeekPolicy);
     this.host = `api.${namespace.namespaceName}`;
   }
 }

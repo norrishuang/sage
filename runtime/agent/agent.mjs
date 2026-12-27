@@ -269,11 +269,22 @@ export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
     try {
       const payload = await readJson(req, runtime);
       const { question, useModel, previewId } = payload;
-      modelRequested = useModel === true;
+      modelRequested = useModel === true && payload.action !== 'context-turn';
       if (runtime && typeof payload.requestId === 'string' && requestIdPattern.test(payload.requestId)) {
         requestId = payload.requestId;
       }
-      if (runtime && payload.protocol === 'sage-t9') {
+      if (runtime && payload.protocol === 'sage-t9' && payload.action === 'context-turn' && process.env.SAGE_CONTEXT_MCP_URL) {
+        const { runContextAgent } = await import('./context-agent.mjs');
+        try {
+          const turn = await runContextAgent(payload, req.headers['x-amzn-bedrock-agentcore-runtime-custom-sageauthorization']);
+          console.log(JSON.stringify({ event: 'sage.context.turn', requestId, ...turn.context }));
+          result = { status: 200, body: { backend: 'agentcore', ...turn } };
+        } catch (error) {
+          const reason = /^(?:CONTEXT|MCP|DEEPSEEK)_[A-Z_]+$/.test(error.message) ? error.message : 'DEPENDENCY_ERROR';
+          console.log(JSON.stringify({ event: 'sage.context.turn.failed', requestId, reason }));
+          throw error;
+        }
+      } else if (runtime && payload.protocol === 'sage-t9') {
         result = await governedInvocation(payload, enabledModel);
       } else if (invoke && (!preview || previewRequest)) {
         result = await invoke({ question, useModel: modelRequested, requestId });

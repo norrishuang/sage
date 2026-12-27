@@ -1,5 +1,7 @@
 {
   "dependencies": {
-    "@aws-sdk/client-bedrock-agentcore": "3.1197.0"
+    "@aws-sdk/client-bedrock-agentcore": "3.1197.0",
+    "@modelcontextprotocol/sdk": "1.27.1",
+    "undici": "7.24.0"
   }
 }

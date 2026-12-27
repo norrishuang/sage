@@ -23,6 +23,10 @@ for key in tuple(env):
     if key.startswith("T5_SECRET_ARN_SAGE_T5_ST_"):
         arn = env.pop(key)
         env[key.removeprefix("T5_SECRET_ARN_")] = "{{resolve:secretsmanager:" + arn + ":SecretString:password}}"
+deepseek_arn = env.pop("SAGE_CONTEXT_DEEPSEEK_SECRET_ARN", None)
+deepseek_key = env.pop("SAGE_CONTEXT_DEEPSEEK_SECRET_KEY", "")
+if deepseek_arn:
+    env["DEEPSEEK_API_KEY"] = "{{resolve:secretsmanager:" + deepseek_arn + ":SecretString:" + deepseek_key + "}}"
 agent = subprocess.Popen(["sma", "--config", "/opt/t5/sma.toml"], env=env,
                          start_new_session=True, stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
 workload = None

@@ -8,16 +8,25 @@ export function configureT9Agent(env, client) {
     throw new Error('Invalid Ningxia AgentCore runtime configuration');
   }
   client ??= new BedrockAgentCoreClient({ region, maxAttempts: 2, requestHandler: { connectionTimeout: 5000 } });
-  return async function invoke(payload) {
-    const output = await client.send(new InvokeAgentRuntimeCommand({
+  return async function invoke(payload, authorization) {
+    const command = new InvokeAgentRuntimeCommand({
       agentRuntimeArn: arn, qualifier, runtimeSessionId: randomUUID(), contentType: 'application/json',
       accept: 'application/json', payload: Buffer.from(JSON.stringify({ protocol: 'sage-t9', ...payload }))
-    }), { abortSignal: AbortSignal.timeout(30_000) });
+    });
+    if (payload.action === 'context-turn' && authorization) {
+      command.middlewareStack.add(next => args => {
+        args.request.headers['X-Amzn-Bedrock-AgentCore-Runtime-Custom-SageAuthorization'] = authorization;
+        return next(args);
+      }, { name: 'forwardSageAuthorization', step: 'build' });
+    }
+    const output = await client.send(command, { abortSignal: AbortSignal.timeout(authorization ? 105_000 : 30_000) });
+    // Context turns carry citations as well as the rendered answer.
+    const responseLimit = payload.action === 'context-turn' ? 512 * 1024 : 64 * 1024;
     const chunks = [];
     let bytes = 0;
     for await (const chunk of output.response) {
       bytes += chunk.length;
-      if (bytes > 64 * 1024) throw new Error('AgentCore response exceeded limit');
+      if (bytes > responseLimit) throw new Error('AgentCore response exceeded limit');
       chunks.push(chunk);
     }
     const result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));

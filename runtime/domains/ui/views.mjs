@@ -258,10 +258,10 @@ function evidenceItem(item) {
   const { sop } = item;
   return el('li', {},
     item.label && el('h3', {}, item.label),
-    facts([['依据来源', [toolName(item.toolKind), item.toolId].filter(Boolean).join(' · ')],
+    facts([['依据来源', [item.engine === 'athena' ? 'Athena SQL' : toolName(item.toolKind), item.toolId].filter(Boolean).join(' · ')],
       ['工具修订', code(item.revision)], ['数据快照', code(item.snapshotId)], ['数据时点', timestamp(item.dataAsOf)],
       ['数据源修订', item.source?.revision], ['记录', code(item.recordId)], ['记录数', item.records],
-      ['适用日期', item.businessDate]]),
+      ['适用日期', item.businessDate], ['SQL 执行 ID', code(item.queryExecutionId)]]),
     item.bom?.length > 0 && el('section', {}, el('h4', {}, '成品物料清单'), item.bom.map(record =>
       facts([['成品', record.productName ?? record.productId], ['物料清单记录', record.recordId]]))),
     qualifications.length > 0 && el('section', {}, el('h4', {}, '供应商资质'), qualifications.map(record =>
@@ -290,6 +290,8 @@ export function answerView(result, domains) {
       el('span', { class: 'badge' }, view), sample(result.mode)),
     el('p', { class: 'conclusion' }, result.answer),
     el('p', { class: 'answer-meta' }, [name, plantName(result.plant), timestamp(result.dataAsOf)].filter(Boolean).join(' · ')),
+    result.context?.protocol === 'mcp' && muted(['AgentCore', 'MCP', result.context.sqlProvider === 'deepseek'
+      ? 'DeepSeek · ' + result.context.model : '固定 SQL', 'Athena'].join(' · ')),
     businessDate && muted('适用日期 ' + businessDate),
     result.effectiveAt && muted('口径生效于 ' + timestamp(result.effectiveAt)),
     expandable('查看依据', rows.length > 0 && facts(rows),
