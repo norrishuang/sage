@@ -6,6 +6,7 @@ import { t5ServiceConfig } from '../deploy/t5-config.js';
 import { T6Data, t6ServiceEnvironment } from '../deploy/t6-data.js';
 import { t7SecurityExport, t7ServiceEnvironment } from '../deploy/t7-data.js';
 import { T8Release, t8ServiceConfig } from '../deploy/t8-release.js';
+import { T9Data, t9ServiceConfig } from '../deploy/t9-data.js';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -21,6 +22,7 @@ const env = { account, region };
 const t4Mode = app.node.tryGetContext('domainsT4');
 const t6Mode = app.node.tryGetContext('domainsT6');
 const enableT7 = app.node.tryGetContext('domainsT7') === 'true';
+const t9Mode = app.node.tryGetContext('domainsT9');
 
 if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   const signer = required('SAGE_T2_SIGNER_ARN');
@@ -45,6 +47,9 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
 } else if (t6Mode === 'fixture') {
   if (region !== 'cn-northwest-1') throw new Error('The T6 fixture requires Ningxia.');
   new T6Data(app, 'SageT6Data', { env, terminationProtection: true });
+} else if (t9Mode === 'fixture') {
+  if (region !== 'cn-northwest-1') throw new Error('The T9 fixture requires Ningxia.');
+  new T9Data(app, 'SageT9Data', { env, terminationProtection: true });
 } else if (app.node.tryGetContext('domainsT8') === 'infra') {
   if (region !== 'cn-northwest-1') throw new Error('The T8 fixture requires Ningxia.');
   new T8Release(app, 'SageT8', {
@@ -56,7 +61,10 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   });
 } else {
   const stack = new cdk.Stack(app, 'SageDomains', { env });
-  const t4 = t4Mode === 'true' ? t4ServiceConfig(stack, t6Mode === 'true', enableT7) : undefined;
+  if (t9Mode && t9Mode !== 'candidate' && t9Mode !== 'active') {
+    throw new Error('domainsT9 must be fixture, candidate or active.');
+  }
+  const t4 = t4Mode === 'true' ? t4ServiceConfig(stack, t6Mode === 'true', enableT7, Boolean(t9Mode)) : undefined;
   const vpc = ec2.Vpc.fromVpcAttributes(stack, 'Vpc', {
     vpcId: required('SAGE_T2_VPC_ID'),
     availabilityZones: required('SAGE_T2_AZS').split(','),
@@ -97,9 +105,18 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   } : undefined;
   const enableT8 = app.node.tryGetContext('domainsT8') === 'true';
   if (enableT8 && (!t4 || !t7)) throw new Error('T8 requires the T4 through T7 Ningxia service configuration.');
-  const t8 = enableT8 && t4 ? t8ServiceConfig(stack, t4.taskRole) : undefined;
+  const t9Basis = app.node.tryGetContext('t9AvailableBasis') ?? 'stock';
+  if (t9Mode && !['stock', 'stock-and-scheduled-receipts'].includes(t9Basis)) {
+    throw new Error('t9AvailableBasis must be stock or stock-and-scheduled-receipts.');
+  }
+  const t8 = enableT8 && t4 ? t8ServiceConfig(stack, t4.taskRole, t9Mode ? t9Basis : undefined) : undefined;
+  if (t9Mode && (!t8 || !t4 || region !== 'cn-northwest-1')) {
+    throw new Error('T9 requires the T4 through T8 Ningxia service configuration.');
+  }
+  const t9 = t9Mode && t4 ? t9ServiceConfig(stack, t4.taskRole,
+    required('SAGE_AGENTCORE_ARN'), required('SAGE_AGENTCORE_QUALIFIER'), t9Mode) : undefined;
   const domains = new DomainService(stack, 'Domains', {
-    cluster, namespace, oidc, t4, t5, t6, t7, t8,
+    cluster, namespace, oidc, t4, t5, t6, t7, t8, t9,
     subnets: { subnets },
     connectorSecurityGroupId: required('SAGE_T2_CONNECTOR_SG'),
   });

@@ -28,6 +28,7 @@ interface DomainServiceProps {
   t6?: { taskEnvironment: Record<string, string>; rdf4jSecurityGroupId: string };
   t7?: { taskEnvironment: Record<string, string>; cubeSecurityGroupId: string };
   t8?: { taskEnvironment: Record<string, string>; ontopEnvironment: Record<string, string>; policy: iam.CfnPolicy };
+  t9?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
 }
 
 export class DomainService extends Construct {
@@ -46,6 +47,7 @@ export class DomainService extends Construct {
       ...props.t6?.taskEnvironment,
       ...props.t7?.taskEnvironment,
       ...props.t8?.taskEnvironment,
+      ...props.t9?.taskEnvironment,
       PORT: String(DomainService.port),
       SAGE_OIDC_ISSUER: oidc.issuer,
       SAGE_OIDC_AUDIENCE: oidc.audience,
@@ -109,6 +111,7 @@ export class DomainService extends Construct {
             '!runtime/domains/t4-aws.mjs', '!runtime/domains/t6-sample.mjs',
             '!runtime/domains/t8-ontop-server.mjs', '!runtime/domains/t8-prepare-inventory.mjs',
             '!runtime/domains/t8-prepare-ontop.mjs',
+            '!runtime/domains/t9-supply.mjs',
           ],
         }),
         environment: props.t8.ontopEnvironment,
@@ -128,6 +131,7 @@ export class DomainService extends Construct {
     });
     if (props.t5) this.service.node.addDependency(props.t5.policy);
     if (props.t8) this.service.node.addDependency(props.t8.policy);
+    if (props.t9) this.service.node.addDependency(props.t9.policy);
     this.host = `api.${namespace.namespaceName}`;
   }
 }

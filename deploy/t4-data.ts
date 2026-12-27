@@ -7,6 +7,7 @@ import {
 import { Construct } from 'constructs';
 import { t6Table } from './t6-data.js';
 import { t7Table } from './t7-data.js';
+import { t9Columns, t9Table } from './t9-data.js';
 
 const databaseName = 'sage_t4_replenishment';
 const tableName = 'inventory';
@@ -17,7 +18,7 @@ const demandColumn = 'net_demand_7d_units';
 
 const exportName = (name: string) => 'SageT4Data:' + name;
 
-export function t4ServiceConfig(scope: Construct, enableT6 = false, enableT7 = false) {
+export function t4ServiceConfig(scope: Construct, enableT6 = false, enableT7 = false, enableT9 = false) {
   const taskRole = iam.Role.fromRoleArn(scope, 'T4TaskRole', cdk.Fn.importValue(exportName('ProbeRoleArn')), {
     mutable: false,
   });
@@ -48,6 +49,8 @@ export function t4ServiceConfig(scope: Construct, enableT6 = false, enableT7 = f
             { kind: 'metric', id: 'inventory.available_units', columns: ['stock_units', 'scheduled_receipt_units'] },
             { kind: 'metric', id: 'inventory.demand_units', columns: ['demand_units'] },
           ],
+        }] : []), ...(enableT9 ? [{
+          ...t9Table, dependencies: [{ kind: 'mapping', id: 'supply', columns: t9Columns }],
         }] : [])],
       }]),
     },

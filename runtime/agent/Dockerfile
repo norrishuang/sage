@@ -5,7 +5,7 @@ RUN npm ci --omit=dev
 
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /srv
-COPY agent.mjs index.html expedited-replenishment-sop.txt ./
+COPY agent.mjs governed.mjs index.html expedited-replenishment-sop.txt ./
 COPY queries ./queries
 USER node
 EXPOSE 8080

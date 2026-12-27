@@ -3,11 +3,12 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { checkManifest, loadRegistry, queryFixture } from './registry.mjs';
+import { checkManifest, contentDigest, loadRegistry, queryFixture } from './registry.mjs';
 import { createApp } from './server.mjs';
 import { configureT4 } from './t4.mjs';
 import { configureT7 } from './t7.mjs';
 import { fail } from './t4-aws.mjs';
+import { planTurn, renderTurn } from '../agent/governed.mjs';
 import { allowedDomains, homeModule, legacyPath, parseRoute } from './ui/routes.mjs';
 
 const issuer = 'https://unit-fixture.sage.invalid';
@@ -1016,7 +1017,7 @@ function t8Fixture() {
       return { ...result, answer: 'Pinned product' };
     }
   };
-  return { registry, baseline, adapter, store, interrupt: () => { loseCommit = true; },
+  return { registry, baseline, manifest, adapter, store, interrupt: () => { loseCommit = true; },
     options: { registry, t8Dependencies: { adapter, store } } };
 }
 
@@ -1185,4 +1186,141 @@ test('T8 rejects a concurrent pointer writer and keeps ask and BI requests pinne
   releaseMetric.resolve();
   assert.equal((await inFlightMetric).data.provenance.definitionReleaseId, winner.manifest.releaseId);
   assert.equal((await ask()).data.releaseId, fixture.baseline.releaseId);
+});
+
+
+test('T9 formal turns reauthorize clarification, keep product data pinned, and distinguish recorded zero and missing', async t => {
+  const fixture = t8Fixture();
+  const { manifest, adapter, baseline } = fixture;
+  const supplyTool = { ...manifest.tools[1], id: 'ontop-supply-detail', operationId: 'supply-detail' };
+  manifest.tools.push(supplyTool);
+  manifest.contentSha256 = contentDigest(manifest);
+  manifest.governance.validation.contentSha256 = manifest.contentSha256;
+  manifest.governance.regression.contentSha256 = manifest.contentSha256;
+  const invocations = [];
+  let planWait;
+  let planStarted;
+  let failInventory = false;
+  const agent = async input => {
+    invocations.push(input);
+    if (input.action === 'plan') {
+      planStarted?.();
+      await planWait;
+      return { plan: await planTurn(input), invocationRequestId: 'agent-plan' };
+    }
+    return { result: renderTurn(input), invocationRequestId: 'agent-render' };
+  };
+  const numbers = (component, stockUnits, demandUnits) => ({
+    plant: 'EAST', component, rowId: 'test-inventory-' + component, stockUnits, availableUnits: stockUnits,
+    demandUnits, shortageUnits: Math.max(demandUnits - stockUnits, 0), shortageComponents: Number(demandUnits > stockUnits)
+  });
+  const calls = [];
+  adapter.queryMetrics = async ({ manifest: pinned, plant, requestId }) => {
+    calls.push(['cube', pinned.releaseId, requestId]);
+    const { component: _component, rowId: _rowId, ...summary } = numbers(undefined, 180, 190);
+    return { ...pinned.scope, domainId: pinned.domainId, plant, view: 'published', status: 'answered',
+      rows: [{ ...summary, shortageUnits: 40 }], provenance: {
+        definitionReleaseId: pinned.releaseId, definitionContentSha256: pinned.contentSha256,
+        modelRevision: pinned.cubeModel.sha256, modelDigest: pinned.cubeModel.sha256,
+        source: { id: pinned.sources[0].id, database: pinned.sources[0].database, table: pinned.sources[0].table,
+          revision: pinned.sources[0].binding.revision, sha256: pinned.sources[0].binding.sha256 }
+      } };
+  };
+  adapter.queryInventory = async ({ manifest: pinned, requestId }) => {
+    calls.push(['inventory', pinned.releaseId, requestId]);
+    if (failInventory) throw new Error('private tool response');
+    return [numbers('A', 80, 120), numbers('B', 100, 70)];
+  };
+  adapter.querySupply = async ({ manifest: pinned, requestId }) => {
+    calls.push(['supply', pinned.releaseId, requestId]);
+    const dates = { valid_from: '2026-06-01', valid_to: '2026-06-30' };
+    const record = (kind, fields) => ({ record_kind: kind, component_id: 'A', ...fields });
+    return { rows: [
+      record('bom', { record_id: 'BOM-1', product_id: 'FG-1', product_name: '成品甲' }),
+      record('qualification', { record_id: 'QF-1', supplier_id: 'S-1', supplier_name: '供应商甲', ...dates }),
+      record('quote', { record_id: 'QT-1', supplier_id: 'S-1', unit_price_cny: '350', quote_version: 'V1', ...dates }),
+      record('qualification', { record_id: 'QF-2', supplier_id: 'S-2', supplier_name: '供应商乙',
+        ...dates, valid_to: '2026-06-14' }),
+      record('quote', { record_id: 'QT-2', supplier_id: 'S-2', unit_price_cny: '300', quote_version: 'V2', ...dates })
+    ], source: { revision: '1' }, dataSha256: 'a'.repeat(64), sop: { clause: '4.2', text: '适用资质及报价' } };
+  };
+  const data = t4Fixture();
+  const snapshot = { id: baseline.scope.snapshotId, dataAsOf: baseline.scope.dataAsOf };
+  const { request, traces } = await service(t, { ...data.opts, ...fixture.options,
+    env: { ...data.opts.env, SAGE_T9_MODE: 'active', SAGE_T8_BUCKET: 'test', SAGE_T7_CUBE_URL: 'http://cube.internal:14000',
+      SAGE_T7_BINDINGS_JSON: JSON.stringify([{ domainId: baseline.domainId, plant: 'EAST', ...data.binding,
+        modelRevision: '7'.repeat(64), definitionDigest: baseline.cubeModel.sha256,
+        defaultSnapshotId: snapshot.id, snapshots: [snapshot] }]) }, t9Dependencies: { agent } });
+  const ask = (question, subject = 'planner-east', extra) => request('/v1/ask', { subject, body: { question, ...extra } });
+  error(await ask(east), 409, 'NO_ACTIVE_RELEASE');
+  error(await ask('华南补货缺口'), 403, 'FORBIDDEN');
+  error(await ask(east, 'bi-east'), 403, 'FORBIDDEN');
+  error(await ask(east, 'planner-east', { candidateId: 'ontology' }), 403, 'FORBIDDEN');
+  const existingQuality = await ask('华南质量检验情况如何？', 'planner-south');
+  assert.equal(existingQuality.status, 200);
+  assert.equal(existingQuality.data.mode, 'fixture');
+  assert.match(existingQuality.data.answer, /检查 20 批，合格 18 批/);
+  error(await ask('华南质量检验情况如何？'), 403, 'FORBIDDEN');
+  const prepared = await prepareT8(request);
+  assert.equal((await reviewT8(request, prepared.preparationId)).status, 200);
+  const published = await publishT8(request, prepared.preparationId, 't9-first-release');
+  assert.equal(published.status, 200);
+  const releaseId = published.data.manifest.releaseId;
+
+  const ambiguous = await ask('华东补货库存以及华南质量情况', 'admin');
+  assert.equal(ambiguous.data.status, 'clarification_required');
+  assert.equal(ambiguous.data.options.length, 2);
+  const { conversationId } = ambiguous.data;
+  const eastOption = ambiguous.data.options.find(option => option.plant === 'EAST').optionId;
+  error(await ask('华东补货', 'planner-east', { conversationId, optionId: eastOption }), 409, 'CONVERSATION_EXPIRED');
+  error(await ask('华南质量', 'admin', { conversationId, optionId: eastOption }), 403, 'FORBIDDEN');
+  const selected = await ask('华东补货', 'admin', { conversationId, optionId: eastOption });
+  assert.equal(selected.data.status, 'answered');
+  assert.equal(selected.data.plant, 'EAST');
+  assert.equal(selected.data.conversationId, conversationId);
+  error(await ask('华东补货', 'admin', { conversationId, optionId: eastOption }), 400, 'BAD_REQUEST');
+  const unresolved = await ask('华东有几种组件缺料？组件 A 库存、需求、成品影响和供货情况');
+  assert.equal(unresolved.data.status, 'answered');
+  assert.equal(unresolved.data.releaseId, releaseId);
+  assert.equal(unresolved.data.numbers.stock, 80);
+  assert.equal(unresolved.data.numbers.demand, 120);
+  assert.match(unresolved.data.answer, /成品甲.*供应商甲/);
+  const supplier = unresolved.data.evidence.find(item => item.toolId === 'ontop-supply-detail');
+  assert.equal(supplier.qualifications.find(item => item.recordId === 'QF-2').applicable, false);
+  assert.equal(supplier.sop.clause, '4.2');
+  assert.equal(unresolved.data.numbers.affected, 1);
+  assert.deepEqual(calls.slice(-3), [
+    ['cube', releaseId, unresolved.data.requestId],
+    ['inventory', releaseId, unresolved.data.requestId],
+    ['supply', releaseId, unresolved.data.requestId]
+  ]);
+  const zero = await ask('华东组件 B 缺口');
+  assert.equal(zero.data.status, 'answered');
+  assert.equal(zero.data.numbers.shortage, 0);
+  const absent = await ask('华东组件 Z 缺口');
+  assert.equal(absent.data.status, 'no_records');
+  assert.equal(absent.data.numbers, undefined);
+  const future = await ask('华东组件 A 2026-06-16 库存');
+  assert.equal(future.data.status, 'clarification_required');
+  failInventory = true;
+  error(await ask(east), 503, 'TOOL_UNAVAILABLE');
+  failInventory = false;
+
+  const started = new Promise(resolve => { planStarted = resolve; });
+  let resume;
+  planWait = new Promise(resolve => { resume = resolve; });
+  const pending = ask(east);
+  await started;
+  const rolledBack = await request(releasesPath + '/' + baseline.releaseId + '/rollback', {
+    subject: 'publisher-east', body: { operationId: 't9-rollback', expectedPointerVersion: 1 }
+  });
+  assert.equal(rolledBack.status, 200);
+  resume();
+  assert.equal((await pending).data.releaseId, releaseId);
+  error(await ask(east), 409, 'NO_ACTIVE_RELEASE');
+  assert.equal(invocations[0].plant, 'EAST');
+  assert.equal(invocations[0].useModel, false);
+  assert.doesNotMatch(JSON.stringify(traces), /private tool response|供应商甲|华东组件 A|BOM-1/);
+  assert.deepEqual(traces.find(trace => trace.requestId === zero.data.requestId).agent.invocations,
+    [{ phase: 'plan', requestId: 'agent-plan' }, { phase: 'render', requestId: 'agent-render' }]);
 });

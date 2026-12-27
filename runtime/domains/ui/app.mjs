@@ -294,24 +294,44 @@ function questionPage(route, domains, signal, manifest, preparationId) {
     : '用业务语言提问，查看已生效口径和回答依据。';
   const questions = [...new Set(domains.flatMap(item => item.exampleQuestions))];
   const input = el('textarea', { id: 'question', name: 'question', maxlength: 2000, rows: 3,
-    placeholder: '输入你的业务问题', required: true });
+    placeholder: '输入你的业务问题', required: true, oninput: () => { selection = null; } });
   const send = el('button', { type: 'submit', class: 'primary' }, '发送问题', icon('arrow'));
+  const restart = el('button', { type: 'button', class: 'secondary', hidden: true, onclick: startOver }, '开始新对话');
   const status = el('div', { role: 'status', class: 'query-status' });
-  const output = el('div', { 'aria-live': 'polite', 'aria-relevant': 'additions text' });
+  const output = el('div', { class: 'question-output', 'aria-live': 'polite', 'aria-relevant': 'additions text' });
+  const earlier = el('div', { class: 'conversation-history' });
+  const historyPanel = el('details', { class: 'expandable', hidden: true },
+    el('summary', {}, '此前问答'), earlier);
   const form = el('form', { class: 'composer', onsubmit: event => { event.preventDefault(); query(); } },
-    el('label', { for: 'question' }, '业务问题'), input, el('div', { class: 'form-actions' }, status, send));
+    el('label', { for: 'question' }, '业务问题'), input, el('div', { class: 'form-actions' }, restart, status, send));
   let busy = false;
+  let conversationId;
+  let selection;
+  let current;
+  let failure;
 
-  function fill(question) {
+  function fill(question, optionId) {
+    selection = optionId ? { question, optionId } : null;
     input.value = question;
     input.focus();
   }
 
-  async function query() {
-    const question = input.value.trim();
+  function startOver() {
+    conversationId = selection = current = failure = undefined;
+    restart.hidden = historyPanel.hidden = true;
+    historyPanel.open = false;
+    output.replaceChildren();
+    earlier.replaceChildren();
+    input.placeholder = '输入你的业务问题';
+    fill('');
+  }
+
+  async function query(question = input.value.trim(), optionId = selection?.question === question ? selection.optionId : undefined) {
     if (!question || busy) return;
     busy = true;
-    output.replaceChildren();
+    failure?.remove();
+    failure = undefined;
+    input.readOnly = restart.disabled = true;
     send.setAttribute('aria-disabled', 'true');
     status.textContent = '正在读取业务数据…';
     try {
@@ -327,24 +347,47 @@ function questionPage(route, domains, signal, manifest, preparationId) {
       const result = preview
         ? await api(domainApi(domain, 'preview'), signal, { question, candidateId: route.id,
           ...(preparationId && { preparationId }) })
-        : await api('/v1/ask', signal, { question });
+        : await api('/v1/ask', signal, { question, ...(conversationId && { conversationId }),
+          ...(conversationId && optionId && { optionId }) });
       if (signal.aborted) return;
       const clarification = result.status === 'clarification_required';
       if (preview && !clarification && result.contentSha256 !== manifest.contentSha256) {
-        output.append(state('准备记录已变化', '请返回候选详情，核对最新准备记录后再试问。',
+        output.replaceChildren(state('准备记录已变化', '请返回候选详情，核对最新准备记录后再试问。',
           link(pagePath('releases', route.id, domain.id), '返回候选详情')));
         return;
       }
-      output.append(el('p', { class: 'asked' }, question), clarification
+      if (!preview) conversationId = result.conversationId;
+      if (current && !preview) {
+        current.querySelector('.clarification .suggestions')?.remove();
+        earlier.append(current);
+        historyPanel.hidden = false;
+      }
+      current = el('div', { class: 'question-turn' }, el('p', { class: 'asked' }, question), clarification
         ? panelClarification(result, question) : preview ? compareWithActive(result, question) : answerView(result, domains));
+      output.replaceChildren(current);
+      selection = null;
+      if (conversationId) {
+        restart.hidden = false;
+        input.value = '';
+        input.placeholder = clarification ? '输入简短回复' : '继续追问';
+      }
     } catch (error) {
-      if (!signal.aborted) output.append(preview && ['RELEASE_STALE', 'RELEASE_PREPARATION_REQUIRED'].includes(error.code)
+      if (signal.aborted) return;
+      if (error.code === 'UNAUTHENTICATED') startOver();
+      failure = preview && ['RELEASE_STALE', 'RELEASE_PREPARATION_REQUIRED'].includes(error.code)
         ? state('准备记录已变化', '请返回候选详情，核对最新准备记录后再试问。',
           link(pagePath('releases', route.id, domain.id), '返回候选详情'))
-        : recover(error, route, query));
+        : error.code === 'CONVERSATION_EXPIRED'
+          ? state('对话已过期', '请使用输入框下方的「开始新对话」，然后重新提交业务问题。')
+          : recover(error, route, () => {
+            fill(question, optionId);
+            query(question, optionId);
+          });
+      output.append(failure);
     } finally {
       if (!signal.aborted) {
         busy = false;
+        input.readOnly = restart.disabled = false;
         send.removeAttribute('aria-disabled');
         status.textContent = '';
       }
@@ -354,9 +397,12 @@ function questionPage(route, domains, signal, manifest, preparationId) {
   function panelClarification(result, question) {
     return el('section', { class: 'panel clarification' }, el('h2', {}, '请补充问题范围'),
       el('p', {}, result.clarification),
-      result.options.length > 0 && el('div', { class: 'suggestions' }, result.options.map(option =>
-        el('button', { type: 'button', class: 'secondary', onclick: () =>
-          fill(option.plantName + option.domainName + '：' + question) }, option.domainName + ' · ' + option.plantName))));
+      result.options?.length > 0 && el('div', { class: 'suggestions' }, result.options.map(option => {
+        const reply = option.reply ?? [option.plantName, option.domainName].filter(Boolean).join('');
+        return el('button', { type: 'button', class: 'secondary', onclick: () => {
+          if (!busy) fill(conversationId ? reply : reply + '：' + question, option.optionId);
+        } }, option.label ?? [option.domainName, option.plantName].filter(Boolean).join(' · '));
+      })));
   }
 
   function compareWithActive(draft, question) {
@@ -371,11 +417,12 @@ function questionPage(route, domains, signal, manifest, preparationId) {
       try {
         const result = await api('/v1/ask', signal, { question });
         if (signal.aborted || !comparison.isConnected) return;
-        const snapshot = draft.evidence?.[0]?.snapshotId;
-        const aligned = result.domainId === draft.domainId && result.plant === draft.plant
-          && result.dataAsOf === draft.dataAsOf && snapshot && result.evidence?.[0]?.snapshotId === snapshot;
+        const snapshot = draft.snapshotId ?? draft.evidence?.[0]?.snapshotId;
+        const aligned = result.view === 'published' && result.domainId === draft.domainId && result.plant === draft.plant
+          && result.dataAsOf === draft.dataAsOf && snapshot && (result.snapshotId ?? result.evidence?.[0]?.snapshotId) === snapshot;
         activeOutput.replaceChildren(el('h2', {}, '生效口径'), aligned ? answerView(result, domains)
-          : state('无法直接对照', '请使用包含明确业务域和工厂的同一问题查询同一数据快照。'));
+          : state('无法直接对照', result.status === 'clarification_required' ? result.clarification
+            : '请使用包含明确业务域和工厂的同一问题查询同一数据快照。'));
       } catch (error) {
         if (!signal.aborted && comparison.isConnected) activeOutput.replaceChildren(recover(error, route, compare));
       } finally {
@@ -393,9 +440,9 @@ function questionPage(route, domains, signal, manifest, preparationId) {
     questions.length > 0 && el('section', { class: 'examples', 'aria-labelledby': 'examples-title' },
       el('h2', { id: 'examples-title' }, '示例问题'),
       el('div', { class: 'suggestions' }, questions.map(question => el('button', {
-        type: 'button', onclick: () => fill(question)
+        type: 'button', onclick: () => { if (!busy) fill(question); }
       }, question, icon('arrow'))))),
-    output);
+    output, historyPanel);
 }
 
 async function show({ focus = false, notice } = {}) {

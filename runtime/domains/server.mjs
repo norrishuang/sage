@@ -10,6 +10,8 @@ import { configureT6 } from './t6.mjs';
 import { configureT7 } from './t7.mjs';
 import { configureT8 } from './t8.mjs';
 import { configureT8Preparation } from './t8-prepare.mjs';
+import { configureT9Agent } from './t9-agentcore.mjs';
+import { clarificationOptions, conversationStore, resolveT9Scope, runT9Turn, scopeKey } from './t9-turn.mjs';
 import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
@@ -21,6 +23,8 @@ const messages = {
   NO_ACTIVE_RELEASE: [409, '该业务范围尚无已生效的发布。'],
   REVISION_CONFLICT: [409, '当前修订已变化，请刷新后重试。'],
   OPERATION_CONFLICT: [409, '该操作编号已用于其他请求。'],
+  CONVERSATION_EXPIRED: [409, '当前对话已结束，请开始新对话。'],
+  CONVERSATION_BUSY: [409, '当前对话正在处理另一条问题，请稍后重试。'],
   SCOPE_CONFLICT: [409, '当前请求无法确定唯一的工厂范围。'],
   WORKFLOW_CONFLICT: [409, '当前本体状态或待审核差异与操作不匹配。'],
   WORKFLOW_BUSY: [409, '本体操作仍在处理中，请使用相同的操作编号和请求重试。'],
@@ -219,7 +223,11 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
   registry = loadRegistry(), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
-  t8Dependencies } = {}) {
+  t8Dependencies, t9Dependencies } = {}) {
+  const t9Mode = env.SAGE_T9_MODE;
+  if (t9Mode !== undefined && !['candidate', 'active'].includes(t9Mode)) throw new Error('Invalid T9 mode');
+  const agent = t9Mode && (t9Dependencies?.agent ?? configureT9Agent(env));
+  const conversations = t9Mode && conversationStore(t9Dependencies?.now);
   const { catalog, getManifest } = registry;
   const authenticate = configureIdentity(env, catalog);
   const t4 = configureT4(env, catalog, t4Dependencies);
@@ -233,6 +241,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   const preparation = t8Dependencies?.adapter
     ?? (env.SAGE_T8_BUCKET ? configureT8Preparation(env, { registry, t4, t5, t6, t7 }, t8Dependencies?.preparation) : null);
   t8 = configureT8(env, registry, preparation, t8Dependencies);
+  const plantName = id => catalog.plants.find(plant => plant.id === id).name;
   const pin = domain => t8?.enabled(domain.id) ? t8.pin(domain.id) : getManifest(domain.activeReleaseId);
 
   return createServer(async (req, res) => {
@@ -286,9 +295,16 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         trace.action = 'domains.list';
         return { domains: displayScopes(grants, catalog) };
       }
-      if (pathname === '/v1/ask' && req.method === 'POST') {
+      if (req.method === 'POST' && (pathname === '/v1/ask' ||
+        (t9Mode === 'candidate' && pathname === '/v1/ask/t9'))) {
         trace.action = 'ask';
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
+        if (t9Mode === 'active' || pathname === '/v1/ask/t9') {
+          const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel']);
+          if (payload.useModel !== undefined && typeof payload.useModel !== 'boolean') reject('BAD_REQUEST');
+          if (payload.useModel && (env.SAGE_T9_USE_MODEL !== 'true' || !env.SAGE_OIDC_JWKS_JSON)) reject('FORBIDDEN');
+          return runConversation(payload, auth.identity);
+        }
         const { question } = await readQuestion(req, ['question']);
         return answer(question, 'ask', grants);
       }
@@ -450,6 +466,64 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       reject('NOT_IMPLEMENTED');
     }
 
+    async function runConversation(payload, identity) {
+      const turn = conversations.begin(payload, identity);
+      let update;
+      try {
+        const resolved = resolveT9Scope({ catalog, grants: identity.grants, question: payload.question.normalize('NFKC'),
+          turn, optionId: payload.optionId, matching, plantAccess });
+        if (!resolved.scope) {
+          const options = clarificationOptions(resolved.scopes, plantName);
+          update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel === true } : undefined };
+          trace.resolution = options.length ? 'ambiguous' : 'unmatched';
+          return { status: 'clarification_required', conversationId: turn.id,
+            clarification: options.length ? '请确认要查询哪项业务和哪个工厂。' : '请补充要查询的业务事项或使用可见业务域的示例。',
+            options: options.map(({ scope, ...publicOption }) => publicOption) };
+        }
+
+        const { domain, plant } = resolved.scope;
+        const selected = scopeKey(resolved.scope);
+        const previous = selected === turn.selected ? turn.previous : undefined;
+        const useModel = payload.useModel === true && (!resolved.reusedQuestion || turn.pending?.useModel === true);
+        const result = await answerT9({ domain, plant, question: resolved.question, grants: identity.grants, previous, useModel });
+        update = { selected, pending: undefined, previous: result.planHistory };
+        return { ...result.body, conversationId: turn.id };
+      } finally {
+        turn.done(update);
+      }
+    }
+
+    async function answerT9({ domain, plant, question, grants, previous, candidate, candidateId, useModel = false }) {
+      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
+      const manifest = candidate ?? await pin(domain);
+      trace.releasePinnedAt = new Date().toISOString();
+      if (!manifest || manifest.domainId !== domain.id || !manifest.scope.plants.includes(plant)
+        || manifest.state !== (candidate ? 'candidate' : 'effective')) reject('NO_ACTIVE_RELEASE');
+      const { releaseId, contentSha256, effectiveAt } = manifest;
+      Object.assign(trace, { releaseId, contentSha256, dataAsOf: manifest.scope.dataAsOf, snapshotId: manifest.scope.snapshotId });
+      let response;
+      const preview = Boolean(candidate);
+      try {
+        if (!preview && domain.id === 'quality' && manifest.kind === 'fixture') {
+          const result = await execute(Object.freeze({ manifest, plant, question, requestId }));
+          if (!resultMatchesManifest(result, manifest)) reject('TOOL_UNAVAILABLE');
+          trace.backend = 'fixture';
+          response = { result: { ...result, mode: 'fixture', snapshotId: manifest.scope.snapshotId } };
+        } else {
+          response = await runT9Turn({ agent, t7, t8, manifest, plant, plantName: plantName(plant), grants, question, previous,
+            requestId, trace, preview, useModel });
+        }
+      } catch (error) {
+        if (error instanceof T4Error && ['FORBIDDEN', 'NO_ACTIVE_RELEASE'].includes(error.code)) throw error;
+        reject('TOOL_UNAVAILABLE');
+      }
+      const { result, planHistory } = response;
+      trace.tools = result.evidence?.map(({ toolId, revision }) => ({ toolId, revision }));
+      trace.resolution = result.status;
+      return { planHistory, body: { ...result, domainId: domain.id, plant, releaseId, contentSha256, effectiveAt,
+        ...(candidate ? { candidateId } : {}), view: preview ? 'preview' : 'published' } };
+    }
+
     async function answer(question, permission, grants, previewDomain, candidateId, preparationId) {
       const normalized = question.normalize('NFKC');
       const possible = resolveScope(catalog, grants, permission, normalized, previewDomain?.id);
@@ -477,6 +551,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           ({ domainId: domain.id, domainName: domain.name, plant, plantName: catalog.plants.find(item => item.id === plant).name })) };
       }
       const [{ domain, plant }] = scope;
+      if (agent && candidate?.kind === 'product') {
+        return (await answerT9({ domain, plant, question: normalized, grants, candidate, candidateId })).body;
+      }
       Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
       const manifest = candidate ?? await pin(domain);
       trace.releasePinnedAt = new Date().toISOString();

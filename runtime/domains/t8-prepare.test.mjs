@@ -4,6 +4,7 @@ import { configureT8Preparation } from './t8-prepare.mjs';
 import { inventoryExample, inventoryQuery } from './t8-prepare-inventory.mjs';
 import { configDigest } from './t8-prepare-ontop.mjs';
 import { sha256 } from './t6-sample.mjs';
+import { supplyColumns, supplyMapping, supplyOperation, supplyOwl, supplyQuery } from './t9-supply.mjs';
 import { fail } from './t4-aws.mjs';
 
 const domainId = 'replenishment';
@@ -32,9 +33,12 @@ function registered(id, db, columns) {
   return { source, sha256: configDigest(source) };
 }
 
-function publication() {
+function publication({ withSupply = false } = {}) {
   const inventory = registered('inventory', 'inventory_db', columns);
   const qualification = registered('qualification', 'qualification_db', qualificationColumns);
+  const supply = registered('supply-east', 'supply_db', supplyColumns);
+  supply.source.table = 'supply_snapshot';
+  supply.sha256 = configDigest(supply.source);
   const cubeRevision = sha256('real model fixture');
   const approvalIris = ['urn:test:approved'];
   const pendingIris = ['urn:test:pending'];
@@ -59,7 +63,7 @@ function publication() {
   const safeData = sha256('sample rows');
   const materialSha256 = sha256('T6 materials');
   const current = { seal, sop, receipts: 40, cubeMode: 'good', qualificationSource: qualification, reportId: initialReportId,
-    liveGateCode: undefined, wrongSnapshot: false };
+    liveGateCode: undefined, wrongSnapshot: false, productName: '成品甲' };
   const calls = [];
 
   const cubeRow = { plant, component: 'A', stockUnits: 80, availableUnits: 120, demandUnits: 120,
@@ -68,13 +72,14 @@ function publication() {
     assert.equal(input.domainId, domainId);
     assert.deepEqual(input.plants, [plant]);
     if (input.action === 'sources.read') return { managedSops: [current.sop] };
-    if (input.action === 't6.source') return current.qualificationSource;
-    if (input.action === 'sops.revision') return { sop: current.sop, manifest: { domainId, plant,
+    if (input.action === 't6.source') return input.resourceId === supply.source.id ? supply : current.qualificationSource;
+    if (input.action === 'sops.revision') return { sop: current.sop, manifest: { domainId, plant, id: sop.manifestId,
       sops: [{ id: current.sop.id, revision: current.sop.revision, clausesSha256: configDigest(current.sop.clauses) }] } };
     if (input.action === 't5.mappingSources') return [];
     if (input.action === 't8.pinnedSource') {
-      assert.deepEqual(input.payload, { sha256: inventory.sha256, revision: inventory.source.sourceRevision });
-      return inventory;
+      const pinned = input.resourceId === supply.source.id ? supply : inventory;
+      assert.deepEqual(input.payload, { sha256: pinned.sha256, revision: pinned.source.sourceRevision });
+      return pinned;
     }
     assert.fail(input.action);
   };
@@ -122,6 +127,16 @@ function publication() {
   const ontop = async ({ config, revision, owlBytes: bytes, mappingTurtle: mapping, lane = 'consume' }) => {
     calls.push(['ontop', revision, lane]);
     assert.equal(configDigest(config), revision);
+    if (config.operation === supplyOperation) {
+      assert.deepEqual(bytes, supplyOwl);
+      assert.equal(mapping, supplyMapping(supply.source));
+      assert.equal(sha256(supplyQuery(config)), config.querySha256);
+      const record = { plant_id: plant, snapshot_id: current.wrongSnapshot ? 'wrong' : snapshotId,
+        snapshot_at_utc: dataAsOf, component_id: 'A', record_kind: 'bom', record_id: 'BOM-01',
+        product_id: 'P-01', product_name: current.productName };
+      return { results: { bindings: [{ row: { type: 'uri', value: 'https://example.org/sage/t9/supply/EAST/bom/BOM-01' },
+        ...Object.fromEntries(Object.entries(record).map(([key, value]) => [key, literal(value)])) }] } };
+    }
     assert.equal(sha256(inventoryQuery(config)), config.querySha256);
     assert.deepEqual(bytes, owlBytes);
     assert.equal(mapping, mappingTurtle);
@@ -130,7 +145,9 @@ function publication() {
       component: literal('A'), stock: literal('80', 'integer'), demand: literal('120', 'integer'),
       receipts: literal(String(current.receipts), 'integer') }] } };
   };
-  const service = configureT8Preparation(env, { t4, t5, t6, t7 }, { ontop, now: () => dataAsOf });
+  const config = withSupply ? { ...env,
+    SAGE_T8_BINDINGS_JSON: JSON.stringify([{ ...scope, sopId: sop.id, supplySourceId: supply.source.id }]) } : env;
+  const service = configureT8Preparation(config, { t4, t5, t6, t7 }, { ontop, now: () => dataAsOf });
   return { service, current, calls };
 }
 
@@ -181,4 +198,27 @@ test('rejects artifact, approval, SOP, validation, data scope and engine drift',
   }
   Object.assign(current, original, { cubeMode: 'mismatch' });
   await assert.rejects(() => service.prepare({ scope }), { code: 'RECONCILIATION_FAILED' });
+});
+
+
+test('T9 supply prepare and replay verify exact source rows, generated mapping, pinned SOP and query scope', async () => {
+  const { service, current } = publication({ withSupply: true });
+  const prepared = await service.prepare({ scope });
+  const tool = prepared.manifest.tools.find(item => item.operationId === supplyOperation);
+  assert.equal(tool.revision, prepared.evidence.regression.supply.revision);
+  assert.match(tool.config.uri, new RegExp(prepared.evidence.regression.supply.dataSha256 + '$'));
+  assert.equal(prepared.manifest.sources.at(-1).id, 'supply-east');
+  await service.verify({ scope, prepared });
+  const input = { manifest: prepared.manifest, plant };
+  const result = await service.querySupply(input);
+  assert.equal(result.sop.clause, '4.2');
+  assert.equal(result.rows[0].product_name, '成品甲');
+  current.productName = '改动的成品名称';
+  await assert.rejects(() => service.querySupply(input), { code: 'TOOL_UNAVAILABLE' });
+  await assert.rejects(() => service.verify({ scope, prepared }), { code: 'RELEASE_STALE' });
+  current.productName = '成品甲';
+  current.sop = { ...current.sop, text: 'wrong revision bytes' };
+  await assert.rejects(() => service.querySupply(input), { code: 'TOOL_UNAVAILABLE' });
+  current.receipts = 20;
+  await assert.rejects(() => service.queryInventory(input), { code: 'TOOL_UNAVAILABLE' });
 });

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
+import { planTurn, renderTurn } from './governed.mjs';
 
 const queryNames = ['inventory', 'bom', 'qualification', 'quotes'];
 const templates = Object.fromEntries(queryNames.map(name =>
@@ -165,11 +166,12 @@ export async function answerQuestion({ question, useModel, plant, query, model }
 }
 
 function sendJson(res, status, payload) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY' });
   res.end(JSON.stringify(payload));
 }
 
-async function readJson(req) {
+async function readJson(req, runtime = false) {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') {
     throw new HttpError(415, '请使用 JSON。');
   }
@@ -177,13 +179,18 @@ async function readJson(req) {
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 4096) throw new HttpError(413, '输入过长。');
+    if (size > (runtime ? 65_536 : 4096)) throw new HttpError(413, '输入过长。');
     chunks.push(chunk);
   }
   let payload;
   try { payload = JSON.parse(Buffer.concat(chunks).toString()); }
   catch { throw new InputError('请求不是有效的 JSON。'); }
-  if (!payload || typeof payload !== 'object') throw new InputError('需要提交一个问题。');
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new InputError('需要提交一个问题。');
+  if (size > 4096 && !(payload.protocol === 'sage-t9' && payload.action === 'render')) {
+    if (!(payload.protocol === 'sage-t9' && payload.action === 'plan' && size <= 8192)) {
+      throw new HttpError(413, '输入过长。');
+    }
+  }
   return payload;
 }
 
@@ -200,6 +207,23 @@ function errorResponse(error) {
   if (error instanceof InputError) return { status: 400, body: { error: error.message } };
   if (error instanceof ModelUnavailableError) return { status: 503, body: { error: error.message } };
   return { status: 502, body: { error: '语义查询暂不可用，请稍后重试。' } };
+}
+
+async function governedInvocation(payload, model) {
+  const traceFields = ['protocol', 'action', 'requestId', 'plant'];
+  const fields = payload.action === 'plan'
+    ? [...traceFields, 'question', 'domainId', 'previous', 'useModel']
+    : [...traceFields, 'plan', 'facts'];
+  if (Object.keys(payload).some(key => !fields.includes(key)) ||
+      typeof payload.requestId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(payload.requestId) ||
+      typeof payload.plant !== 'string' || !/^[A-Z][A-Z0-9-]{0,31}$/.test(payload.plant)) {
+    throw new InputError('问答步骤包含无效字段。');
+  }
+  const plan = payload.action === 'plan' ? await planTurn(payload, model) : null;
+  const result = payload.action === 'render' ? renderTurn(payload) : null;
+  if (!plan && !result) throw new InputError('无法处理该问答步骤。');
+  console.log(JSON.stringify({ event: 'sage.agentcore', requestId: payload.requestId, phase: payload.action }));
+  return { status: 200, body: { backend: 'agentcore', ...(plan ? { plan } : { result }) } };
 }
 
 export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
@@ -222,8 +246,11 @@ export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
     if (req.method !== 'POST' || (req.url !== path && !previewRequest)) return sendJson(res, 404, { error: '入口不存在。' });
     let result;
     try {
-      const { question, useModel, previewId } = await readJson(req);
-      if (invoke && (!preview || previewRequest)) {
+      const payload = await readJson(req, runtime);
+      const { question, useModel, previewId } = payload;
+      if (runtime && payload.protocol === 'sage-t9') {
+        result = await governedInvocation(payload, model);
+      } else if (invoke && (!preview || previewRequest)) {
         result = await invoke({ question, useModel: useModel === true });
       } else {
         let context;

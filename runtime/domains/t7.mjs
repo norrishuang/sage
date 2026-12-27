@@ -277,8 +277,8 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
     return query(context, { ...input, plant, snapshotId });
   }
 
-  async function releaseBinding(domainId, plant) {
-    const binding = bindings.get(domainId)?.find(item => item.plant === plant && item.draftModelRevision);
+  async function releaseBinding(domainId, plant, view = 'draft') {
+    const binding = bindings.get(domainId)?.find(item => item.plant === plant && (view === 'published' || item.draftModelRevision));
     if (!binding) fail('NO_ACTIVE_RELEASE');
     const { source, sha256 } = await t4({ action: 't7.source', domainId, plants: [plant],
       resourceId: binding.sourceId, payload: { database: binding.database, table: binding.table } });
@@ -287,9 +287,9 @@ export function configureT7(env, { catalog, getManifest }, t4, { fetcher = fetch
       || !matches(sha256, digest)) fail('METRICS_SOURCE_UNAVAILABLE');
     const columns = new Set(source.scan.columns.map(({ name }) => name));
     if ([...inventoryColumns, 'scheduled_receipt_units'].some(name => !columns.has(name))) fail('METRICS_SOURCE_UNAVAILABLE');
-    const manifest = definition(binding, 'draft');
+    const manifest = definition(binding, view);
     return { source, sha256, snapshot: binding.snapshots.find(item => item.id === binding.defaultSnapshotId),
-      revision: binding.draftModelRevision, definitionSha256: manifest.cubeModel.sha256,
+      revision: view === 'published' ? binding.modelRevision : binding.draftModelRevision, definitionSha256: manifest.cubeModel.sha256,
       availableBasis: fixtureMetadata(manifest, 'metrics')?.availableBasis };
   }
 

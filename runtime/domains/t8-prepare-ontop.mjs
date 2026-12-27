@@ -10,11 +10,13 @@ export function createOntopAdapter(origin, fetcher = fetch) {
   if (url.origin !== defaultOntopOrigin || url.pathname !== '/' || url.username || url.password || url.search || url.hash) {
     throw new Error('Invalid T8 Ontop origin');
   }
-  return async ({ config, revision, owlBytes, mappingTurtle, lane = 'consume' }) => {
+  return async ({ config, revision, owlBytes, mappingTurtle, lane = 'consume', requestId }) => {
     try {
-      const response = await fetcher(url.origin + '/v1/revisions/' + revision + '/inventory', {
+      const endpoint = config.operation === 'supply-detail' ? 'supply' : 'inventory';
+      const response = await fetcher(url.origin + '/v1/revisions/' + revision + '/' + endpoint, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(115_000),
-        headers: { 'content-type': 'application/json', accept: 'application/json', 'x-sage-ontop-lane': lane },
+        headers: { 'content-type': 'application/json', accept: 'application/json', 'x-sage-ontop-lane': lane,
+          ...(requestId ? { 'x-sage-request-id': requestId } : {}) },
         body: JSON.stringify({ config, owl: owlBytes.toString('base64'), mapping: mappingTurtle })
       });
       if (!response.ok || response.headers.get('x-sage-ontop-revision') !== revision || !response.body

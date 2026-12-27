@@ -265,6 +265,8 @@ export function configureT8(env, registry, adapter, { store, now = () => new Dat
       return prepared.manifest;
     }),
     execute: input => adapter.execute(input),
+    queryInventory: input => adapter.queryInventory(input),
+    querySupply: input => adapter.querySupply(input),
     queryMetrics: input => {
       if (typeof adapter.queryMetrics !== 'function') fail('TOOL_UNAVAILABLE');
       return safe(() => adapter.queryMetrics(input));

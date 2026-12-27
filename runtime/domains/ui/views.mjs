@@ -68,6 +68,7 @@ const errors = {
   NO_ACTIVE_RELEASE: ['暂无生效口径', '当前业务范围尚无可用的发布。'],
   IDENTITY_UNAVAILABLE: ['暂时无法验证身份', '请稍后重试。'],
   TOOL_UNAVAILABLE: ['暂时无法读取业务数据', '请稍后重试。'],
+  CONVERSATION_BUSY: ['上一条问题仍在处理中', '请稍后重试当前问题。'],
   METRICS_SOURCE_UNAVAILABLE: ['指标数据源当前不可读取', '请联系数据负责人检查来源登记和读取权限。'],
   BAD_REQUEST: ['请求格式有误', '请检查输入后重试。'],
   BODY_TOO_LARGE: ['请求内容过长', '请缩短后重试。'],
@@ -244,25 +245,59 @@ export function detailView(module, domain, record, data, canPreview) {
   }
 }
 
-const numberNames = { shortage: '缺口', demand: '需求', stock: '现有库存', available: '可用量',
-  affected: '缺料组件种数', inspected: '检验批数', passed: '合格批数' };
+const answerNumbers = {
+  shortage: ['缺口', '件'], demand: ['需求', '件'], stock: ['现有库存', '件'], available: ['可用量', '件'],
+  affected: ['缺料组件种数', '种'], inspected: ['检验批数', '批'], passed: ['合格批数', '批']
+};
+
+const applies = value => value === true ? '适用于该日期' : value === false ? '该日期不适用' : null;
+
+function evidenceItem(item) {
+  const qualifications = item.qualifications ?? [];
+  const names = new Map(qualifications.map(qualification => [qualification.supplierId, qualification.supplierName]));
+  const { sop } = item;
+  return el('li', {},
+    item.label && el('h3', {}, item.label),
+    facts([['依据来源', [toolName(item.toolKind), item.toolId].filter(Boolean).join(' · ')],
+      ['工具修订', code(item.revision)], ['数据快照', code(item.snapshotId)], ['数据时点', timestamp(item.dataAsOf)],
+      ['数据源修订', item.source?.revision], ['记录', code(item.recordId)], ['记录数', item.records],
+      ['适用日期', item.businessDate]]),
+    item.bom?.length > 0 && el('section', {}, el('h4', {}, '成品物料清单'), item.bom.map(record =>
+      facts([['成品', record.productName ?? record.productId], ['物料清单记录', record.recordId]]))),
+    qualifications.length > 0 && el('section', {}, el('h4', {}, '供应商资质'), qualifications.map(record =>
+      facts([['供应商', record.supplierName ?? record.supplierId], ['资质记录', record.recordId],
+        ['有效期', record.validFrom + ' 至 ' + record.validTo], ['适用情况', applies(record.applicable)]]))),
+    item.quotes?.length > 0 && el('section', {}, el('h4', {}, '供应商报价'), item.quotes.map(record =>
+      facts([['供应商', names.get(record.supplierId) ?? record.supplierId], ['报价记录', record.recordId],
+        ['报价版本', record.version], ['单价（每件）', [record.price, record.currency].filter(Boolean).join(' ')],
+        ['有效期', record.validFrom + ' 至 ' + record.validTo], ['适用情况', applies(record.applicable)]]))),
+    sop && el('section', {}, el('h4', {}, 'SOP ' + sop.clause + (sop.heading ? ' · ' + sop.heading : '')),
+      facts([['文档', sop.title ?? sop.id], ['文档修订', sop.revision]]),
+      sop.text && el('p', { class: 'citation-text' }, sop.text)));
+}
 
 export function answerView(result, domains) {
   const name = domains.find(domain => domain.id === result.domainId)?.name ?? result.domainId;
   const noRecords = result.status === 'no_records';
-  const rows = Object.entries(result.numbers ?? {}).filter(([key]) => key !== 'unit').map(([key, value]) =>
-    [numberNames[key] ?? key, String(value) + (['stock', 'available', 'demand', 'shortage'].includes(key) ? ' ' + (result.numbers.unit ?? '') : '')]);
+  const view = result.view === 'preview' ? '草稿口径' : '已生效口径';
+  const businessDate = result.businessDate ?? result.evidence?.find(item => item.businessDate)?.businessDate;
+  const rows = Object.entries(answerNumbers).flatMap(([key, [label, unit]]) => {
+    const value = result.numbers?.[key];
+    return typeof value === 'number' ? [[label, value + ' ' + (unit === '件' ? result.numbers.unit ?? unit : unit)]] : [];
+  });
   return el('article', { class: 'answer' },
-    el('div', { class: 'answer-label' }, icon('spark'), noRecords ? '无记录' : '回答', sample(result.mode)),
+    el('div', { class: 'answer-label' }, icon('spark'), noRecords ? '无记录' : '回答',
+      el('span', { class: 'badge' }, view), sample(result.mode)),
     el('p', { class: 'conclusion' }, result.answer),
     el('p', { class: 'answer-meta' }, [name, plantName(result.plant), timestamp(result.dataAsOf)].filter(Boolean).join(' · ')),
+    businessDate && muted('适用日期 ' + businessDate),
     result.effectiveAt && muted('口径生效于 ' + timestamp(result.effectiveAt)),
     expandable('查看依据', rows.length > 0 && facts(rows),
+      facts([['业务域', name], ['工厂', plantName(result.plant)], ['适用日期', businessDate],
+        ['数据时点', timestamp(result.dataAsOf)], ['数据快照', code(result.snapshotId)],
+        [result.view === 'preview' ? '候选修订' : '生效清单', code(result.releaseId)]]),
       result.definition && facts([['指标', measureNames[result.definition.measure] ?? result.definition.measure],
         ['口径', availableBasis[result.definition.availableBasis]]]),
-      result.evidence.map(item => facts([
-      ['依据来源', toolName(item.toolKind) + ' · ' + item.toolId], ['工具修订', code(item.revision)],
-      ['数据快照', code(item.snapshotId)], ['数据时点', timestamp(item.dataAsOf)]
-    ])), result.view === 'preview' && facts([['候选修订', code(result.releaseId)]]),
-    el('small', { class: 'muted' }, '请求 ID ' + result.requestId)));
+      result.evidence?.length > 0 && el('ul', { class: 'answer-evidence' }, result.evidence.map(evidenceItem)),
+      result.requestId && el('small', { class: 'muted' }, '请求 ID ' + result.requestId)));
 }

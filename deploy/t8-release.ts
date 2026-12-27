@@ -76,7 +76,7 @@ export class T8Release extends cdk.Stack {
   }
 }
 
-export function t8ServiceConfig(scope: Construct, role: iam.IRole) {
+export function t8ServiceConfig(scope: Construct, role: iam.IRole, t9AvailableBasis?: string) {
   const stack = cdk.Stack.of(scope);
   const bucket = s3.Bucket.fromBucketName(scope, 'T8ReleaseStore', cdk.Fn.importValue(bucketExport));
   const arn = (service: string, resource: string, resourceName?: string) => stack.formatArn({
@@ -125,7 +125,9 @@ export function t8ServiceConfig(scope: Construct, role: iam.IRole) {
       SAGE_T8_BUCKET: bucket.bucketName,
       SAGE_T8_CUBE_URL: `http://candidate.${namespaceName}:${t7Port}`,
       SAGE_T8_BINDINGS_JSON: JSON.stringify([{
-        domainId: 'replenishment', plant: 'EAST', candidateId: 'ontology', sopId: 't8-release-sop',
+        domainId: 'replenishment', plant: 'EAST', candidateId: 'ontology',
+        sopId: t9AvailableBasis ? 't9-release-sop' : 't8-release-sop',
+        ...(t9AvailableBasis ? { supplySourceId: 'supply-t9-east', availableBasis: t9AvailableBasis } : {}),
       }]),
     },
     ontopEnvironment: {

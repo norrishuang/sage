@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { createQueryRuntime } from './context-runtime.mjs';
+import { supplyMapping, supplyOperation, supplyOwl, supplyQuery } from './t9-supply.mjs';
 import { inventoryQuery } from './t8-prepare-inventory.mjs';
 import { configDigest, ontopVersion } from './t8-prepare-ontop.mjs';
 import { sha256 } from './t6-sample.mjs';
@@ -22,10 +23,13 @@ function send(res, status, body, headers = {}) {
 
 const server = createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/health') return send(res, 200, { status: 'ok' });
-  const [, revision] = req.method === 'POST' && /^\/v1\/revisions\/([a-f0-9]{64})\/inventory$/.exec(req.url) || [];
+  const [, revision, endpoint] = req.method === 'POST' && /^\/v1\/revisions\/([a-f0-9]{64})\/(inventory|supply)$/.exec(req.url) || [];
   if (!revision) return send(res, 404, { status: 'not_found' });
   const lane = req.headers['x-sage-ontop-lane'] ?? 'consume';
   if (!Object.hasOwn(runtimes, lane)) return send(res, 400, { status: 'invalid_lane' });
+  const incomingRequestId = req.headers['x-sage-request-id'];
+  const requestId = typeof incomingRequestId === 'string' && /^[0-9a-f-]{36}$/.test(incomingRequestId)
+    ? incomingRequestId : undefined;
   let checked = false;
   try {
     const chunks = [];
@@ -45,7 +49,10 @@ const server = createServer(async (req, res) => {
       || !/^[a-z_][a-z0-9_]{0,127}$/.test(config.database)
       || !/^[A-Z][A-Z0-9_]*$/.test(config.plant) || !/^[a-z0-9][a-z0-9.-]{0,127}$/.test(config.snapshotId)
       || new Date(config.dataAsOf).toISOString() !== config.dataAsOf) return send(res, 400, { status: 'invalid_revision' });
-    const query = inventoryQuery(config);
+    const supply = endpoint === 'supply';
+    if (supply ? (config.operation !== supplyOperation || !owlBytes.equals(supplyOwl) || mapping !== supplyMapping(config))
+      : config.operation !== 't8-inventory-v1') return send(res, 400, { status: 'invalid_revision' });
+    const query = supply ? supplyQuery(config) : inventoryQuery(config);
     if (sha256(query) !== config.querySha256) return send(res, 400, { status: 'invalid_revision' });
     checked = true;
     const key = lane + '/' + revision;
@@ -57,9 +64,10 @@ const server = createServer(async (req, res) => {
       inFlight.set(key, execution);
     }
     const results = await execution;
+    console.log(JSON.stringify({ event: 'sage.ontop.query', requestId, lane, revision, operation: config.operation }));
     send(res, 200, { revision, engineVersion: ontopVersion, results }, { 'x-sage-ontop-revision': revision });
   } catch {
-    if (checked) console.warn(JSON.stringify({ event: 'sage.t8.ontop_unavailable', lane, revision }));
+    if (checked) console.warn(JSON.stringify({ event: 'sage.t8.ontop_unavailable', requestId, lane, revision }));
     send(res, 503, { status: 'tool_unavailable' });
   }
 });

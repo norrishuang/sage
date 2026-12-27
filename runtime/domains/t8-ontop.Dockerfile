@@ -13,6 +13,6 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
 COPY --from=node /app/node_modules ./node_modules
 COPY runtime/context/runtime.mjs ./context-runtime.mjs
-COPY runtime/domains/t4-aws.mjs runtime/domains/t6-sample.mjs runtime/domains/t8-prepare-inventory.mjs runtime/domains/t8-prepare-ontop.mjs runtime/domains/t8-ontop-server.mjs ./
+COPY runtime/domains/t4-aws.mjs runtime/domains/t6-sample.mjs runtime/domains/t8-prepare-inventory.mjs runtime/domains/t8-prepare-ontop.mjs runtime/domains/t8-ontop-server.mjs runtime/domains/t9-supply.mjs ./
 USER ontop
 ENTRYPOINT ["node", "/app/t8-ontop-server.mjs"]
