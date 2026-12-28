@@ -2,16 +2,16 @@ import * as cdk from 'aws-cdk-lib';
 import { aws_iam as iam, aws_kms as kms, aws_logs as logs, aws_servicediscovery as discovery, custom_resources as cr } from 'aws-cdk-lib';
 import { SageData, SageRuntime } from '../deploy/stacks.js';
 import { SageExtensions } from '../deploy/extensions.js';
-import { DomainService } from '../deploy/domains.js';
+import { WorkbenchService } from '../deploy/workbench.js';
 import { freshDns, freshName } from '../deploy/fresh-config.js';
-import { T4Data, t4ServiceConfig } from '../deploy/t4-data.js';
-import { T5Credentials, t5ServiceConfig } from '../deploy/t5-config.js';
-import { T5Bootstrap } from '../deploy/t5-runtime.js';
-import { T5VocBench } from '../deploy/t5-vocbench.js';
-import { T6Data, t6ServiceEnvironment } from '../deploy/t6-data.js';
-import { T7Metrics, t7SecurityExport, t7ServiceEnvironment } from '../deploy/t7-data.js';
-import { T8Release, t8ServiceConfig } from '../deploy/t8-release.js';
-import { T9Data, t9ServiceConfig } from '../deploy/t9-data.js';
+import { SourcesStack, sourcesServiceConfig } from '../deploy/sources.js';
+import { VocBenchIdentitiesStack, ontologyServiceConfig } from '../deploy/vocbench-identities.js';
+import { VocBenchInitializationStack } from '../deploy/workbench-image.js';
+import { VocBenchStack } from '../deploy/vocbench.js';
+import { QualityStack, qualityServiceEnvironment } from '../deploy/quality.js';
+import { MetricsStack, metricsSecurityExport, metricsServiceEnvironment } from '../deploy/metrics.js';
+import { ReleaseStack, releaseServiceConfig } from '../deploy/release.js';
+import { SupplyStack, askServiceConfig } from '../deploy/supply.js';
 
 const app = new cdk.App();
 const namespace = app.node.tryGetContext('sageFreshNamespace');
@@ -47,10 +47,10 @@ const data = new SageData(app, stackId('Data'), { env });
 const runtime = new SageRuntime(app, stackId('Runtime'), { env }, data);
 cdk.Tags.of(app).add('SageFreshNamespace', namespace);
 const extensions = new SageExtensions(app, stackId('Rdf4j'), { env }, data, runtime);
-const sources = new T4Data(app, stackId('Sources'), { env });
-const credentials = new T5Credentials(app, stackId('VocBenchCredentials'), { env });
-const quality = new T6Data(app, stackId('Quality'), { env });
-const supply = new T9Data(app, stackId('Supply'), { env });
+const sources = new SourcesStack(app, stackId('Sources'), { env });
+const credentials = new VocBenchIdentitiesStack(app, stackId('VocBenchCredentials'), { env });
+const quality = new QualityStack(app, stackId('Quality'), { env });
+const supply = new SupplyStack(app, stackId('Supply'), { env });
 quality.addDependency(sources);
 supply.addDependency(sources);
 
@@ -60,15 +60,15 @@ const network = {
   clusterName: runtime.cluster.clusterName, domainsSecurityGroupId: runtime.workbenchSecurity!.securityGroupId,
   connectorSecurityGroupId: runtime.sessionSecurity!.securityGroupId,
 };
-const vocbench = new T5VocBench(app, stackId('VocBench'), {
+const vocbench = new VocBenchStack(app, stackId('VocBench'), {
   env, vpcId: network.vpcId, clusterName: network.clusterName,
   zones: network.availabilityZones, subnetIds: network.privateSubnetIds,
   domainsSecurityGroup: network.domainsSecurityGroupId,
   connectorSecurityGroup: network.connectorSecurityGroupId,
 });
-const metrics = new T7Metrics(app, stackId('Metrics'), { env, ...network });
+const metrics = new MetricsStack(app, stackId('Metrics'), { env, ...network });
 metrics.addDependency(sources);
-const release = new T8Release(app, stackId('Release'), {
+const release = new ReleaseStack(app, stackId('Release'), {
   env, privateSubnetIds: network.privateSubnetIds, clusterName: network.clusterName,
   cubeTaskDefinitionArn: metrics.taskDefinitionArn, cubeNamespaceId: metrics.namespaceId, candidateCubeEnabled: true,
 });
@@ -81,7 +81,7 @@ const bootstrapFlag = {
   reconcile: 'SAGE_T5_ST_BOOTSTRAP_RECONCILE',
 }[bootstrapMode];
 if (!bootstrapFlag) throw new Error('Select new-instance or reconcile for VocBench bootstrap.');
-const bootstrap = new T5Bootstrap(app, stackId('VocBenchBootstrap'), {
+const bootstrap = new VocBenchInitializationStack(app, stackId('VocBenchBootstrap'), {
   env, vpcId: network.vpcId, zones: network.availabilityZones, issuer,
   vocbenchSecurityGroup: vocbench.securityGroup.securityGroupId,
   invocation: invocationId ? { id: invocationId, flag: bootstrapFlag,
@@ -93,20 +93,20 @@ bootstrap.addDependency(credentials);
 // the standalone Workbench deployment provides the real public signing keys.
 const jwks = process.env.SAGE_OIDC_JWKS_JSON ?? '{"keys":[]}';
 const stack = new cdk.Stack(app, stackId('Workbench'), { env });
-const t4 = t4ServiceConfig(stack, true, true, true);
+const t4 = sourcesServiceConfig(stack, true, true, true);
 const namespaceResource = new discovery.PrivateDnsNamespace(stack, 'Namespace', {
   name: freshDns(stack, 'domains.sage.internal'), vpc: runtime.vpc,
 });
-const domains = new DomainService(stack, 'Domains', {
+const domains = new WorkbenchService(stack, 'Domains', {
   cluster: runtime.cluster, subnets: { subnets: runtime.vpc.privateSubnets }, namespace: namespaceResource,
   connectorSecurityGroupId: network.connectorSecurityGroupId, workbenchSecurity: runtime.workbenchSecurity,
-  oidc: { mode: 'test', issuer, audience, jwks }, t4,
-  t5: t5ServiceConfig(stack, issuer, t4.taskRole),
-  t6: { taskEnvironment: t6ServiceEnvironment(stack), rdf4jSecurityGroupId: extensions.securityGroup.securityGroupId },
-  t7: { taskEnvironment: t7ServiceEnvironment(stack),
-    cubeSecurityGroupId: cdk.Fn.importValue(freshName(stack, t7SecurityExport)) },
-  t8: t8ServiceConfig(stack, t4.taskRole, 'stock'),
-  t9: t9ServiceConfig(stack, t4.taskRole, runtime.contextAgent!.arn, 'WEB', 'active'),
+  oidc: { mode: 'test', issuer, audience, jwks }, sources: t4,
+  ontology: ontologyServiceConfig(stack, issuer, t4.taskRole),
+  quality: { taskEnvironment: qualityServiceEnvironment(stack), rdf4jSecurityGroupId: extensions.securityGroup.securityGroupId },
+  metrics: { taskEnvironment: metricsServiceEnvironment(stack),
+    cubeSecurityGroupId: cdk.Fn.importValue(freshName(stack, metricsSecurityExport)) },
+  release: releaseServiceConfig(stack, t4.taskRole, 'stock'),
+  ask: askServiceConfig(stack, t4.taskRole, runtime.contextAgent!.arn, 'WEB', 'active'),
 });
 for (const dependency of [identity, sources, credentials, quality, supply, metrics, release, bootstrap]) {
   stack.addDependency(dependency);

@@ -1,0 +1,6 @@
+node_modules/
+**/*.test.mjs
+Dockerfile
+ontop/Dockerfile
+.env*
+**/.env*

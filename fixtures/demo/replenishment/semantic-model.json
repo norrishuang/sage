@@ -1,0 +1,238 @@
+{
+  "schemaVersion": "sage.semantic/v1",
+  "domain": {
+    "id": "replenishment",
+    "name": "补货",
+    "description": "制造工厂未来七天的组件缺料排查、受影响成品识别和备选供应商筛选。演示数据覆盖华东和华南两个工厂。",
+    "aliases": ["补货", "缺料", "缺口", "库存", "供应商", "报价", "replenishment", "shortage", "inventory"]
+  },
+  "scopes": [
+    { "id": "plant", "label": "工厂", "description": "按工厂授权数据行。取值为工厂编码，例如 EAST、SOUTH。" }
+  ],
+  "sources": [
+    {
+      "id": "inventory-snapshot",
+      "kind": "glue-table",
+      "database": "sage_demo",
+      "table": "inventory_snapshot",
+      "description": "各工厂组件在快照时点的可用库存与未来七天净需求。",
+      "grain": "每个工厂、组件、快照时点一行。",
+      "rowScopes": { "plant": "plant_id" },
+      "origin": "human",
+      "columns": [
+        { "name": "inventory_snapshot_id", "type": "string", "role": "identifier", "description": "库存快照记录编号。" },
+        { "name": "plant_id", "type": "string", "role": "dimension", "description": "工厂编码。", "synonyms": ["工厂", "厂"], "sampleValues": ["EAST", "SOUTH"] },
+        { "name": "plant_name", "type": "string", "role": "attribute", "description": "工厂名称。", "sampleValues": ["华东工厂", "华南工厂"] },
+        { "name": "component_id", "type": "string", "role": "dimension", "description": "组件编码。", "synonyms": ["物料", "零件"], "sampleValues": ["A", "B"] },
+        { "name": "component_name", "type": "string", "role": "attribute", "description": "组件名称。" },
+        { "name": "snapshot_at_utc", "type": "timestamp", "role": "time", "description": "库存快照的 UTC 时点。取最新快照时使用 MAX(snapshot_at_utc)。" },
+        { "name": "available_units", "type": "int", "role": "measure", "unit": "件", "description": "快照时点的可用库存。", "synonyms": ["在库", "存货", "可用库存"] },
+        { "name": "net_demand_7d_units", "type": "int", "role": "measure", "unit": "件", "description": "未来七天净需求。", "synonyms": ["七天需求", "净需求"] }
+      ]
+    },
+    {
+      "id": "bill-of-materials",
+      "kind": "glue-table",
+      "database": "sage_demo",
+      "table": "bill_of_materials",
+      "description": "工厂内组件与成品的用料关系。",
+      "grain": "每个工厂、组件、成品一行。",
+      "rowScopes": { "plant": "plant_id" },
+      "origin": "human",
+      "columns": [
+        { "name": "bom_entry_id", "type": "string", "role": "identifier", "description": "物料清单条目编号。" },
+        { "name": "plant_id", "type": "string", "role": "dimension", "description": "工厂编码。" },
+        { "name": "component_id", "type": "string", "role": "dimension", "description": "组件编码。" },
+        { "name": "product_id", "type": "string", "role": "dimension", "description": "成品编码。", "synonyms": ["成品", "产品"] },
+        { "name": "product_name", "type": "string", "role": "attribute", "description": "成品名称。" }
+      ]
+    },
+    {
+      "id": "supplier-qualification",
+      "kind": "glue-table",
+      "database": "sage_demo",
+      "table": "supplier_qualification",
+      "description": "供应商对工厂和组件的供货资质及有效期。起止日期均包含在有效期内。",
+      "grain": "每个工厂、组件、供应商、资质期间一行。",
+      "rowScopes": { "plant": "plant_id" },
+      "origin": "human",
+      "columns": [
+        { "name": "supplier_qualification_id", "type": "string", "role": "identifier", "description": "资质记录编号。" },
+        { "name": "plant_id", "type": "string", "role": "dimension", "description": "工厂编码。" },
+        { "name": "component_id", "type": "string", "role": "dimension", "description": "组件编码。" },
+        { "name": "supplier_id", "type": "string", "role": "dimension", "description": "供应商编码。", "synonyms": ["供应商"] },
+        { "name": "supplier_name", "type": "string", "role": "attribute", "description": "供应商名称。" },
+        { "name": "valid_from", "type": "date", "role": "time", "description": "资质生效日期，含当天。" },
+        { "name": "valid_to", "type": "date", "role": "time", "description": "资质失效日期，含当天。" }
+      ]
+    },
+    {
+      "id": "supplier-quote",
+      "kind": "glue-table",
+      "database": "sage_demo",
+      "table": "supplier_quote",
+      "description": "供应商对工厂和组件的报价及版本。仅有报价不代表具备资质。",
+      "grain": "每个工厂、组件、供应商、报价版本一行。",
+      "rowScopes": { "plant": "plant_id" },
+      "origin": "human",
+      "columns": [
+        { "name": "supplier_quote_id", "type": "string", "role": "identifier", "description": "报价编号。", "synonyms": ["报价单"] },
+        { "name": "plant_id", "type": "string", "role": "dimension", "description": "工厂编码。" },
+        { "name": "component_id", "type": "string", "role": "dimension", "description": "组件编码。" },
+        { "name": "supplier_id", "type": "string", "role": "dimension", "description": "供应商编码。" },
+        { "name": "quote_version", "type": "string", "role": "attribute", "description": "报价版本。" },
+        { "name": "unit_price_cny", "type": "decimal(10,2)", "role": "measure", "unit": "元", "description": "含税单价，人民币元。", "synonyms": ["单价", "价格"] }
+      ]
+    }
+  ],
+  "concepts": [
+    {
+      "id": "InventoryPosition",
+      "label": "组件库存头寸",
+      "description": "某工厂某组件在快照时点的库存与七天净需求。缺口为 max(0, 净需求 − 可用库存)。",
+      "synonyms": ["库存", "缺料", "组件"],
+      "source": "inventory-snapshot",
+      "key": ["inventory_snapshot_id"],
+      "labelColumn": "component_name",
+      "properties": [
+        { "id": "plant", "label": "工厂", "column": "plant_id" },
+        { "id": "component", "label": "组件", "column": "component_id" },
+        { "id": "snapshotAt", "label": "快照时点", "column": "snapshot_at_utc" },
+        { "id": "availableUnits", "label": "可用库存", "column": "available_units" },
+        { "id": "netDemand7d", "label": "七天净需求", "column": "net_demand_7d_units" }
+      ],
+      "origin": "human"
+    },
+    {
+      "id": "BomEntry",
+      "label": "物料清单条目",
+      "description": "组件用于哪个成品。按工厂和组件共同匹配。",
+      "synonyms": ["物料清单", "BOM", "受影响成品"],
+      "source": "bill-of-materials",
+      "key": ["bom_entry_id"],
+      "labelColumn": "product_name",
+      "properties": [
+        { "id": "product", "label": "成品", "column": "product_id" }
+      ],
+      "origin": "human"
+    },
+    {
+      "id": "SupplierQualification",
+      "label": "供应商资质",
+      "description": "供应商在有效期内可为工厂供应组件。业务日期落在起止日期之间才视为有效。",
+      "synonyms": ["资质", "合格供应商"],
+      "source": "supplier-qualification",
+      "key": ["supplier_qualification_id"],
+      "labelColumn": "supplier_name",
+      "properties": [
+        { "id": "supplier", "label": "供应商", "column": "supplier_id" },
+        { "id": "validFrom", "label": "生效日期", "column": "valid_from" },
+        { "id": "validTo", "label": "失效日期", "column": "valid_to" }
+      ],
+      "origin": "human"
+    },
+    {
+      "id": "SupplierQuote",
+      "label": "供应商报价",
+      "synonyms": ["报价"],
+      "source": "supplier-quote",
+      "key": ["supplier_quote_id"],
+      "properties": [
+        { "id": "quoteVersion", "label": "报价版本", "column": "quote_version" },
+        { "id": "unitPrice", "label": "单价", "column": "unit_price_cny" }
+      ],
+      "origin": "human"
+    }
+  ],
+  "relationships": [
+    {
+      "id": "usedInProduct",
+      "label": "用于成品",
+      "from": "InventoryPosition",
+      "to": "BomEntry",
+      "cardinality": "one-to-many",
+      "join": [{ "from": "plant_id", "to": "plant_id" }, { "from": "component_id", "to": "component_id" }],
+      "origin": "human"
+    },
+    {
+      "id": "qualifiedSupplier",
+      "label": "具备资质的供应商",
+      "from": "InventoryPosition",
+      "to": "SupplierQualification",
+      "cardinality": "one-to-many",
+      "join": [{ "from": "plant_id", "to": "plant_id" }, { "from": "component_id", "to": "component_id" }],
+      "origin": "human"
+    },
+    {
+      "id": "quotedBy",
+      "label": "报价",
+      "description": "同一工厂、组件和供应商的报价。先确认资质，再比较报价。",
+      "from": "SupplierQualification",
+      "to": "SupplierQuote",
+      "cardinality": "one-to-many",
+      "join": [
+        { "from": "plant_id", "to": "plant_id" },
+        { "from": "component_id", "to": "component_id" },
+        { "from": "supplier_id", "to": "supplier_id" }
+      ],
+      "origin": "human"
+    }
+  ],
+  "metrics": [
+    {
+      "id": "shortageUnits",
+      "label": "缺口件数",
+      "description": "逐组件计算 max(0, 七天净需求 − 可用库存) 后求和。缺口为零与没有记录是两种不同情况。",
+      "synonyms": ["缺多少", "缺口", "短缺数量"],
+      "source": "inventory-snapshot",
+      "expression": "SUM(GREATEST(net_demand_7d_units - available_units, 0))",
+      "dimensions": ["plant_id", "component_id", "snapshot_at_utc"],
+      "unit": "件",
+      "origin": "human"
+    },
+    {
+      "id": "shortComponentCount",
+      "label": "短缺组件数",
+      "description": "缺口大于零的组件个数。",
+      "synonyms": ["缺几种", "几种组件"],
+      "source": "inventory-snapshot",
+      "expression": "COUNT_IF(net_demand_7d_units > available_units)",
+      "dimensions": ["plant_id", "snapshot_at_utc"],
+      "unit": "种",
+      "origin": "human"
+    }
+  ],
+  "verifiedQueries": [
+    {
+      "id": "plant-shortage-summary",
+      "question": "华东工厂最新快照下未来七天缺多少件、涉及几种组件？",
+      "sources": ["inventory-snapshot"],
+      "metrics": ["shortageUnits", "shortComponentCount"],
+      "sql": "SELECT plant_id, MAX(snapshot_at_utc) AS snapshot_at_utc, SUM(GREATEST(net_demand_7d_units - available_units, 0)) AS shortage_units, COUNT_IF(net_demand_7d_units > available_units) AS short_component_count FROM \"sage_demo\".\"inventory_snapshot\" WHERE plant_id = 'EAST' AND snapshot_at_utc = (SELECT MAX(snapshot_at_utc) FROM \"sage_demo\".\"inventory_snapshot\" WHERE plant_id = 'EAST') GROUP BY plant_id",
+      "origin": "human"
+    },
+    {
+      "id": "short-component-suppliers",
+      "question": "华东工厂短缺组件有哪些在 2026-06-15 有效的备选供应商及报价？",
+      "description": "按 SOP 4.2 先过滤有效资质，再关联报价。",
+      "sources": ["inventory-snapshot", "supplier-qualification", "supplier-quote"],
+      "sql": "SELECT i.component_id, i.net_demand_7d_units - i.available_units AS shortage_units, q.supplier_id, q.supplier_name, p.supplier_quote_id, p.quote_version, p.unit_price_cny FROM \"sage_demo\".\"inventory_snapshot\" i JOIN \"sage_demo\".\"supplier_qualification\" q ON q.plant_id = i.plant_id AND q.component_id = i.component_id AND DATE '2026-06-15' BETWEEN q.valid_from AND q.valid_to LEFT JOIN \"sage_demo\".\"supplier_quote\" p ON p.plant_id = q.plant_id AND p.component_id = q.component_id AND p.supplier_id = q.supplier_id WHERE i.plant_id = 'EAST' AND i.net_demand_7d_units > i.available_units ORDER BY i.component_id, p.unit_price_cny",
+      "origin": "human"
+    }
+  ],
+  "documents": [
+    {
+      "id": "expedited-replenishment",
+      "kind": "sop",
+      "title": "加急补货 SOP",
+      "version": "1.0",
+      "uri": "sop/expedited-replenishment.txt",
+      "concepts": ["InventoryPosition", "BomEntry", "SupplierQualification", "SupplierQuote"],
+      "sections": [
+        { "id": "3.1", "title": "判定短缺", "summary": "逐组件计算 max(0, 七天净需求 − 可用库存)，仅缺口大于零的组件列为短缺项；按工厂和组件匹配物料清单列出受影响成品。" },
+        { "id": "4.1", "title": "匹配资质和报价", "summary": "按工厂、组件和供应商匹配资质与报价，记录报价版本。" },
+        { "id": "4.2", "title": "资质有效性", "summary": "备选供应商必须在业务日期具有有效资质，起止日期均包含；仅有报价不能证明资质；缺少资质记录或日期的标为待核实。" }
+      ]
+    }
+  ]
+}

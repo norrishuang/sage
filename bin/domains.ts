@@ -1,12 +1,12 @@
 import * as cdk from 'aws-cdk-lib';
 import { aws_ec2 as ec2, aws_ecs as ecs, aws_iam as iam, aws_kms as kms, aws_servicediscovery as discovery } from 'aws-cdk-lib';
-import { T4Data, t4ServiceConfig } from '../deploy/t4-data.js';
-import { DomainService, type OidcConfiguration } from '../deploy/domains.js';
-import { t5ServiceConfig } from '../deploy/t5-config.js';
-import { T6Data, t6ServiceEnvironment } from '../deploy/t6-data.js';
-import { t7SecurityExport, t7ServiceEnvironment } from '../deploy/t7-data.js';
-import { T8Release, t8ServiceConfig } from '../deploy/t8-release.js';
-import { T9Data, t9ServiceConfig } from '../deploy/t9-data.js';
+import { SourcesStack, sourcesServiceConfig } from '../deploy/sources.js';
+import { WorkbenchService, type OidcConfiguration } from '../deploy/workbench.js';
+import { ontologyServiceConfig } from '../deploy/vocbench-identities.js';
+import { QualityStack, qualityServiceEnvironment } from '../deploy/quality.js';
+import { metricsSecurityExport, metricsServiceEnvironment } from '../deploy/metrics.js';
+import { ReleaseStack, releaseServiceConfig } from '../deploy/release.js';
+import { SupplyStack, askServiceConfig } from '../deploy/supply.js';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -43,16 +43,16 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   }));
   new cdk.CfnOutput(signing, 'SigningKeyArn', { value: key.keyArn });
 } else if (t4Mode === 'fixture') {
-  new T4Data(app, 'SageT4Data', { env });
+  new SourcesStack(app, 'SageT4Data', { env });
 } else if (t6Mode === 'fixture') {
   if (region !== 'cn-northwest-1') throw new Error('The T6 fixture requires Ningxia.');
-  new T6Data(app, 'SageT6Data', { env, terminationProtection: true });
+  new QualityStack(app, 'SageT6Data', { env, terminationProtection: true });
 } else if (t9Mode === 'fixture') {
   if (region !== 'cn-northwest-1') throw new Error('The T9 fixture requires Ningxia.');
-  new T9Data(app, 'SageT9Data', { env, terminationProtection: true });
+  new SupplyStack(app, 'SageT9Data', { env, terminationProtection: true });
 } else if (app.node.tryGetContext('domainsT8') === 'infra') {
   if (region !== 'cn-northwest-1') throw new Error('The T8 fixture requires Ningxia.');
-  new T8Release(app, 'SageT8', {
+  new ReleaseStack(app, 'SageT8', {
     env, terminationProtection: true,
     privateSubnetIds: required('SAGE_T2_SUBNETS').split(','), clusterName: required('SAGE_T2_CLUSTER'),
     cubeTaskDefinitionArn: required('SAGE_T8_CUBE_TASK'),
@@ -64,7 +64,7 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   if (t9Mode && t9Mode !== 'candidate' && t9Mode !== 'active') {
     throw new Error('domainsT9 must be fixture, candidate or active.');
   }
-  const t4 = t4Mode === 'true' ? t4ServiceConfig(stack, t6Mode === 'true', enableT7, Boolean(t9Mode)) : undefined;
+  const t4 = t4Mode === 'true' ? sourcesServiceConfig(stack, t6Mode === 'true', enableT7, Boolean(t9Mode)) : undefined;
   const vpc = ec2.Vpc.fromVpcAttributes(stack, 'Vpc', {
     vpcId: required('SAGE_T2_VPC_ID'),
     availabilityZones: required('SAGE_T2_AZS').split(','),
@@ -90,18 +90,18 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   if (enableT5 && (!t4 || mode !== 'test' || region !== 'cn-northwest-1')) {
     throw new Error('The T5 Ningxia fixture requires T4 and isolated OIDC test mode.');
   }
-  const t5 = enableT5 && t4 ? t5ServiceConfig(stack, issuer, t4.taskRole) : undefined;
+  const t5 = enableT5 && t4 ? ontologyServiceConfig(stack, issuer, t4.taskRole) : undefined;
   if (t6Mode === 'true' && !t5) throw new Error('The T6 Ningxia fixture requires T4 and T5.');
   const t6 = t6Mode === 'true' ? {
-    taskEnvironment: t6ServiceEnvironment(),
+    taskEnvironment: qualityServiceEnvironment(),
     rdf4jSecurityGroupId: required('SAGE_T6_RDF4J_SG'),
   } : undefined;
   if (enableT7 && (!t6 || region !== 'cn-northwest-1')) {
     throw new Error('The T7 Ningxia fixture requires the T4 through T6 service configuration.');
   }
   const t7 = enableT7 ? {
-    taskEnvironment: t7ServiceEnvironment(),
-    cubeSecurityGroupId: cdk.Fn.importValue(t7SecurityExport),
+    taskEnvironment: metricsServiceEnvironment(),
+    cubeSecurityGroupId: cdk.Fn.importValue(metricsSecurityExport),
   } : undefined;
   const enableT8 = app.node.tryGetContext('domainsT8') === 'true';
   if (enableT8 && (!t4 || !t7)) throw new Error('T8 requires the T4 through T7 Ningxia service configuration.');
@@ -109,14 +109,14 @@ if (app.node.tryGetContext('domainsSigningKey') === 'true') {
   if (t9Mode && !['stock', 'stock-and-scheduled-receipts'].includes(t9Basis)) {
     throw new Error('t9AvailableBasis must be stock or stock-and-scheduled-receipts.');
   }
-  const t8 = enableT8 && t4 ? t8ServiceConfig(stack, t4.taskRole, t9Mode ? t9Basis : undefined) : undefined;
+  const t8 = enableT8 && t4 ? releaseServiceConfig(stack, t4.taskRole, t9Mode ? t9Basis : undefined) : undefined;
   if (t9Mode && (!t8 || !t4 || region !== 'cn-northwest-1')) {
     throw new Error('T9 requires the T4 through T8 Ningxia service configuration.');
   }
-  const t9 = t9Mode && t4 ? t9ServiceConfig(stack, t4.taskRole,
+  const t9 = t9Mode && t4 ? askServiceConfig(stack, t4.taskRole,
     required('SAGE_AGENTCORE_ARN'), required('SAGE_AGENTCORE_QUALIFIER'), t9Mode) : undefined;
-  const domains = new DomainService(stack, 'Domains', {
-    cluster, namespace, oidc, t4, t5, t6, t7, t8, t9,
+  const domains = new WorkbenchService(stack, 'Domains', {
+    cluster, namespace, oidc, sources: t4, ontology: t5, quality: t6, metrics: t7, release: t8, ask: t9,
     subnets: { subnets },
     connectorSecurityGroupId: required('SAGE_T2_CONNECTOR_SG'),
   });

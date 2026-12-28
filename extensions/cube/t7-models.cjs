@@ -57,7 +57,7 @@ function model(available) {
 }
 
 function loadModels() {
-  const manifests = join(__dirname, '../../runtime/domains/manifests');
+  const manifests = join(__dirname, '../../runtime/workbench/manifests');
   const load = file => JSON.parse(readFileSync(join(manifests, file + '.json')));
   const fixtures = load('artifact-fixtures');
   const availableSql = {

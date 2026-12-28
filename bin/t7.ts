@@ -1,5 +1,5 @@
 import * as cdk from 'aws-cdk-lib';
-import { T7Metrics } from '../deploy/t7-data.js';
+import { MetricsStack } from '../deploy/metrics.js';
 
 function required(name: string) {
   const value = process.env[name];
@@ -13,7 +13,7 @@ if (region !== 'cn-northwest-1' || !/^sha256:[a-f0-9]{64}$/.test(imageDigest)) {
   throw new Error('Use the Ningxia environment and a digest-pinned Cube 1.8.47 image');
 }
 const app = new cdk.App();
-new T7Metrics(app, 'SageT7Metrics', {
+new MetricsStack(app, 'SageT7Metrics', {
   env: { account: required('SAGE_T7_ACCOUNT'), region },
   terminationProtection: true,
   vpcId: required('SAGE_T7_VPC'),

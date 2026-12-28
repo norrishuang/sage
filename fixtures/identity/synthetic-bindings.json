@@ -1,0 +1,13 @@
+{
+  "planner-east": [{"role": "planner", "domainId": "replenishment", "plants": ["EAST"]}],
+  "bi-east": [{"role": "bi_reader", "domainId": "replenishment", "plants": ["EAST"]}],
+  "metric-owner-east": [{"role": "metric_owner", "domainId": "replenishment", "plants": ["EAST"]}],
+  "planner-south": [{"role": "planner", "domainId": "quality", "plants": ["SOUTH"]}],
+  "editor-east": [{"role": "editor", "domainId": "replenishment", "plants": ["EAST"]}],
+  "data-owner-east": [{"role": "data_owner", "domainId": "replenishment", "plants": ["EAST"]}],
+  "reviewer-east": [{"role": "reviewer", "domainId": "replenishment", "plants": ["EAST"]}],
+  "quality-owner-east": [{"role": "quality_owner", "domainId": "replenishment", "plants": ["EAST"]}],
+  "quality-owner-south": [{"role": "quality_owner", "domainId": "quality", "plants": ["SOUTH"]}],
+  "publisher-east": [{"role": "publisher", "domainId": "replenishment", "plants": ["EAST"]}],
+  "admin": [{"role": "admin", "domainId": "replenishment", "plants": ["EAST", "SOUTH"]}, {"role": "admin", "domainId": "quality", "plants": ["SOUTH"]}]
+}

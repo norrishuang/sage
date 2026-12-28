@@ -275,12 +275,12 @@ export class SageRuntime extends cdk.Stack {
           directory: root, file: 'runtime/agent/Dockerfile.context', ignoreMode: cdk.IgnoreMode.DOCKER,
           exclude: [
             ...readdirSync(root).filter(entry => entry !== 'runtime'),
-            'runtime/*', '!runtime/agent', '!runtime/domains',
+            'runtime/*', '!runtime/agent', '!runtime/workbench',
             'runtime/agent/*', '!runtime/agent/Dockerfile.context', '!runtime/agent/package.json',
             '!runtime/agent/package-lock.json', '!runtime/agent/agent.mjs', '!runtime/agent/context-agent.mjs',
             '!runtime/agent/governed.mjs', '!runtime/agent/index.html', '!runtime/agent/queries',
             '!runtime/agent/expedited-replenishment-sop.txt',
-            'runtime/domains/*', '!runtime/domains/t9-result.mjs',
+            'runtime/workbench/*', '!runtime/workbench/ask', 'runtime/workbench/ask/*', '!runtime/workbench/ask/result.mjs',
           ],
         } : {
           directory: fileURLToPath(new URL('../runtime/agent/', import.meta.url)),

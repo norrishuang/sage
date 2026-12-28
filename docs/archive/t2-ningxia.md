@@ -54,7 +54,7 @@ node scripts/trace-t2.mjs .sage-local/t2-smoke.jsonl "$sage_t2_log_group" > .sag
 
 ECS 任务 `e50e713690c74e2a8f4ea717aa5cc9cc` 为 `RUNNING/HEALTHY`，任务定义 `SageDomainsTask5662A8EF:1`，镜像摘要 `sha256:623046703e96870401c43acb54d6d5d8fa5df6ac12ec0f11f806bef65febbecb`。ECS 部署状态为 `COMPLETED`，运行 1 个实例。任务使用私网子网，公有 IP 分配为 `DISABLED`。CloudFormation 于 21:32:59 到达 `CREATE_COMPLETE`。
 
-华东正式补货为 40 件，华南质量为 20 批受检、18 批合格。草稿预览为 0 件，正式补货仍绑定生效修订。两个生效清单与一个草稿清单通过 Schema 和摘要校验。补货清单含 T1 的 VocBench 封存修订、RDF4J SHACL 范围与 Cube 模型摘要。获得评审或发布权限的两个写入请求抵达契约接口并返回 `501 NOT_IMPLEMENTED`。 [VocBench](../t1-vocbench.md) · [RDF4J](../t1-rdf4j.md) · [Cube](../t1-cube.md)
+华东正式补货为 40 件，华南质量为 20 批受检、18 批合格。草稿预览为 0 件，正式补货仍绑定生效修订。两个生效清单与一个草稿清单通过 Schema 和摘要校验。补货清单含 T1 的 VocBench 封存修订、RDF4J SHACL 范围与 Cube 模型摘要。获得评审或发布权限的两个写入请求抵达契约接口并返回 `501 NOT_IMPLEMENTED`。 [VocBench](t1-vocbench.md) · [RDF4J](t1-rdf4j.md) · [Cube](t1-cube.md)
 
 | 场景 | 实测请求 | HTTP | 错误码 | 请求 ID |
 | --- | --- | --- | --- | --- |

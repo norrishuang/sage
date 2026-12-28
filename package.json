@@ -6,7 +6,8 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "build": "tsc --noEmit",
-    "test": "node --test runtime/agent/agent.test.mjs",
+    "test": "node --test test/ && cd runtime/agent && node --test && cd ../workbench && node --test",
+    "check": "npm run build && npm test",
     "synth": "bash scripts/deploy.sh synth",
     "diff": "bash scripts/deploy.sh diff",
     "deploy": "bash scripts/deploy.sh deploy",

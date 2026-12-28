@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Agent, fetch } from 'undici';
-import { runReleaseTurn } from '../domains/t9-result.mjs';
+import { runReleaseTurn } from '../workbench/ask/result.mjs';
 import { planTurn, renderTurn } from './governed.mjs';
 
 const endpoint = process.env.SAGE_CONTEXT_MCP_URL && new URL(process.env.SAGE_CONTEXT_MCP_URL);

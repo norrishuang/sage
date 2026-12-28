@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chinaAws, withTunnel } from './t4-tunnel.mjs';
 import { signTestIdentity, signerKeyArn } from './t2-identity.mjs';
-import { inventoryExample } from '../runtime/domains/t8-prepare-inventory.mjs';
+import { inventoryExample } from '../runtime/workbench/release/inventory.mjs';
 
 const [action = 'status', operationId, preparationId, version] = process.argv.slice(2);
 const actions = ['status', 'seed', 'validate', 'prepare', 'approve', 'change', 'stale',

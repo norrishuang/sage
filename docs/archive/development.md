@@ -144,7 +144,7 @@ npx cdk --app 'npx tsx bin/sage.ts' synth SageData SageRuntime -c sessionAccess=
 
 | 阶段 | 记录 |
 | --- | --- |
-| T1 扩展验证 | [VocBench](../t1-vocbench.md) · [RDF4J](../t1-rdf4j.md) · [Cube](../t1-cube.md) |
+| T1 扩展验证 | [VocBench](t1-vocbench.md) · [RDF4J](t1-rdf4j.md) · [Cube](t1-cube.md) |
 | T2 企业身份与 API | [部署](t2-ningxia.md) · [契约](t2-contract.md) |
 | T3 工作台 | [部署](t3-ningxia.md) · [界面](t3-ui.md) |
 | T4 Glue 与 SOP | [部署](t4-ningxia.md) · [契约](t4-contract.md) |

@@ -1,0 +1,14 @@
+*
+!runtime/
+!runtime/workbench/
+!runtime/workbench/**
+runtime/workbench/node_modules/
+runtime/workbench/**/*.test.mjs
+runtime/workbench/Dockerfile
+runtime/workbench/ontop/Dockerfile
+!deploy/
+!deploy/workbench-image/
+!deploy/workbench-image/**
+!extensions/
+!extensions/vocbench/
+!extensions/vocbench/t5-bootstrap.mjs

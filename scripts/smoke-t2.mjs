@@ -1,4 +1,4 @@
-import { checkManifest } from '../runtime/domains/registry.mjs';
+import { checkManifest } from '../runtime/workbench/release/registry.mjs';
 import { issuer, signerKeyArn, signTestIdentity } from './t2-identity.mjs';
 
 const base = new URL(process.argv[2] ?? 'http://127.0.0.1:8084');
