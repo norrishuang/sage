@@ -266,6 +266,35 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     return iri;
   }
 
+  // Everything a revision must pass before agents can use it.
+  async function prepareApproval(domainId, revision) {
+    await verifyQueries(domainId, revision);
+    // Lake Formation must enforce the new revision's tables and scopes before agents can use it.
+    const access = syncAccess ? await applyAccessSync(domainId, revision) : null;
+    return { access, graph: await approveGraph(domainId, revision) };
+  }
+  const approval = (revision, actor, at, { access, graph }) => ({ revision, approvedBy: actor, approvedAt: at, graphIri: graph,
+    ...(access ? { access } : {}) });
+
+  // Approves the first revision of a domain without a reviewer. An approved revision is never replaced.
+  async function bootstrap({ domainId, model, actor, event }) {
+    domainOf(domainId);
+    const { approved } = await read(domainId);
+    if (approved) return { installed: false, approved };
+    const revision = await putModel(domainId, model);
+    const prepared = await prepareApproval(domainId, revision);
+    let installed;
+    const state = await update(domainId, state => {
+      installed = !state.approved;
+      if (!installed) return undefined;
+      const at = now().toISOString();
+      state.approved = approval(revision, actor, at, prepared);
+      state.history.push({ event, revision, actor, at });
+      return state;
+    });
+    return { installed, approved: state.approved };
+  }
+
   const actions = {
     async 'semantic.state'({ domainId }) {
       const state = await read(domainId);
@@ -350,16 +379,12 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       };
       const first = check(await read(domainId));
       if (first.previous) return first.previous;
-      if (decision === 'approve') await verifyQueries(domainId, revision);
-      // Lake Formation must enforce the new revision's tables and scopes before agents can use it.
-      const access = decision === 'approve' && syncAccess ? await applyAccessSync(domainId, revision) : null;
-      const graph = decision === 'approve' ? await approveGraph(domainId, revision) : null;
+      const prepared = decision === 'approve' ? await prepareApproval(domainId, revision) : null;
       return update(domainId, state => {
         const { previous } = check(state);
         if (previous) return previous;
         const at = now().toISOString();
-        if (decision === 'approve') state.approved = { revision, approvedBy: actor, approvedAt: at, graphIri: graph,
-          ...(access ? { access } : {}) };
+        if (decision === 'approve') state.approved = approval(revision, actor, at, prepared);
         state.history.push({ event: 'review.' + decision, revision, actor, at, ...(reason ? { reason } : {}) });
         state.review = null;
         const result = { decision, revision, approved: state.approved };
@@ -391,6 +416,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
   return {
     domains: () => Object.keys(domains),
     getModel,
+    bootstrap,
     approved: async domainId => {
       const { approved } = await read(domainId);
       return approved ? { ...approved, model: await getModel(domainId, approved.revision) } : null;

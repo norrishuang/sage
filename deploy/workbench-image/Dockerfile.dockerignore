@@ -12,3 +12,9 @@ runtime/workbench/ontop/Dockerfile
 !extensions/
 !extensions/vocbench/
 !extensions/vocbench/t5-bootstrap.mjs
+!fixtures/
+!fixtures/demo/
+!fixtures/demo/replenishment/
+!fixtures/demo/replenishment/semantic-model.json
+!fixtures/demo/replenishment/sop/
+!fixtures/demo/replenishment/sop/expedited-replenishment.txt

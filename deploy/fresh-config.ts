@@ -5,6 +5,15 @@ export function productionDeployment(scope: Construct): boolean {
   return scope.node.tryGetContext('sageProductionDeployment') === true;
 }
 
+// The lightweight topology has no Ontop, Cube or VocBench services.
+export function lightweightDeployment(scope: Construct): boolean {
+  return scope.node.tryGetContext('sageLightweightDeployment') === true;
+}
+
+export function demoSeeding(scope: Construct): boolean {
+  return scope.node.tryGetContext('sageDemoSeeding') === true;
+}
+
 export function athenaScanLimit(scope: Construct, fallback: number): number {
   return productionDeployment(scope) ? scope.node.getContext('sageProductionScanLimit') : fallback;
 }

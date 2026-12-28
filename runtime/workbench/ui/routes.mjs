@@ -46,12 +46,13 @@ export function legacyPath(hash) {
 }
 
 export function allowedDomains(domains, module) {
-  return domains.filter(domain =>
+  // The server lists the modules it has a backend for. Older responses have no list.
+  return domains.filter(domain => (domain.modules?.includes(module) ?? true) &&
     domain.grants.some(grant => modules[module].roles.includes(grant.role) && grant.plants.length));
 }
 
 export function homeModule(domains) {
-  return ['playground', 'releases', 'sources', 'ontologies', 'metrics', 'validation']
+  return ['playground', 'releases', 'sources', 'ontologies', 'metrics', 'validation', 'semantic']
     .find(module => allowedDomains(domains, module).length);
 }
 

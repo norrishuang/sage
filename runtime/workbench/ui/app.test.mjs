@@ -47,7 +47,7 @@ const browser = {
   history: { replaceState() {}, pushState() {} },
   fetch: async (path, options) => {
     requests.push([path, options.body && JSON.parse(options.body)]);
-    return Response.json(path === '/v1/me' ? { subject: 'planner-east', roles: ['planner'], domains } : replies.shift());
+    return Response.json(path === '/v1/me' ? { subject: 'planner-east', roles: ['planner'], domains, modules: ['playground', 'semantic'] } : replies.shift());
   }
 };
 for (const [name, value] of Object.entries(browser)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -102,4 +102,6 @@ test('the Playground renders semantic results as text and keeps the legacy answe
   assert.match(legacy.textContent, /已生效口径/);
   assert.match(legacy.textContent, /release-1/);
   assert.equal(requests.filter(([path]) => path === '/v1/ask').length, 3);
+  // A planner may read metrics, but this deployment has no metrics backend.
+  assert.equal(roots['#navigation'].textContent, 'Playground');
 });

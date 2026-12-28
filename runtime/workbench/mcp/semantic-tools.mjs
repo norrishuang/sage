@@ -23,11 +23,12 @@ const agentErrors = {
   SQL_SCAN_LIMIT: 'The query exceeded the scan limit. Filter partitions or aggregate.',
   SQL_FAILED: 'Athena could not run the statement. Fix it using detail.',
   ACCESS_AMBIGUOUS: 'More than one access group of this identity covers the domain. An administrator must leave one.',
-  ACCESS_UNAVAILABLE: 'The data role of this identity is unavailable. Retry later.'
+  ACCESS_UNAVAILABLE: 'The data role of this identity is unavailable. Retry later.',
+  RATE_LIMITED: 'This identity sent too many queries. Retry after retryAfter seconds.'
 };
-const errorFields = ['reason', 'detail', 'tables', 'table', 'column', 'allowed', 'groups'];
+const errorFields = ['reason', 'detail', 'tables', 'table', 'column', 'allowed', 'groups', 'retryAfter'];
 
-export function createSemanticTools({ semantic, retrieval, executor, catalog, dataAccess, audit = () => {} }) {
+export function createSemanticTools({ semantic, retrieval, executor, catalog, dataAccess, limitSql = async () => {}, audit = () => {} }) {
   const indexes = new Map();
 
   function allowedScopes(grants, domain) {
@@ -159,6 +160,7 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
       annotations: readOnly
     }, wrap('mcp.execute_sql', requestId, async ({ domainId: domain, sql, revision: expected }, event) => {
       if (!executor) throw new SageError('TOOL_UNAVAILABLE');
+      await limitSql(identity, event);
       const current = await approved(domain, grants, expected);
       event.revision = current.revision;
       const { values, access, resolved } = effectiveAccess(identity, grants, domain);

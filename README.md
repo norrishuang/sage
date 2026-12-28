@@ -1,21 +1,20 @@
 # SAGE · Semantic Agent Grounding Engine
 
-SAGE 通过业务本体、可追溯的数据记录和 SOP 为 Agent 提供可核验的回答。工作台提供数据源登记、本体治理、RDF4J 质量校验、版本发布、正式问答与共享 BI。
+SAGE 是在 AWS 中国区运行的数据 Agent 上下文平台。它扫描客户的 Glue Catalog 与 Athena 数据，自动生成并经人工审核发布以本体为核心的语义模型（业务概念、关系、指标口径、已验证查询和 SOP），以 MCP Server 向数据 Agent 提供上下文和受控 SQL 执行，并按用户组由 Lake Formation 强制行列权限。部署自带补货演示数据和已批准的演示模型。
 
 ## 生产部署
 
-生产入口部署到 AWS 中国区宁夏。一个 CDK App 管理 VPC、工作台、AgentCore、数据目录、VocBench、RDF4J、Cube 和发布存储。企业入口通过内网 HTTPS 接入，用户权限由企业 OIDC 主体与工作台角色绑定决定。
+部署到 AWS 中国区宁夏。新安装推荐轻量模式：一个 CDK App 管理 VPC、工作台、AgentCore、RDF4J 语义图和演示数据。需要 VocBench、SHACL、Ontop 与 Cube 治理流程时选用高级模式。企业入口通过内网 HTTPS 接入，用户权限来自企业 OIDC 的用户组。
 
-填写[配置样例](config/production.example.json)并确认已完成账号的 CDK Bootstrap。下例假设本地配置位于 `.sage-local/production.json`，且已选定目标账号的 AWS CLI profile。
+按[轻量模式配置样例](config/production.example.json)填写配置，并确认已完成账号的 CDK Bootstrap。下例假设本地配置位于 `.sage-local/production.json`，且已选定目标账号的 AWS CLI profile。
 
 ```bash
 npm ci
 npm run synth -- .sage-local/production.json
 npm run deploy -- .sage-local/production.json
-npm run deploy:initialize -- .sage-local/production.json
 ```
 
-首装完成后，由数据负责人接入真实快照并在工作台发布首个版本。企业入口配置、数据格式、升级和回退见[生产部署手册](docs/production.md)。
+部署完成后即可用演示数据在 Playground 和 MCP 中体验问数，再按[接入自有 Glue Catalog](docs/production.md#接入自有-glue-catalog)扫描客户数据。部署模式、企业入口、权限、升级和回退见[生产部署手册](docs/production.md)。
 
 ## 文档
 

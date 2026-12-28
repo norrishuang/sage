@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { checkManifest, contentDigest, loadRegistry, queryFixture } from './release/registry.mjs';
+import { fakeDynamo } from './fake-dynamo.test.mjs';
 import { createApp } from './server.mjs';
 import { configureSources } from './sources/service.mjs';
 import { configureMetrics } from './metrics/service.mjs';
@@ -1453,7 +1454,7 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   };
   const start = async (extra = {}, dependencies = {}) => {
     const instance = await service(t, { env: { ...env, SAGE_T9_MODE: 'active', SAGE_CONTEXT_MCP_ORIGIN: 'https://sage.test',
-      SAGE_CONTEXT_ATHENA_WORKGROUP: 'test', ...extra }, t9Dependencies: { agent },
+      SAGE_CONTEXT_ATHENA_WORKGROUP: 'test', SAGE_RATE_LIMIT_JSON: '{"askPerMinute":1000}', ...extra }, t9Dependencies: { agent },
     semanticDependencies: { store, retrieval, executor, chat, ...dependencies } });
     ({ origin } = instance);
     return instance;
@@ -1629,4 +1630,147 @@ test('IdP groups run agent SQL with the group data role through MCP and the Play
   assert.equal(executions.length, 3);
   assert.equal(traces.filter(trace => trace.action === 'mcp.execute_sql' && trace.dataAccess?.mode === 'group').length, 5);
   assert.doesNotMatch(JSON.stringify([denied, traces]), /arn:aws-cn|session-secret|session-token/);
+});
+
+test('a lightweight deployment starts with the demo model, shared conversations and rate limits', async t => {
+  const objects = new Map();
+  let etag = 0;
+  const initial = JSON.stringify({ sequence: 0, version: 0, draft: null, review: null, approved: null, scans: [], history: [], operations: {} });
+  const store = {
+    load: async ({ domainId }) => {
+      if (!objects.has(domainId)) objects.set(domainId, { text: initial, etag: ++etag });
+      return { state: JSON.parse(objects.get(domainId).text), etag: objects.get(domainId).etag };
+    },
+    save: async ({ domainId }, tag, state) => {
+      if (objects.get(domainId).etag !== tag) return false;
+      objects.set(domainId, { text: JSON.stringify(state), etag: ++etag });
+      return true;
+    },
+    putArtifact: async (scope, kind, id, value) => { objects.set(id, value); },
+    getArtifact: async (scope, kind, id) => objects.get(id) ?? null
+  };
+  const statement = plant => 'SELECT SUM(available_units) AS units FROM "sage_lite_demo"."inventory_snapshot" WHERE plant_id = \'' + plant + '\'';
+  const executor = { async execute(sql) {
+    return { columns: [{ name: 'units', type: 'bigint' }], rows: [{ units: 80 }], truncated: false,
+      queryExecutionId: '20000000-0000-4000-8000-000000000001', bytesScanned: 10, executionMs: 5,
+      check: { tables: ['sage_lite_demo.inventory_snapshot'],
+        scopes: { 'sage_lite_demo.inventory_snapshot': { plant: [/'([A-Z]+)'/.exec(sql)[1]] } } } };
+  } };
+  const prompts = [];
+  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+    prompts.push(JSON.parse(user));
+    return { value: { sql: statement(prompts.at(-1).requiredScopeValues.plant[0]), explanation: '' }, usage: {}, model: 'deepseek-test' };
+  } };
+  const members = { planner: 'lite-planner', reviewer: 'lite-reviewer' };
+  // The complete task environment of a lightweight deployment. The access groups and SAGE_DOMAINS_JSON are deployment input.
+  const { SAGE_OIDC_BINDINGS_JSON: _bindings, ...oidc } = env;
+  const plants = ['NORTH', 'WEST'];
+  const lightweight = {
+    ...oidc, AWS_REGION: 'cn-northwest-1', SAGE_PRODUCTION: 'true', SAGE_T9_MODE: 'active',
+    SAGE_OIDC_BINDINGS_JSON: JSON.stringify({ alice: [
+      { role: 'planner', domainId: 'replenishment', plants: ['EAST'] }, { role: 'planner', domainId: 'retail', plants }] }),
+    SAGE_AGENTCORE_ARN: 'arn:aws-cn:bedrock-agentcore:cn-northwest-1:123456789012:runtime/sage-context', SAGE_AGENTCORE_QUALIFIER: 'WEB',
+    SAGE_CONTEXT_MCP_ORIGIN: 'https://sage.test', SAGE_CONTEXT_ATHENA_WORKGROUP: 'sage-context-sql', SAGE_CONTEXT_SQL_WORKGROUP: 'sage-context-sql',
+    SAGE_CONTEXT_DEEPSEEK_MODEL: 'deepseek-test', DEEPSEEK_API_KEY: 'test-key',
+    SAGE_SEMANTIC_BUCKET: 'sage-semantic', SAGE_SEMANTIC_WORKGROUP: 'sage-scan', SAGE_SEMANTIC_BASE_IRI: 'https://data.example.com/',
+    SAGE_SEMANTIC_DOMAINS_JSON: JSON.stringify({ replenishment: { databases: ['sage_lite_demo'] } }),
+    SAGE_ACCESS_GROUPS_JSON: JSON.stringify(Object.entries(members).map(([role, name]) => ({ id: name, idpGroups: [name],
+      grants: [{ role, domainId: 'replenishment', plants: ['EAST'] }], roleArn: 'arn:aws-cn:iam::123456789012:role/' + name, workgroup: name }))),
+    SAGE_DOMAINS_JSON: JSON.stringify({ plants: [{ id: 'NORTH', name: '华北门店', aliases: ['华北'] }, { id: 'WEST', name: '西部门店', aliases: ['西部'] }],
+      domains: [{ id: 'retail', name: '零售', aliases: ['销售'], plants }] }),
+    SAGE_CONVERSATION_TABLE: 'sage-conversations', SAGE_RATE_LIMIT_JSON: '{"askPerMinute":7,"sqlPerMinute":3}',
+    SAGE_DEMO_SEMANTIC_JSON: '{"domainId":"replenishment","database":"sage_lite_demo"}'
+  };
+  assert.ok(!Object.keys(lightweight).some(name => /^SAGE_T[4-8]_/.test(name)));
+  // The AWS adapters are built from this environment alone. Building them sends no request.
+  const { SAGE_DEMO_SEMANTIC_JSON: _demo, ...withoutDemo } = lightweight;
+  assert.equal((await (await service(t, { env: withoutDemo })).request('/health')).status, 200);
+
+  let origin;
+  const invocations = [];
+  const agent = async (input, authorization) => {
+    invocations.push(input);
+    return { ...await runSemanticAgent(input, authorization, { url: new URL('https://sage.test/mcp'),
+      fetchImpl: (target, options) => fetch(origin + new URL(target).pathname, options) }), invocationRequestId: 'agent' };
+  };
+  const client = fakeDynamo();
+  const clock = { time: 1_800_000_000_000 };
+  const start = () => service(t, { env: lightweight, t9Dependencies: { agent }, semanticDependencies: { store, retrieval, executor, chat },
+    accessDependencies: { sts: { send: async () => ({ Credentials: { AccessKeyId: 'k', SecretAccessKey: 's', SessionToken: 't',
+      Expiration: new Date(Date.now() + 900_000) } }) }, clientFor: () => ({}) },
+    stateDependencies: { client, now: () => clock.time } });
+  // Two tasks behind the load balancer.
+  const tasks = [await start(), await start()];
+  ({ origin } = tasks[0]);
+  const bearers = Object.fromEntries(await Promise.all(Object.entries(members).map(async ([role, group]) =>
+    [role, await token(role, { groups: [group] })])));
+
+  const me = (await tasks[0].request('/v1/me', { bearer: bearers.reviewer })).data;
+  assert.deepEqual(me.modules, ['playground', 'semantic']);
+  const visible = me.domains.map(domain => ({ ...domain, modules: me.modules }));
+  assert.equal(homeModule(visible), 'semantic');
+  assert.deepEqual(allowedDomains(visible, 'releases'), []);
+  const states = await Promise.all(tasks.map(({ request }) => request('/v1/domains/replenishment/semantic', { bearer: bearers.reviewer })));
+  for (const { status, data } of states) {
+    assert.equal(status, 200);
+    assert.equal(data.approved.approvedBy.subject, 'demo-bootstrap');
+    assert.deepEqual(data.history.map(({ event }) => event), ['bootstrap.demo']);
+  }
+
+  const ask = (task, question, conversationId, bearer = bearers.planner) => tasks[task].request('/v1/ask', { bearer,
+    body: { question, ...(conversationId ? { conversationId } : {}) } });
+  const first = await ask(0, '华东可用库存是多少？');
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(first.data.sql, statement('EAST'));
+  // The follow-up reaches the other task and still knows the first question and its SQL.
+  const followUp = await ask(1, '按组件拆开', first.data.conversationId);
+  assert.equal(followUp.status, 200);
+  const previous = { questions: ['华东可用库存是多少?'], sql: statement('EAST'), rowCount: 1 };
+  assert.deepEqual(invocations[1].previous, previous);
+  assert.deepEqual(prompts[1].previous, previous);
+  assert.ok(prompts[1].context.tables.some(({ table }) => table === 'inventory_snapshot'));
+
+  // Two turns used four of the seven requests: each turn also calls the model relay once.
+  const rpc = async (name, args) => {
+    const response = await fetch(origin + '/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + bearers.planner,
+      'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    assert.equal(response.status, 200);
+    return (await response.json()).result;
+  };
+  const legacy = await rpc('get_context', { domainId: 'replenishment', plant: 'EAST' });
+  assert.equal(legacy.isError, true);
+  assert.equal(tasks[0].traces.find(({ action }) => action === 'mcp.get_context').errorCode, 'NO_ACTIVE_RELEASE');
+  const sql = { domainId: 'replenishment', sql: statement('EAST') };
+  assert.equal((await rpc('execute_sql', sql)).structuredContent.rows[0].units, 80);
+  const { error: limited } = (await rpc('execute_sql', sql)).structuredContent;
+  assert.deepEqual([limited.code, limited.retryAfter], ['RATE_LIMITED', 60]);
+  assert.equal(tasks[0].traces.findLast(({ action }) => action === 'mcp.execute_sql').rateLimit.decision, 'denied');
+
+  // The limit of SQL statements ends a turn with an explanation. The same limit applies on every task.
+  const refused = await ask(0, '华东可用库存是多少？');
+  assert.deepEqual([refused.data.status, refused.data.answer], ['failed', '您的提问过于频繁，请稍后重试。']);
+  assert.equal(tasks[0].traces.find(({ requestId }) => requestId === refused.data.requestId).agent.errorCode, 'RATE_LIMITED');
+  const relayRefused = await ask(1, '华东可用库存是多少？');
+  assert.equal(relayRefused.data.status, 'failed');
+  // Only /v1/ask counts toward askPerMinute; relay calls from AgentCore within a turn do not.
+  let blocked;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    blocked = await fetch(tasks[attempt % 2].origin + '/v1/ask', { method: 'POST', headers: { authorization: 'Bearer ' + bearers.planner,
+      'content-type': 'application/json' }, body: JSON.stringify({ question: '华东可用库存是多少？' }) });
+    if (blocked.status === 429) break;
+    await blocked.body?.cancel();
+  }
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.headers.get('retry-after'), '60');
+  assert.equal((await blocked.json()).error.code, 'RATE_LIMITED');
+
+  // The next window opens, and a domain without an approved model keeps its own error.
+  clock.time += 60_000;
+  error(await ask(0, '华北销售情况', undefined, await token('alice')), 409, 'NO_ACTIVE_RELEASE');
+  client.failure = new Error('outage');
+  const counterless = await ask(0, '华东可用库存是多少？');
+  error(counterless, 503, 'TOOL_UNAVAILABLE');
+  assert.equal(tasks[0].traces.find(({ requestId }) => requestId === counterless.data.requestId).rateLimit.reason, 'COUNTER_UNAVAILABLE');
+  assert.doesNotMatch(JSON.stringify(tasks.map(({ traces }) => traces)), /SELECT|可用库存/);
 });

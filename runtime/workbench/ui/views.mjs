@@ -89,6 +89,7 @@ const errors = {
   VALIDATION_FAILED: ['当前校验未通过', '请检查报告并在修复后重新校验。'],
   SCAN_BUSY: ['已有扫描正在运行', '请等待当前扫描完成后再次尝试。'],
   SEMANTIC_MODEL_INVALID: ['语义模型未通过校验', '请按下列提示修改后重新保存。'],
+  RATE_LIMITED: ['请求过于频繁', '请稍等一分钟后重试。'],
   NOT_IMPLEMENTED: ['此功能尚未接入', '请联系业务管理员确认部署状态。']
 };
 

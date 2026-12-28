@@ -148,16 +148,27 @@ test('runtime failures map to stable codes without quoting row values', async ()
     { code: 'SQL_FAILED', detail: 'read [redacted-url] failed' });
 });
 
-test('a call can replace the Athena client and workgroup for every request', async () => {
+test('execute checks with the service identity and runs with the caller identity', async () => {
   const service = fake();
   const caller = fake();
   const running = fake({ query: { states: ['RUNNING'] } });
   const { execute, validate } = executor(service, { deadlineMs: 20 });
   const identity = { athena: caller, workgroup: 'group' };
   assert.equal((await execute(sql, { ...scope, ...identity })).rows.length, 1);
+  // Filtered principals see no input tables in EXPLAIN, so the check never uses the caller identity.
+  assert.ok(service.of('StartQueryExecution').every(({ QueryString }) => QueryString.startsWith('EXPLAIN')));
+  assert.ok(caller.of('StartQueryExecution').every(({ QueryString, WorkGroup }) => !QueryString.startsWith('EXPLAIN') && WorkGroup === 'group'));
+  assert.equal(caller.of('StartQueryExecution').length, 1);
   await validate(sql, { ...scope, ...identity });
+  assert.equal(caller.of('StartQueryExecution').length, 2);
   await assert.rejects(execute(sql, { ...scope, athena: running, workgroup: 'group' }), { code: 'SQL_TIMEOUT' });
-  assert.equal(service.calls.length, 0);
-  assert.deepEqual(caller.of('StartQueryExecution').map(({ WorkGroup }) => WorkGroup), ['group', 'group', 'group']);
   assert.equal(running.of('StopQueryExecution').length, 1);
+});
+
+test('a plan without input tables for a statement with FROM is rejected', async () => {
+  const empty = JSON.stringify({ inputTableColumnInfos: [], estimate: { outputRowCount: 1 } });
+  const hidden = fake({ explain: { rows: [[empty]] } });
+  const { validate } = executor(hidden);
+  await assert.rejects(validate(sql, scope), { code: 'SQL_PLAN_INVALID' });
+  await validate("SELECT 'from' AS word", scope);
 });

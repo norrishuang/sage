@@ -23,6 +23,8 @@ RUN npm ci --omit=dev --no-audit --no-fund
 COPY runtime/workbench/ ./
 COPY deploy/workbench-image/sma.toml deploy/workbench-image/launch.py /opt/t5/
 COPY extensions/vocbench/t5-bootstrap.mjs ./extensions/vocbench/
+COPY fixtures/demo/replenishment/semantic-model.json ./demo/
+COPY fixtures/demo/replenishment/sop/expedited-replenishment.txt ./demo/sop/
 USER node
 EXPOSE 8080
 ENTRYPOINT ["python3", "/opt/t5/launch.py"]

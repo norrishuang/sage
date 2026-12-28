@@ -24,7 +24,7 @@ const written = (sql, extra) => ({ provider: 'deepseek', model: 'test-model', re
 
 // Serves scripted tool and relay replies behind the HTTPS endpoint the agent expects.
 async function runtime(t, { executions = [], sql = [], answer, search = context } = {}) {
-  const calls = { execute: [], sql: [], answer: [], authorizations: new Set(), ports: new Set() };
+  const calls = { search: [], execute: [], sql: [], answer: [], authorizations: new Set(), ports: new Set() };
   const server = createServer(async (req, res) => {
     calls.authorizations.add(req.headers.authorization);
     let body = '';
@@ -39,6 +39,7 @@ async function runtime(t, { executions = [], sql = [], answer, search = context 
     }
     const mcp = new McpServer({ name: 'test', version: '1' });
     const tool = (value, name, inputSchema) => mcp.registerTool(name, { inputSchema }, async input => {
+      if (name === 'search_context') calls.search.push(input.question);
       if (name === 'execute_sql') calls.execute.push(input.sql);
       const structuredContent = typeof value === 'function' ? value() : value;
       return { structuredContent, content: [], ...(structuredContent.error ? { isError: true } : {}) };
@@ -193,6 +194,30 @@ test('a selected scope outside the effective scope values is refused before SQL 
   assert.deepEqual([turn.revision, turn.errorCode, turn.attempts, result.status], [revision, 'FORBIDDEN', 0, 'failed']);
   assert.equal(calls.sql.length, 0);
   assert.equal((await run()).result.status, 'answered');
+});
+
+test('a follow-up passes the previous turn to the model and widens the context search', async t => {
+  const previous = { questions: ['华东库存多少', '按组件拆开'], sql: 'SELECT before', rowCount: 3 };
+  const { calls, run } = await runtime(t, { executions: [done(), done()], sql: [written('1')] });
+  assert.equal((await run({ question: '那华南呢', previous })).result.status, 'answered');
+  assert.deepEqual(calls.search, ['那华南呢\n按组件拆开\n华东库存多少']);
+  assert.deepEqual([calls.sql[0].question, calls.sql[0].previous], ['那华南呢', previous]);
+  // Without a model the question stands alone.
+  await run({ question: '库存', previous, useModel: false });
+  assert.equal(calls.search[1], '库存');
+  const long = await runtime(t, { executions: [done()], sql: [written('1')] });
+  await long.run({ question: '缺'.repeat(1999), previous });
+  assert.equal(long.calls.search[0].length, 2000);
+  for (const invalid of [null, { questions: [] }, { questions: ['q'.repeat(501)] }, { questions: ['q'], sql: 1 }]) {
+    await assert.rejects(run({ previous: invalid }), { message: 'SEMANTIC_REQUEST' });
+  }
+});
+
+test('rate limits of the relay and execute_sql end the turn with an explanation', async t => {
+  for (const script of [{ sql: [429] }, { sql: [written('1')], executions: [failure('RATE_LIMITED')] }]) {
+    const { context: turn, result } = await (await runtime(t, script)).run();
+    assert.deepEqual([turn.errorCode, result.status, result.answer], ['RATE_LIMITED', 'failed', '您的提问过于频繁，请稍后重试。']);
+  }
 });
 
 test('deterministic answers cap rows, columns and truncated results', () => {

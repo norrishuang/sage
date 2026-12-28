@@ -8,14 +8,19 @@ const scopeKey = ({ domain, plant }) => domain.id + '/' + plant;
 const ttl = 15 * 60 * 1000;
 const capacity = 500;
 
+export function checkTurnRequest({ conversationId, optionId }) {
+  if ((conversationId !== undefined && (typeof conversationId !== 'string' || !uuid.test(conversationId)))
+    || (optionId !== undefined && (conversationId === undefined || typeof optionId !== 'string' || !uuid.test(optionId)))) {
+    fail('BAD_REQUEST');
+  }
+}
+
 export function conversationStore(now = Date.now) {
   const entries = new Map();
   return {
-    begin({ conversationId, optionId }, { issuer, subject }) {
-      if ((conversationId !== undefined && (typeof conversationId !== 'string' || !uuid.test(conversationId)))
-        || (optionId !== undefined && (conversationId === undefined || typeof optionId !== 'string' || !uuid.test(optionId)))) {
-        fail('BAD_REQUEST');
-      }
+    begin(request, { issuer, subject }) {
+      checkTurnRequest(request);
+      const { conversationId } = request;
       const id = conversationId ?? randomUUID();
       const time = now();
       for (const [key, state] of entries) {
@@ -42,6 +47,7 @@ export function conversationStore(now = Date.now) {
         pending: state.pending,
         selected: state.selected,
         previous: state.previous,
+        semantic: state.semantic,
         done(update = {}) {
           Object.assign(state, update, { busy: false, expires: now() + ttl });
         }
@@ -85,9 +91,14 @@ export function resolveAskScope({ catalog, grants, question, turn, optionId, mat
     if (optionId && !chosen) fail('BAD_REQUEST');
     if (chosen) {
       if (!candidates.includes(chosen)) fail('FORBIDDEN');
-      return { scope: chosen.scope, question: turn.pending.question, reusedQuestion: true };
+      return { scope: matched.find(item => scopeKey(item) === scopeKey(chosen.scope)), question: turn.pending.question, reusedQuestion: true };
     }
   } else if (optionId) fail('BAD_REQUEST');
+  // A follow-up that names only plants, such as "那华南呢？", stays in the domain of the last semantic answer.
+  if (turn.semantic && !domains.length && plants.length) {
+    const scopes = matched.filter(({ domain }) => domain.id === turn.semantic.domainId);
+    if (scopes.length) return scopes.length === 1 ? { scope: scopes[0], question } : { scopes, question };
+  }
   const prior = turn.selected && matched.find(item => scopeKey(item) === turn.selected);
   if (prior && (!domains.length || !plants.length)) return { scope: prior, question };
   if (turn.selected && !domains.length && !plants.length && !prior) fail('FORBIDDEN');
@@ -96,8 +107,27 @@ export function resolveAskScope({ catalog, grants, question, turn, optionId, mat
 }
 
 export function clarificationOptions(scopes, plantName) {
-  return scopes.map(scope => ({ scope, optionId: randomUUID(),
+  // Conversations are stored as JSON, so an option keeps only the keys of its scope.
+  return scopes.map(scope => ({ scope: { domain: { id: scope.domain.id }, plant: scope.plant }, optionId: randomUUID(),
     domainId: scope.domain.id, domainName: scope.domain.name, plant: scope.plant, plantName: plantName(scope.plant) }));
+}
+
+const recentQuestions = 3;
+const questionChars = 500;
+const summaryBytes = 8 * 1024;
+
+// What the next question of a conversation may refer to. The size stays below the request limit of the agent.
+export function semanticSummary({ domainId, revision, question, sql, rowCount, previous }) {
+  const questions = [...previous?.questions ?? [], question.slice(0, questionChars)].slice(-recentQuestions);
+  const summary = { domainId, revision, questions, sql, rowCount };
+  return Buffer.byteLength(JSON.stringify(summary)) <= summaryBytes ? summary : { domainId, revision, questions };
+}
+
+// SQL of another revision may read tables that are no longer approved.
+export function semanticPrevious(summary, domainId, revision) {
+  if (summary?.domainId !== domainId) return undefined;
+  const { questions, sql, rowCount } = summary;
+  return { questions, ...(sql && summary.revision === revision ? { sql, rowCount } : {}) };
 }
 
 export { scopeKey };

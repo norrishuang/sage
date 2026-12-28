@@ -31,6 +31,8 @@ interface DomainServiceProps {
   connectorSecurityGroupId?: string;
   workbenchSecurity?: ec2.ISecurityGroup;
   https?: { certificateArn: string; ingressCidr: string };
+  // Task role of a deployment without the Sources stack.
+  taskRole?: iam.IRole;
   sources?: { taskEnvironment: Record<string, string>; taskRole: iam.IRole };
   ontology?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
   quality?: { taskEnvironment: Record<string, string>; rdf4jSecurityGroupId: string };
@@ -48,6 +50,12 @@ interface DomainServiceProps {
   catalogDomains?: string;
   // Access groups: per-group data roles and Lake Formation management. See deploy/access.ts.
   access?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
+  // Graph store for approved semantic revisions in a deployment without the Quality stack.
+  graphSecurityGroupId?: string;
+  // Conversation table and rate limits. See deploy/conversations.ts.
+  conversations?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
+  // Glue database of the bundled demo model that the Workbench installs as the first approved revision.
+  demo?: { domainId: string; database: string };
 }
 
 export class WorkbenchService extends Construct {
@@ -57,6 +65,8 @@ export class WorkbenchService extends Construct {
   readonly host: string;
   readonly logGroup: logs.LogGroup;
   readonly loadBalancer?: elb.ApplicationLoadBalancer;
+  readonly targets?: elb.ApplicationTargetGroup;
+  readonly unhealthyAlarm?: cloudwatch.Alarm;
 
   constructor(scope: Construct, id: string, props: DomainServiceProps) {
     super(scope, id);
@@ -64,7 +74,11 @@ export class WorkbenchService extends Construct {
     const production = productionDeployment(this);
     const { contextMcp } = props;
     const deepSeek = contextMcp?.deepSeek;
-    if (contextMcp && (!props.https || !props.release || !props.sources)) {
+    const taskRole = props.sources?.taskRole ?? props.taskRole;
+    // Context SQL runs in the governed release workgroup, or in the semantic one without the Release stack.
+    const contextWorkgroup = props.release?.ontopEnvironment.SAGE_T8_ONTOP_WORKGROUP
+      ?? props.semantic?.taskEnvironment.SAGE_CONTEXT_SQL_WORKGROUP;
+    if (contextMcp && (!props.https || !contextWorkgroup || !taskRole)) {
       throw new Error('The Context MCP endpoint requires HTTPS and governed data access.');
     }
     const environment: Record<string, string> = {
@@ -81,7 +95,7 @@ export class WorkbenchService extends Construct {
       ...(props.semantic && props.quality?.taskEnvironment.SAGE_T6_RDF4J_URL
         ? { SAGE_SEMANTIC_GRAPH_URL: props.quality.taskEnvironment.SAGE_T6_RDF4J_URL } : {}),
       ...(contextMcp ? { SAGE_CONTEXT_MCP_ORIGIN: contextMcp.origin,
-        SAGE_CONTEXT_ATHENA_WORKGROUP: props.release!.ontopEnvironment.SAGE_T8_ONTOP_WORKGROUP } : {}),
+        SAGE_CONTEXT_ATHENA_WORKGROUP: contextWorkgroup! } : {}),
       ...(deepSeek ? { SAGE_CONTEXT_DEEPSEEK_MODEL: deepSeek.model, SAGE_CONTEXT_DEEPSEEK_SECRET_ARN: deepSeek.secretArn,
         ...(deepSeek.secretJsonKey ? { SAGE_CONTEXT_DEEPSEEK_SECRET_KEY: deepSeek.secretJsonKey } : {}) } : {}),
       PORT: String(WorkbenchService.port),
@@ -92,6 +106,8 @@ export class WorkbenchService extends Construct {
         : { SAGE_OIDC_JWKS_URL: oidc.jwksUrl, SAGE_OIDC_BINDINGS_JSON: oidc.bindings,
           ...(oidc.jwksCaPem ? { SAGE_OIDC_JWKS_CA_PEM: oidc.jwksCaPem } : {}),
         }),
+      ...props.conversations?.taskEnvironment,
+      ...(props.demo ? { SAGE_DEMO_SEMANTIC_JSON: JSON.stringify(props.demo) } : {}),
     };
     this.securityGroup = new ec2.SecurityGroup(this, 'Security', {
       vpc: cluster.vpc, allowAllOutbound: false,
@@ -110,6 +126,12 @@ export class WorkbenchService extends Construct {
       });
       this.securityGroup.connections.allowTo(rdf4j, ec2.Port.tcp(8080));
     }
+    if (props.graphSecurityGroupId) {
+      const graph = ec2.SecurityGroup.fromSecurityGroupId(this, 'GraphStore', props.graphSecurityGroupId, {
+        allowAllOutbound: false,
+      });
+      this.securityGroup.connections.allowTo(graph, ec2.Port.tcp(8080));
+    }
     if (props.metrics) {
       this.securityGroup.addEgressRule(ec2.Peer.securityGroupId(props.metrics.cubeSecurityGroupId), ec2.Port.tcp(cubePort));
     }
@@ -118,7 +140,8 @@ export class WorkbenchService extends Construct {
       retention: production ? logs.RetentionDays.ONE_YEAR : logs.RetentionDays.ONE_MONTH, removalPolicy: dataRemoval(this),
     });
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
-      cpu: props.release ? 1024 : 256, memoryLimitMiB: props.release ? 4096 : 512, taskRole: props.sources?.taskRole,
+      cpu: production || props.release ? 1024 : 256,
+      memoryLimitMiB: props.release ? 4096 : production ? 2048 : 512, taskRole,
     });
     const deepSeekPolicy = deepSeek && new iam.CfnPolicy(this, 'DeepSeekCredentialAccess', {
       roles: [task.taskRole.roleName], policyName: 'sage-deepseek-credential',
@@ -127,7 +150,7 @@ export class WorkbenchService extends Construct {
       })] }),
     });
     const container = task.addContainer('Domains', {
-      image: props.ontology ? workbenchImage() : ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../runtime/workbench/', import.meta.url)), {
+      image: production || props.ontology ? workbenchImage() : ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../runtime/workbench/', import.meta.url)), {
         platform: assets.Platform.LINUX_AMD64, exclude: ['node_modules', '.env*', '**/.env*', '**/*.test.mjs'],
       }),
       environment,
@@ -198,7 +221,7 @@ export class WorkbenchService extends Construct {
         port: 443, open: false, sslPolicy: elb.SslPolicy.RECOMMENDED_TLS,
         certificates: [elb.ListenerCertificate.fromArn(props.https.certificateArn)],
       });
-      const targets = listener.addTargets('Workbench', {
+      const targets = this.targets = listener.addTargets('Workbench', {
         port: WorkbenchService.port, targets: [this.service], healthCheck: { path: '/health' },
         stickinessCookieDuration: Duration.minutes(20), deregistrationDelay: Duration.seconds(60),
       });
@@ -225,7 +248,7 @@ export class WorkbenchService extends Construct {
           action: elb.ListenerAction.forward([targets]),
         });
       }
-      new cloudwatch.Alarm(this, 'UnhealthyWorkbench', {
+      this.unhealthyAlarm = new cloudwatch.Alarm(this, 'UnhealthyWorkbench', {
         metric: targets.metrics.healthyHostCount({ period: Duration.minutes(1), statistic: 'Minimum' }),
         evaluationPeriods: 3, threshold: 2,
         comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
@@ -237,6 +260,7 @@ export class WorkbenchService extends Construct {
     if (props.ask) this.service.node.addDependency(props.ask.policy);
     if (props.semantic) this.service.node.addDependency(props.semantic.policy, ...props.semantic.permissions);
     if (props.access) this.service.node.addDependency(props.access.policy);
+    if (props.conversations) this.service.node.addDependency(props.conversations.policy);
     if (deepSeekPolicy) this.service.node.addDependency(deepSeekPolicy);
     this.host = `api.${namespace.namespaceName}`;
   }

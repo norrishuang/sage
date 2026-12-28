@@ -38,6 +38,7 @@ async function api(path, signal, body, method = 'POST') {
   throw new RequestError(code, response.headers.get('x-request-id'), response.status, data?.error?.details);
 }
 
+const withModules = data => ({ ...data, domains: data.domains.map(domain => ({ ...domain, modules: data.modules })) });
 const domainApi = (domain, path) => '/v1/domains/' + encodeURIComponent(domain.id) + '/' + path;
 
 function canPreviewScope(domain, scope) {
@@ -374,7 +375,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
     status.textContent = '正在读取业务数据…';
     try {
       if (!identity) {
-        identity = await api('/v1/me', signal);
+        identity = withModules(await api('/v1/me', signal));
         if (signal.aborted) return;
         renderChrome(route, homeModule(identity.domains));
         const authorized = allowedDomains(identity.domains, route.module);
@@ -502,7 +503,7 @@ async function show({ focus = false, notice } = {}) {
     if (!identity) {
       const sessionData = await api('/v1/me', signal);
       if (signal.aborted) return;
-      identity = sessionData;
+      identity = withModules(sessionData);
     }
     const home = homeModule(identity.domains);
     if (route?.module === 'home' && home) {
@@ -517,6 +518,7 @@ async function show({ focus = false, notice } = {}) {
     } else if (!home) {
       content = [heading('业务工作台'), state('暂无业务访问权限', '请联系业务管理员获取授权。')];
     } else {
+      if (identity.modules && !identity.modules.includes(route.module)) throw new RequestError('NOT_IMPLEMENTED');
       const domains = allowedDomains(identity.domains, route.module);
       if (!domains.length) throw new RequestError('FORBIDDEN');
       const selected = new URLSearchParams(location.search).get('domain');
@@ -553,10 +555,10 @@ async function show({ focus = false, notice } = {}) {
       content].flat(Infinity).filter(Boolean));
   } catch (error) {
     if (!signal.aborted) {
-      const retry = !['FORBIDDEN', 'NOT_FOUND'].includes(error.code) && (() => show({ focus }));
+      const retry = !['FORBIDDEN', 'NOT_FOUND', 'NOT_IMPLEMENTED'].includes(error.code) && (() => show({ focus }));
       const home = identity && homeModule(identity.domains);
       main.replaceChildren(heading(modules[route?.module]?.label ?? '工作台'), recover(error, route, retry),
-        home && ['FORBIDDEN', 'NOT_FOUND'].includes(error.code)
+        home && !retry
           ? link(pagePath(home), '返回首页', 'back') : document.createTextNode(''));
     }
   } finally {

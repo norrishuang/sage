@@ -7,10 +7,12 @@ import { clientFetch, endpoint, verify } from './context-agent.mjs';
 const maxAttempts = 3;
 const maxRows = 50;
 const maxResultBytes = 192 * 1024;
+const maxQuestionChars = 2000;
 const maxCellChars = 1000;
 const answerRows = 100;
 const answerRowBytes = 24 * 1024;
-const accessErrors = ['ACCESS_AMBIGUOUS', 'ACCESS_UNAVAILABLE', 'FORBIDDEN'];
+// SQL repair cannot help with these errors, so they end the turn with an explanation.
+const accessErrors = ['ACCESS_AMBIGUOUS', 'ACCESS_UNAVAILABLE', 'FORBIDDEN', 'RATE_LIMITED'];
 const costErrors = ['SQL_TIMEOUT', 'SQL_SCAN_LIMIT'];
 // The Workbench stops waiting for AgentCore after 105 seconds, so a turn ends before that with a result.
 const turnMs = 90_000;
@@ -24,6 +26,7 @@ const failures = {
   ACCESS_AMBIGUOUS: '您同时属于多个访问组，无法确定数据权限，请联系管理员。',
   ACCESS_UNAVAILABLE: '暂时无法获取您的数据访问权限，请稍后重试。如果问题持续，请联系管理员。',
   FORBIDDEN: '您没有查询该业务范围数据的权限，请联系管理员。',
+  RATE_LIMITED: '您的提问过于频繁，请稍后重试。',
   NO_QUERY: '没有与该问题匹配的已审核查询。请换一种问法，或启用模型后重试。'
 };
 const failureText = code => failures[code] ?? '未能生成可执行的查询。请补充业务对象、指标或时间范围后重试。';
@@ -78,17 +81,29 @@ function failedTurn(turn, { errorCode, explanation, sql = null, model = null, ev
     truncated: false, evidence, model } };
 }
 
-function checkRequest({ domainId, question, focus = {}, useModel }) {
+// The last answered turn of the conversation: its questions, oldest first, and its SQL when it is still valid.
+function checkPrevious(previous) {
+  if (previous === undefined) return undefined;
+  const { questions, sql, rowCount } = isObject(previous) ? previous : {};
+  verify(Array.isArray(questions) && questions.length && questions.length <= 3
+    && questions.every(item => typeof item === 'string' && item.trim() && item.length <= 500)
+    && (sql === undefined || (typeof sql === 'string' && sql.trim() && sql.length <= 20_000))
+    && (rowCount === undefined || (Number.isInteger(rowCount) && rowCount >= 0)), 'SEMANTIC_REQUEST');
+  return { questions, ...(sql ? { sql, rowCount } : {}) };
+}
+
+function checkRequest({ domainId, question, focus = {}, previous, useModel }) {
   verify(typeof domainId === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(domainId)
-    && typeof question === 'string' && question.trim() && question.length <= 2000
+    && typeof question === 'string' && question.trim() && question.length <= maxQuestionChars
     && typeof useModel === 'boolean' && isObject(focus)
     && Object.values(focus).every(values => Array.isArray(values) && values.length && values.every(value => typeof value === 'string')),
   'SEMANTIC_REQUEST');
-  return { domainId, question, focus, useModel };
+  // Only the model can interpret a follow-up. Without it, each question stands alone.
+  return { domainId, question, focus, useModel, previous: useModel ? checkPrevious(previous) : undefined };
 }
 
 export async function runSemanticAgent(payload, authorization, { url = endpoint, fetchImpl = clientFetch, now = Date.now } = {}) {
-  const { domainId, question, focus, useModel } = checkRequest(payload);
+  const { domainId, question, focus, useModel, previous } = checkRequest(payload);
   verify(url?.protocol === 'https:' && url.pathname === '/mcp', 'MCP_CONFIGURATION');
   verify(typeof authorization === 'string' && /^Bearer [A-Za-z0-9_.-]{1,8192}$/i.test(authorization), 'MCP_AUTH');
   const deadline = now() + turnMs;
@@ -102,9 +117,9 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     target.port = '8443';
     const response = await fetchImpl(target, { method: 'POST', redirect: 'error',
       headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(within(timeoutMs)) });
-    if (response.status === 404) {
+    if ([404, 429].includes(response.status)) {
       await response.body?.cancel();
-      return null;
+      return response.status === 429 ? { rateLimited: true } : null;
     }
     verify(response.ok, 'SEMANTIC_MODEL');
     const value = await response.json();
@@ -114,7 +129,9 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
 
   try {
     await client.connect(transport, { timeout: within(15_000) });
-    const found = await client.callTool({ name: 'search_context', arguments: { domainId, question } }, undefined, { timeout: within(20_000) });
+    // A follow-up rarely repeats the business terms, so the earlier questions help to find its tables.
+    const search = [question, ...(previous?.questions ?? []).toReversed()].join('\n').slice(0, maxQuestionChars);
+    const found = await client.callTool({ name: 'search_context', arguments: { domainId, question: search } }, undefined, { timeout: within(20_000) });
     const context = found.structuredContent;
     const refuse = (errorCode, revision) => failedTurn({ protocol: 'mcp', revision,
       sqlProvider: useModel ? 'deepseek' : 'verified-query', attempts: 0 }, { errorCode });
@@ -155,7 +172,12 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
 
     while (!result && attempts < maxAttempts) {
       if (sqlProvider === 'deepseek') {
-        const generated = await relay('sql', { domainId, question, focus, revision, previousAttempts }, 32_000);
+        const generated = await relay('sql', { domainId, question, focus, revision, previousAttempts,
+          ...(previous ? { previous } : {}) }, 32_000);
+        if (generated?.rateLimited) {
+          errorCode = 'RATE_LIMITED';
+          break;
+        }
         if (generated) {
           ({ model } = generated);
           answerWithModel = generated.answerWithModel === true;
@@ -173,7 +195,8 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
       }
       if (sqlProvider === 'verified-query') {
         const best = context.matched?.find(({ kind }) => kind === 'verifiedQuery');
-        verifiedQuery = context.verifiedQueries?.find(({ id }) => id === best?.id);
+        // The earlier questions took part in this match, so it may not answer a follow-up.
+        verifiedQuery = previous ? undefined : context.verifiedQueries?.find(({ id }) => id === best?.id);
         if (!verifiedQuery) {
           errorCode = 'NO_QUERY';
           break;

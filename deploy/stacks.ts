@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { readdirSync } from 'node:fs';
 
 import { defineFreshCoreFixtures } from './fresh-core.js';
-import { athenaScanLimit, bucketRemoval, dataRemoval, freshDns, freshName, freshNamespace, productionDeployment } from './fresh-config.js';
+import { athenaScanLimit, bucketRemoval, dataRemoval, freshDns, freshName, freshNamespace, lightweightDeployment, productionDeployment } from './fresh-config.js';
 
 export const db = 'replenishment_poc';
 
@@ -126,10 +126,15 @@ export class SageRuntime extends cdk.Stack {
   constructor(scope: Construct, id: string, props: cdk.StackProps, data: SageData) {
     super(scope, id, props);
     const production = productionDeployment(this);
+    // The lightweight topology runs only the AgentCore Context agent, without the Ontop and web agent tasks.
+    const lightweight = lightweightDeployment(this);
     const ingressCidr = this.node.tryGetContext('ingressCidr') as string | undefined;
     const certificateArn = this.node.tryGetContext('certificateArn') as string | undefined;
     const sessionAccess = this.node.tryGetContext('sessionAccess') === 'true';
     const ontopPortal = this.node.tryGetContext('ontopPortal') === 'true';
+    if (lightweight && (!production || ontopPortal)) {
+      throw new Error('The lightweight topology is a production deployment without the Ontop portal.');
+    }
     if (ontopPortal && !sessionAccess) {
       throw new Error('ontopPortal requires sessionAccess.');
     }
@@ -163,12 +168,12 @@ export class SageRuntime extends cdk.Stack {
     const taskSg = (id: string) => new ec2.SecurityGroup(this, id, { vpc, allowAllOutbound: false });
     if (freshNamespace(this)) this.workbenchSecurity = taskSg('WorkbenchNetworkClient');
     const ontopHost = freshDns(this, 'ontop.sage.internal');
-    const ontopSg = taskSg('OntopSecurity');
-    const agentSg = taskSg('AgentSecurity');
-    for (const sg of [ontopSg, agentSg]) sg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
+    const ontopSg = lightweight ? undefined : taskSg('OntopSecurity');
+    const agentSg = lightweight ? undefined : taskSg('AgentSecurity');
+    for (const sg of [ontopSg, agentSg]) sg?.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
     // Simba v2 can stream result rows over 444. Validate the China endpoint and driver in the deployment smoke test.
-    ontopSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(444));
-    if (agentCoreMode !== 'active') {
+    ontopSg?.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(444));
+    if (ontopSg && agentSg && agentCoreMode !== 'active') {
       ontopSg.addIngressRule(agentSg, ec2.Port.tcp(8080));
       agentSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
     }
@@ -196,38 +201,40 @@ export class SageRuntime extends cdk.Stack {
       container.addPortMappings({ containerPort: 8080 });
       return { definition, container };
     };
-    const ontop = task('Ontop', 'runtime/ontop', 'Dockerfile', 2048, 1024);
-    data.grantQuery(ontop.definition.taskRole);
-    const queryGrants = freshNamespace(this) ? 'true' : this.node.tryGetContext('lakeFormationQueryGrants');
-    if (queryGrants === 'true' || queryGrants === 'database') {
-      const principal = { dataLakePrincipalIdentifier: ontop.definition.taskRole.roleArn };
-      new lake.CfnPrincipalPermissions(this, 'OntopCatalogPermission', {
-        principal, resource: { database: { catalogId: this.account, name: data.databaseName } },
-        permissions: ['DESCRIBE'], permissionsWithGrantOption: [],
-      });
-      const tableGrants = queryGrants === 'true' ? {
-        Inventory: 'inventory_snapshot', BillOfMaterials: 'bill_of_materials',
-        Qualification: 'supplier_qualification', Quote: 'supplier_quote',
-      } : {};
-      for (const [name, table] of Object.entries(tableGrants)) {
-        new lake.CfnPrincipalPermissions(this, 'OntopTablePermission' + name, {
-          principal, resource: { table: { catalogId: this.account, databaseName: data.databaseName, name: table } },
-          permissions: ['SELECT'], permissionsWithGrantOption: [],
+    const ontop = lightweight ? undefined : task('Ontop', 'runtime/ontop', 'Dockerfile', 2048, 1024);
+    const agent = lightweight ? undefined : task('Agent', 'runtime/agent', 'Dockerfile', 512, 256);
+    if (ontop && agent) {
+      data.grantQuery(ontop.definition.taskRole);
+      const queryGrants = freshNamespace(this) ? 'true' : this.node.tryGetContext('lakeFormationQueryGrants');
+      if (queryGrants === 'true' || queryGrants === 'database') {
+        const principal = { dataLakePrincipalIdentifier: ontop.definition.taskRole.roleArn };
+        new lake.CfnPrincipalPermissions(this, 'OntopCatalogPermission', {
+          principal, resource: { database: { catalogId: this.account, name: data.databaseName } },
+          permissions: ['DESCRIBE'], permissionsWithGrantOption: [],
         });
+        const tableGrants = queryGrants === 'true' ? {
+          Inventory: 'inventory_snapshot', BillOfMaterials: 'bill_of_materials',
+          Qualification: 'supplier_qualification', Quote: 'supplier_quote',
+        } : {};
+        for (const [name, table] of Object.entries(tableGrants)) {
+          new lake.CfnPrincipalPermissions(this, 'OntopTablePermission' + name, {
+            principal, resource: { table: { catalogId: this.account, databaseName: data.databaseName, name: table } },
+            permissions: ['SELECT'], permissionsWithGrantOption: [],
+          });
+        }
       }
-    }
-    ontop.container.addEnvironment('SAGE_AWS_REGION', this.region);
-    ontop.container.addEnvironment('SAGE_WORKGROUP', data.workgroup.name);
-    ontop.container.addEnvironment('SAGE_DATABASE', data.databaseName);
-    ontop.container.addEnvironment('SAGE_OUTPUT', data.bucket.s3UrlForObject('results/' + data.workgroup.name + '/'));
-    if (ontopPortal) ontop.container.addEnvironment('SAGE_ONTOP_PORTAL', 'true');
-    const agent = task('Agent', 'runtime/agent', 'Dockerfile', 512, 256);
-    agent.container.addEnvironment('SAGE_SPARQL_URL', `http://${ontopHost}:8080/sparql`);
-    if (modelDisabled) agent.container.addEnvironment('SAGE_EXTERNAL_MODEL', 'disabled');
-    if (modelSecretArn && model) {
-      const key = secrets.Secret.fromSecretCompleteArn(this, 'DeepSeekKey', modelSecretArn);
-      agent.container.addSecret('DEEPSEEK_API_KEY', ecs.Secret.fromSecretsManager(key));
-      agent.container.addEnvironment('DEEPSEEK_MODEL', model);
+      ontop.container.addEnvironment('SAGE_AWS_REGION', this.region);
+      ontop.container.addEnvironment('SAGE_WORKGROUP', data.workgroup.name);
+      ontop.container.addEnvironment('SAGE_DATABASE', data.databaseName);
+      ontop.container.addEnvironment('SAGE_OUTPUT', data.bucket.s3UrlForObject('results/' + data.workgroup.name + '/'));
+      if (ontopPortal) ontop.container.addEnvironment('SAGE_ONTOP_PORTAL', 'true');
+      agent.container.addEnvironment('SAGE_SPARQL_URL', `http://${ontopHost}:8080/sparql`);
+      if (modelDisabled) agent.container.addEnvironment('SAGE_EXTERNAL_MODEL', 'disabled');
+      if (modelSecretArn && model) {
+        const key = secrets.Secret.fromSecretCompleteArn(this, 'DeepSeekKey', modelSecretArn);
+        agent.container.addSecret('DEEPSEEK_API_KEY', ecs.Secret.fromSecretsManager(key));
+        agent.container.addEnvironment('DEEPSEEK_MODEL', model);
+      }
     }
     const service = (id: string, definition: ecs.FargateTaskDefinition, sg: ec2.SecurityGroup) =>
       new ecs.FargateService(this, id, {
@@ -237,8 +244,8 @@ export class SageRuntime extends cdk.Stack {
         ...(id === 'OntopService' ? { cloudMapOptions: { name: 'ontop' } } :
           agentCoreMode && model ? { cloudMapOptions: { name: 'model-relay' } } : {}),
       });
-    const ontopService = service('OntopService', ontop.definition, ontopSg);
-    const agentService = production ? undefined : service('AgentService', agent.definition, agentSg);
+    const ontopService = ontop && ontopSg && service('OntopService', ontop.definition, ontopSg);
+    const agentService = production || !agent || !agentSg ? undefined : service('AgentService', agent.definition, agentSg);
     for (const [target, contextKey] of [
       [ontopService, 'ontopRolloutNonce'], [agentService, 'agentRolloutNonce'],
     ] as const) {
@@ -259,9 +266,11 @@ export class SageRuntime extends cdk.Stack {
       if (contextMcp && this.node.tryGetContext('sageContextDeepSeek')) {
         runtimeSg.addEgressRule(ec2.Peer.ipv4(this.node.getContext('sageProductionVpcCidr')), ec2.Port.tcp(8443));
       }
-      ontopSg.addIngressRule(runtimeSg, ec2.Port.tcp(8080));
-      runtimeSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
-      if (model && !modelDisabled) {
+      if (ontopSg) {
+        ontopSg.addIngressRule(runtimeSg, ec2.Port.tcp(8080));
+        runtimeSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
+      }
+      if (agent && agentSg && model && !modelDisabled) {
         agentSg.addIngressRule(runtimeSg, ec2.Port.tcp(8081));
         runtimeSg.addEgressRule(agentSg, ec2.Port.tcp(8081));
         agent.container.addPortMappings({ containerPort: 8081 });
@@ -339,7 +348,7 @@ export class SageRuntime extends cdk.Stack {
             ...(contextMcp && this.node.tryGetContext('sageContextMcpCaBase64')
               ? { SAGE_CONTEXT_MCP_CA_BASE64: this.node.getContext('sageContextMcpCaBase64') } : {}),
             ...(this.node.tryGetContext('contextWorkbench') === 'true' ? { SAGE_CONTEXT_URL: 'http://workbench.context.sage.internal:8083' } : {}),
-            SAGE_SPARQL_URL: `http://${ontopHost}:8080/sparql`,
+            ...(lightweight ? {} : { SAGE_SPARQL_URL: `http://${ontopHost}:8080/sparql` }),
             ...(modelDisabled ? { SAGE_EXTERNAL_MODEL: 'disabled' } : {}),
             ...(model && !modelDisabled ? { SAGE_MODEL_RELAY_URL: `http://${freshDns(this, 'model-relay.sage.internal')}:8081/intent` } : {}),
           },
@@ -369,20 +378,22 @@ export class SageRuntime extends cdk.Stack {
       endpoint.node.addDependency(runtimeLogs);
       const runtimeArn = runtime.getAtt('AgentRuntimeArn').toString();
       this.contextAgent = { security: runtimeSg, arn: runtimeArn, endpoint: endpoint.getAtt('AgentRuntimeEndpointArn').toString() };
-      agent.definition.taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
-        actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [runtimeArn, endpoint.getAtt('AgentRuntimeEndpointArn').toString()],
-      }));
-      agent.container.addEnvironment('AWS_REGION', this.region);
-      agent.container.addEnvironment('SAGE_AGENTCORE_ARN', runtimeArn);
-      agent.container.addEnvironment('SAGE_AGENTCORE_QUALIFIER', endpointName);
-      if (agentCoreMode === 'preview') agent.container.addEnvironment('SAGE_AGENTCORE_PREVIEW', 'true');
+      if (agent) {
+        agent.definition.taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
+          actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [runtimeArn, endpoint.getAtt('AgentRuntimeEndpointArn').toString()],
+        }));
+        agent.container.addEnvironment('AWS_REGION', this.region);
+        agent.container.addEnvironment('SAGE_AGENTCORE_ARN', runtimeArn);
+        agent.container.addEnvironment('SAGE_AGENTCORE_QUALIFIER', endpointName);
+        if (agentCoreMode === 'preview') agent.container.addEnvironment('SAGE_AGENTCORE_PREVIEW', 'true');
+      }
       new cdk.CfnOutput(this, 'AgentCoreRuntimeId', { value: runtime.getAtt('AgentRuntimeId').toString() });
       new cdk.CfnOutput(this, 'AgentCoreQualifier', { value: endpointName });
     }
     if (sessionAccess) {
       const connectorSg = this.sessionSecurity = taskSg('SessionSecurity');
       connectorSg.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
-      if (ontopPortal) {
+      if (ontopPortal && ontopSg) {
         connectorSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
         ontopSg.addIngressRule(connectorSg, ec2.Port.tcp(8080));
         new cdk.CfnOutput(this, 'OntopPortalHost', { value: ontopHost });
@@ -404,7 +415,7 @@ export class SageRuntime extends cdk.Stack {
       cdk.Tags.of(connector).add('SageSessionConnector', 'true');
       new cdk.CfnOutput(this, 'SessionInstanceId', { value: connector.instanceId });
     }
-    if (agentService) {
+    if (agentService && agentSg) {
       const lbSg = taskSg('LoadBalancerSecurity');
       lbSg.addEgressRule(agentSg, ec2.Port.tcp(8080));
       agentSg.addIngressRule(lbSg, ec2.Port.tcp(8080));
@@ -433,6 +444,6 @@ export class SageRuntime extends cdk.Stack {
         value: cdk.Fn.join(',', vpc.privateSubnets.map(subnet => subnet.subnetId)),
       });
     }
-    new cdk.CfnOutput(this, 'OntopQueryRoleArn', { value: ontop.definition.taskRole.roleArn });
+    if (ontop) new cdk.CfnOutput(this, 'OntopQueryRoleArn', { value: ontop.definition.taskRole.roleArn });
   }
 }

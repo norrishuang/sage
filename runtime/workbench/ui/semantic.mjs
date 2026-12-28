@@ -12,7 +12,8 @@ const documentKinds = { sop: 'SOP', glossary: '术语表', policy: '制度' };
 const scanStatuses = { running: '扫描中', succeeded: '已完成', failed: '失败' };
 const events = {
   'draft.scan': '扫描生成草稿', 'draft.edit': '编辑草稿', 'draft.adopt': '采用扫描结果', 'review.submitted': '提交审核',
-  'review.withdrawn': '审核已撤回', 'review.approve': '批准', 'review.reject': '退回'
+  'review.withdrawn': '审核已撤回', 'review.approve': '批准', 'review.reject': '退回',
+  'bootstrap.demo': '安装演示模型'
 };
 const skipReasons = {
   view: '视图', resource_link: '资源链接', federated: '联邦表', unsupported_type: '不支持的表类型',

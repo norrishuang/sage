@@ -102,7 +102,8 @@ test('the Workbench image contains the server, VocBench bootstrap and their impo
     // t5-bootstrap.mjs loads the client by URL so it also runs from the repository.
     '/app/ontology/vocbench-client.mjs']);
   for (const data of ['/app/catalog.json', '/app/manifest.schema.json', '/app/ui/index.html',
-    '/app/manifests/artifact-fixtures.json']) assert.ok(files.has(data), `${dockerfile} is missing ${data}`);
+    '/app/manifests/artifact-fixtures.json', '/app/demo/semantic-model.json',
+    '/app/demo/sop/expedited-replenishment.txt']) assert.ok(files.has(data), `${dockerfile} is missing ${data}`);
   assert.ok(![...files.values()].some(excluded), 'test files are excluded from the image');
 });
 

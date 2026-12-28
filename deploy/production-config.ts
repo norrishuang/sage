@@ -171,9 +171,31 @@ function accessGroupConfig(value: unknown, catalog: Map<string, string[]>) {
   return groups;
 }
 
+function flag(value: unknown, field: string, fallback: boolean) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') throw new Error(field + ' must be a boolean.');
+  return value;
+}
+
+// Requests per user and minute, enforced by the Workbench.
+function rateLimitConfig(value: unknown) {
+  const limits = value === undefined ? {} : record(value, 'rateLimits');
+  const limit = (name: string, fallback: number) => {
+    const count = limits[name] === undefined ? fallback : limits[name];
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 1 || count > 1000) {
+      throw new Error('rateLimits.' + name + ' must be an integer from 1 to 1000.');
+    }
+    return count;
+  };
+  return { askPerMinute: limit('askPerMinute', 20), sqlPerMinute: limit('sqlPerMinute', 60) };
+}
+
 export function readProductionConfig(filename: string | undefined) {
   if (!filename) throw new Error('Set SAGE_DEPLOY_CONFIG to your deployment JSON file.');
   const value = record(JSON.parse(readFileSync(filename, 'utf8')), 'Deployment config');
+  // Configurations written before the lightweight topology existed have no mode.
+  const mode = value.mode === undefined ? 'advanced' : value.mode;
+  if (mode !== 'lightweight' && mode !== 'advanced') throw new Error('mode must be lightweight or advanced.');
   const account = string(value.account, 'account', /^\d{12}$/);
   const namespace = string(value.namespace, 'namespace', /^sage-[a-z][a-z0-9]{2,9}$/);
   const scanLimit = value.athenaScanLimitBytes;
@@ -229,9 +251,21 @@ export function readProductionConfig(filename: string | undefined) {
     if (subjects.length !== 1) throw new Error('Assign exactly one VocBench ' + role + ' subject.');
     return subjects[0];
   };
-  const editor = subjectFor('editor');
-  const reviewer = subjectFor('reviewer');
-  if (editor === reviewer) throw new Error('Assign VocBench editor and reviewer to separate subjects.');
+  // Settings of the governance stacks: VocBench, quality validation and Cube metrics.
+  const governance = () => {
+    const editor = subjectFor('editor');
+    const reviewer = subjectFor('reviewer');
+    if (editor === reviewer) throw new Error('Assign VocBench editor and reviewer to separate subjects.');
+    return {
+      vocbenchBaseIri: https(value.vocbenchBaseIri, 'vocbenchBaseIri'),
+      subjects: { editor, reviewer },
+      qualification: snapshots(value.qualificationSnapshots, 'qualificationSnapshots', 16)
+        .map(({ id, timestamp }) => ({ snapshotId: id, snapshotAt: timestamp })),
+      metrics: snapshots(value.inventorySnapshots, 'inventorySnapshots', 32)
+        .map(({ id, timestamp }) => ({ id, dataAsOf: timestamp })),
+    };
+  };
+  const advanced = mode === 'advanced' ? governance() : undefined;
   const bindings = JSON.stringify(Object.fromEntries(entries));
 
   const mcp = record(value.contextMcp, 'contextMcp');
@@ -253,21 +287,22 @@ export function readProductionConfig(filename: string | undefined) {
     : string(identity.groupsClaim, 'oidc.groupsClaim', /^[A-Za-z_][A-Za-z0-9_:./-]{0,63}$/);
   const accessGroups = accessGroupConfig(value.accessGroups, catalog);
 
+  const demo = value.demo === undefined ? {} : record(value.demo, 'demo');
+
   return {
-    account, namespace, vpcCidr, scanLimit,
+    mode, advanced, account, namespace, vpcCidr, scanLimit,
+    demo: flag(demo.enabled, 'demo.enabled', true),
+    rateLimits: rateLimitConfig(value.rateLimits),
+    alarmTopicArn: value.alarmTopicArn === undefined ? undefined : string(value.alarmTopicArn, 'alarmTopicArn',
+      new RegExp('^arn:aws-cn:sns:' + productionRegion + ':' + account + ':[A-Za-z0-9_-]{1,256}$')),
+    semanticBaseIri: advanced?.vocbenchBaseIri ?? https(value.ontologyBaseIri, 'ontologyBaseIri'),
     accessGroups, groupsClaim,
     domains: extraDomains.length || scopeValues.length
       ? JSON.stringify({ plants: scopeValues, domains: extraDomains }) : undefined,
     semantic,
-    vocbenchBaseIri: https(value.vocbenchBaseIri, 'vocbenchBaseIri'),
     ingress: { ingressCidr, certificateArn },
     contextMcp: { url: mcpUrl.href, origin: mcpUrl.origin, caPem: certificate(mcp.caPem, 'contextMcp.caPem') },
     deepSeek: model,
     oidc: { mode: 'enterprise' as const, issuer, audience, jwksUrl, bindings, jwksCaPem },
-    subjects: { editor, reviewer },
-    qualification: snapshots(value.qualificationSnapshots, 'qualificationSnapshots', 16)
-      .map(({ id, timestamp }) => ({ snapshotId: id, snapshotAt: timestamp })),
-    metrics: snapshots(value.inventorySnapshots, 'inventorySnapshots', 32)
-      .map(({ id, timestamp }) => ({ id, dataAsOf: timestamp })),
   };
 }

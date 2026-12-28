@@ -137,11 +137,18 @@ export function createSqlExecutor({ athena: defaultAthena = new AthenaClient({ m
   async function validate(sql, { database, allowedTables, grants, signal, athena, workgroup }) {
     const checked = lexicalCheck(sql);
     const plan = parseIoPlan(await explain(checked, { database, signal, athena, workgroup }));
+    // A statement that reads from something must show input tables; otherwise the plan hides them.
+    if (!plan.tables.length && /\bfrom\b/i.test(checked.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, ' '))) {
+      throw new SageError('SQL_PLAN_INVALID');
+    }
     return { sql: checked, plan, check: checkPlan(plan, { allowedTables, grants }) };
   }
 
+  // Validation always runs with the executor's own (service) identity: Lake Formation data cells filters make
+  // EXPLAIN (TYPE IO) list no input tables for a filtered principal, which would skip the table and scope checks.
+  // The statement itself then runs with the caller's athena client and workgroup, where Lake Formation applies.
   async function execute(sql, { database, allowedTables, grants, signal, athena, workgroup }) {
-    const { sql: checked, check } = await validate(sql, { database, allowedTables, grants, signal, athena, workgroup });
+    const { sql: checked, check } = await validate(sql, { database, allowedTables, grants, signal });
     return run(checked, {
       database, signal, athena, workgroup, timeoutMs: deadlineMs,
       failure: (state, reason) => error('SQL_FAILED', {

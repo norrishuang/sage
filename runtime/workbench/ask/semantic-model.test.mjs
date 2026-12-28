@@ -40,6 +40,25 @@ test('the SQL prompt narrows the scope to the focus and carries structured error
   assert.doesNotMatch(user, /secret|SOUTH|matched/);
 });
 
+test('a follow-up carries the bounded previous turn and retrieves context with its questions', async () => {
+  const chat = chatWith({ sql, explanation: '' });
+  const searched = [];
+  const relay = relayWith(chat, { retrieval: { buildIndex: model => model, searchContext: (index, question) => {
+    searched.push(question);
+    return structuredClone(context);
+  } } });
+  const previous = { questions: ['华东库存多少', '按组件拆开'], sql, rowCount: 3 };
+  await relay.sql({ ...request, question: '那华南呢', previous: { ...previous, note: 'forged' } });
+  assert.deepEqual(searched, ['那华南呢\n按组件拆开\n华东库存多少']);
+  assert.deepEqual(JSON.parse(chat.calls[0].user).previous, previous);
+  assert.match(chat.calls[0].system, /Replace its scope values with requiredScopeValues/);
+  for (const invalid of [null, [], {}, { questions: [] }, { questions: Array(4).fill('q') }, { questions: ['q'.repeat(501)] },
+    { questions: ['q'], sql: 7 }, { questions: ['q'], sql, rowCount: -1 }]) {
+    await assert.rejects(relay.sql({ ...request, previous: invalid }), { code: 'BAD_REQUEST' });
+  }
+  assert.equal(chat.calls.length, 1);
+});
+
 test('an unanswerable question needs an explanation and malformed output is refused', async () => {
   const ask = reply => generateSql({ chat: chatWith(reply), question: 'q', context });
   assert.deepEqual((await ask({ sql: null, explanation: '缺少销售表' })).sql, null);
