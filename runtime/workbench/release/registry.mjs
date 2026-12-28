@@ -129,6 +129,8 @@ export function extendCatalog(catalog, json) {
 
 export function loadRegistry({ production = false, domains } = {}) {
   let catalog = readJson('../catalog.json');
+  // Question matching recognises every known domain and plant, including those a production catalog leaves out.
+  const known = { plants: catalog.plants, domains: catalog.domains };
   if (production) {
     catalog.plants = catalog.plants.filter(({ id }) => id === 'EAST');
     catalog.domains = catalog.domains.filter(({ id }) => id === 'replenishment')
@@ -136,6 +138,8 @@ export function loadRegistry({ production = false, domains } = {}) {
   }
   catalog = extendCatalog(catalog, domains);
   freeze(catalog);
+  const byId = items => [...new Map(items.map(item => [item.id, item])).values()];
+  const scopeCatalog = freeze({ plants: byId([...known.plants, ...catalog.plants]), domains: byId([...known.domains, ...catalog.domains]) });
   const manifests = new Map();
   for (const domain of catalog.domains) {
     for (const id of [domain.activeReleaseId, ...domain.candidates.map(({ revisionId }) => revisionId)].filter(Boolean)) {
@@ -150,7 +154,7 @@ export function loadRegistry({ production = false, domains } = {}) {
       manifests.set(id, freeze(manifest));
     }
   }
-  return { catalog, getManifest: id => manifests.get(id) };
+  return { catalog, scopeCatalog, getManifest: id => manifests.get(id) };
 }
 
 export function queryFixture({ manifest, plant, question }) {

@@ -86,7 +86,8 @@ const matching = (items, question) => items.filter(item => item.aliases.some(ali
 const catalog = { plants: [{ id: 'EAST', name: '华东工厂', aliases: ['华东'] }, { id: 'SOUTH', name: '华南工厂', aliases: ['华南'] }],
   domains: [{ id: 'replenishment', name: '补货', aliases: ['补货'] }, { id: 'quality', name: '质量', aliases: ['质量'] }] };
 const resolve = (question, turn, plants = ['EAST', 'SOUTH'], optionId) =>
-  resolveAskScope({ catalog, grants: [], question, turn, matching, optionId, plantAccess: () => plants });
+  resolveAskScope({ catalog, grants: [], question, turn, optionId, plantAccess: () => plants,
+    matchScope: text => ({ domains: matching(catalog.domains, text), plants: matching(catalog.plants, text) }) });
 
 test('a follow-up that names only another plant stays in the semantic domain and within the grants', () => {
   const turn = { selected: 'replenishment/EAST', semantic: { domainId: 'replenishment' } };

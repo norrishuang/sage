@@ -95,6 +95,35 @@ test('browser entry points serve the same anonymous shell and keep API routes au
   error(await request('/v1/sources/stock', { subject: 'editor-east' }), 404, 'NOT_FOUND');
 });
 
+test('production rejects questions that name a disabled plant or domain before calling AgentCore', async t => {
+  const jwksUrl = issuer + '/.well-known/jwks.json';
+  const fetcher = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, init) => String(url) === jwksUrl
+    ? Promise.resolve(new Response(env.SAGE_OIDC_JWKS_JSON, { headers: { 'content-type': 'application/json' } }))
+    : fetcher(url, init));
+  let invocations = 0;
+  const { request } = await service(t, {
+    env: { ...env, SAGE_PRODUCTION: 'true', SAGE_T9_MODE: 'active', SAGE_OIDC_JWKS_JSON: undefined,
+      SAGE_OIDC_JWKS_URL: jwksUrl, SAGE_OIDC_BINDINGS_JSON: JSON.stringify({
+        'planner-east': [{ role: 'planner', domainId: 'replenishment', plants: ['EAST'] }]
+      }) },
+    t9Dependencies: { agent: async () => { invocations++; } }
+  });
+
+  const identity = await request('/v1/me', { subject: 'planner-east' });
+  assert.deepEqual(identity.data.domains.map(({ id, plants }) => ({ id, plants })),
+    [{ id: 'replenishment', plants: ['EAST'] }]);
+  for (const question of [
+    '华南工厂未来七天有多少种组件缺料，共缺多少件？',
+    'What is the shortage at the south plant?',
+    '华东工厂的缺料和质量检验结果如何？'
+  ]) {
+    error(await request('/v1/ask', { subject: 'planner-east', body: { question } }), 403, 'FORBIDDEN');
+  }
+  error(await request('/v1/ask', { subject: 'planner-east', body: { question: east } }), 409, 'NO_ACTIVE_RELEASE');
+  assert.equal(invocations, 0);
+});
+
 test('navigation derives the home and domain-specific routes from each grant', async t => {
   const { request } = await service(t);
   for (const [subject, homepage, preview] of [

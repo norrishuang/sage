@@ -347,7 +347,6 @@ function questionPage(route, domains, signal, manifest, preparationId) {
   let conversationId;
   let selection;
   let current;
-  let failure;
 
   function fill(question, optionId) {
     selection = optionId ? { question, optionId } : null;
@@ -356,7 +355,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
   }
 
   function startOver() {
-    conversationId = selection = current = failure = undefined;
+    conversationId = selection = current = undefined;
     restart.hidden = historyPanel.hidden = true;
     historyPanel.open = false;
     output.replaceChildren();
@@ -368,8 +367,13 @@ function questionPage(route, domains, signal, manifest, preparationId) {
   async function query(question = input.value.trim(), optionId = selection?.question === question ? selection.optionId : undefined) {
     if (!question || busy) return;
     busy = true;
-    failure?.remove();
-    failure = undefined;
+    if (current && !preview) {
+      current.querySelector('.clarification .suggestions')?.remove();
+      earlier.append(current);
+      historyPanel.hidden = false;
+    }
+    current = undefined;
+    output.replaceChildren();
     input.readOnly = restart.disabled = true;
     send.setAttribute('aria-disabled', 'true');
     status.textContent = '正在读取业务数据…';
@@ -396,11 +400,6 @@ function questionPage(route, domains, signal, manifest, preparationId) {
         return;
       }
       if (!preview) conversationId = result.conversationId;
-      if (current && !preview) {
-        current.querySelector('.clarification .suggestions')?.remove();
-        earlier.append(current);
-        historyPanel.hidden = false;
-      }
       current = el('div', { class: 'question-turn' }, el('p', { class: 'asked' }, question), clarification
         ? panelClarification(result, question) : preview ? compareWithActive(result, question) : resultView(result, domains));
       output.replaceChildren(current);
@@ -413,7 +412,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
     } catch (error) {
       if (signal.aborted) return;
       if (error.code === 'UNAUTHENTICATED') startOver();
-      failure = preview && ['RELEASE_STALE', 'RELEASE_PREPARATION_REQUIRED'].includes(error.code)
+      const failure = preview && ['RELEASE_STALE', 'RELEASE_PREPARATION_REQUIRED'].includes(error.code)
         ? state('准备记录已变化', '请返回候选详情，核对最新准备记录后再试问。',
           link(pagePath('releases', route.id, domain.id), '返回候选详情'))
         : error.code === 'CONVERSATION_EXPIRED'
@@ -422,7 +421,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
             fill(question, optionId);
             query(question, optionId);
           });
-      output.append(failure);
+      output.replaceChildren(el('div', { class: 'question-turn' }, el('p', { class: 'asked' }, question), failure));
     } finally {
       if (!signal.aborted) {
         busy = false;
