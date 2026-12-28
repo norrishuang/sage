@@ -16,7 +16,8 @@ const namespaceName = 'metrics.sage.internal';
 interface T8Props extends cdk.StackProps {
   privateSubnetIds: string[];
   clusterName: string;
-  cubeTaskDefinitionArn: string;
+  // Task definition family (or a full revision ARN) for the candidate Cube service.
+  cubeTaskDefinition: string;
   cubeNamespaceId: string;
 }
 
@@ -60,7 +61,7 @@ export class ReleaseStack extends cdk.Stack {
       name: 'candidate', dnsTtl: cdk.Duration.seconds(10), customHealthCheck: { failureThreshold: 1 },
     });
     const cube = new ecs.CfnService(this, 'CandidateCube', {
-      cluster: props.clusterName, taskDefinition: props.cubeTaskDefinitionArn, launchType: 'FARGATE',
+      cluster: props.clusterName, taskDefinition: props.cubeTaskDefinition, launchType: 'FARGATE',
       desiredCount: 1,
       deploymentConfiguration: {
         minimumHealthyPercent: 100, maximumPercent: 200,
