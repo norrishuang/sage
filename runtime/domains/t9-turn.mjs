@@ -52,21 +52,18 @@ export function conversationStore(now = Date.now) {
 
 export const runT9Turn = input => runReleaseTurn({ ...input, fail });
 
-export function resolveT9Scope({ catalog, grants, question, turn, optionId, matching, plantAccess }) {
+export function resolveT9Scope({ catalog, grants, question, turn, optionId, matchScope, plantAccess }) {
   const authorized = catalog.domains.flatMap(domain =>
     plantAccess(grants, domain.id, 'ask').map(plant => ({ domain, plant })));
-  const domains = matching(catalog.domains, question);
-  const plants = matching(catalog.plants, question);
+  const { domains, plants } = matchScope(question);
   const matchesScope = ({ domain, plant }, selectedDomains, selectedPlants) =>
-    (!selectedDomains.length || selectedDomains.includes(domain))
+    (!selectedDomains.length || selectedDomains.some(item => item.id === domain.id))
     && (!selectedPlants.length || selectedPlants.some(item => item.id === plant));
   const explicit = authorized.filter(scope => matchesScope(scope, domains, plants));
-  if (!explicit.length || domains.some(domain => !explicit.some(item => item.domain === domain))
+  if (!explicit.length || domains.some(domain => !explicit.some(item => item.domain.id === domain.id))
     || plants.some(({ id }) => !explicit.some(item => item.plant === id))) fail('FORBIDDEN');
 
-  const clauses = question.split(/以及|还有|和|；|;|\band\b/i).map(clause => ({
-    domains: matching(catalog.domains, clause), plants: matching(catalog.plants, clause)
-  }));
+  const clauses = question.split(/以及|还有|和|；|;|\band\b/i).map(matchScope);
   const separateScopes = clauses.length > 1 && clauses.every(clause => clause.domains.length === 1 && clause.plants.length === 1);
   const paired = separateScopes
     ? clauses.map(clause => explicit.find(scope => matchesScope(scope, clause.domains, clause.plants))) : explicit;

@@ -92,6 +92,7 @@ export function fixtureMetadata(manifest, module) {
 
 export function loadRegistry({ production = false } = {}) {
   const catalog = readJson('./catalog.json');
+  const scopeCatalog = freeze({ plants: catalog.plants, domains: catalog.domains });
   if (production) {
     catalog.plants = catalog.plants.filter(({ id }) => id === 'EAST');
     catalog.domains = catalog.domains.filter(({ id }) => id === 'replenishment')
@@ -112,7 +113,7 @@ export function loadRegistry({ production = false } = {}) {
       manifests.set(id, freeze(manifest));
     }
   }
-  return { catalog, getManifest: id => manifests.get(id) };
+  return { catalog, scopeCatalog, getManifest: id => manifests.get(id) };
 }
 
 export function queryFixture({ manifest, plant, question }) {

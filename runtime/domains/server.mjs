@@ -190,9 +190,7 @@ function matching(items, question) {
     : question.includes(alias)));
 }
 
-function resolveScope(catalog, grants, permission, question, previewDomain) {
-  const domains = matching(catalog.domains, question);
-  const plants = matching(catalog.plants, question);
+function resolveScope(catalog, grants, permission, { domains, plants }, previewDomain) {
   const candidates = catalog.domains.flatMap(domain =>
     plantAccess(grants, domain.id, permission).map(plant => ({ domain, plant })));
   if (candidates.length === 0
@@ -203,7 +201,7 @@ function resolveScope(catalog, grants, permission, question, previewDomain) {
   if (!previewDomain && domains.length === 0) return [];
   if (previewDomain && domains.some(domain => domain.id !== previewDomain)) reject('FORBIDDEN');
   const selected = candidates.filter(candidate =>
-    (previewDomain ? candidate.domain.id === previewDomain : domains.includes(candidate.domain))
+    (previewDomain ? candidate.domain.id === previewDomain : domains.some(domain => domain.id === candidate.domain.id))
     && (plants.length === 0 || plants.some(plant => plant.id === candidate.plant)));
   if (selected.length === 0 || plants.some(plant => !selected.some(candidate => candidate.plant === plant.id))) {
     reject('FORBIDDEN');
@@ -234,7 +232,10 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   const contextSql = mcpOrigin && configureSql(env, audit);
   const model = mcpOrigin && configureSqlModel(env, audit);
   const conversations = t9Mode && conversationStore(t9Dependencies?.now);
-  const { catalog, getManifest } = registry;
+  const { catalog, scopeCatalog = catalog, getManifest } = registry;
+  const matchScope = question => ({
+    domains: matching(scopeCatalog.domains, question), plants: matching(scopeCatalog.plants, question)
+  });
   const authenticate = configureIdentity(env, catalog);
   const t4 = configureT4(env, catalog, t4Dependencies);
   const t5 = configureT5(env, catalog, t4, t5Dependencies);
@@ -514,7 +515,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       let update;
       try {
         const resolved = resolveT9Scope({ catalog, grants: identity.grants, question: payload.question.normalize('NFKC'),
-          turn, optionId: payload.optionId, matching, plantAccess });
+          turn, optionId: payload.optionId, matchScope, plantAccess });
         if (!resolved.scope) {
           const options = clarificationOptions(resolved.scopes, plantName);
           update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel ?? Boolean(model) } : undefined };
@@ -579,7 +580,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
 
     async function answer(question, permission, grants, previewDomain, candidateId, preparationId) {
       const normalized = question.normalize('NFKC');
-      const possible = resolveScope(catalog, grants, permission, normalized, previewDomain?.id);
+      const matched = matchScope(normalized);
+      const possible = resolveScope(catalog, grants, permission, matched, previewDomain?.id);
       let candidate;
       if (previewDomain) {
         const previewPlants = plantAccess(grants, previewDomain.id, permission);
@@ -592,7 +594,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         }
       }
       const scope = candidate ? possible.filter(({ plant }) => candidate.scope.plants.includes(plant)) : possible;
-      if (previewDomain && (scope.length === 0 || matching(catalog.plants, normalized)
+      if (previewDomain && (scope.length === 0 || matched.plants
         .some(({ id }) => !candidate.scope.plants.includes(id)))) reject('FORBIDDEN');
       if (scope.length !== 1) {
         const ambiguous = scope.length > 1;

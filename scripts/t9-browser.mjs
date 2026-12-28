@@ -5,9 +5,10 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 const orca = process.env.ORCA_CLI_COMMAND || 'orca';
 const [base, mode] = process.argv.slice(2);
-assert(base, 'Usage: node scripts/t9-browser.mjs <same-origin-browser-base> [--scope|authorized-preview-path]');
+assert(base, 'Usage: node scripts/t9-browser.mjs <same-origin-browser-base> [--scope|--forbidden|authorized-preview-path]');
 const scopeCheck = mode === '--scope';
-const previewPath = scopeCheck ? undefined : mode;
+const forbiddenCheck = mode === '--forbidden';
+const previewPath = scopeCheck || forbiddenCheck ? undefined : mode;
 const url = new URL(previewPath ?? '/playground', base);
 assert.equal(url.origin, new URL(base).origin);
 const worktree = process.env.SAGE_T9_ORCA_WORKTREE;
@@ -71,7 +72,32 @@ try {
   await run('snapshot', '--interactive');
   await wait('Boolean(document.querySelector("#question"))');
   await instrument();
-  if (scopeCheck) {
+  if (forbiddenCheck) {
+    const summaryQuestion = '华东工厂未来七天有多少种组件缺料，共缺多少件？';
+    const summary = await ask(summaryQuestion);
+    assert.equal(summary.http, 200);
+    assert.equal(summary.data.numbers.shortage, 40);
+    report('published shortage summary', summary);
+
+    const forbiddenQuestion = '华南工厂未来七天有多少种组件缺料，共缺多少件？';
+    const denied = await ask(forbiddenQuestion);
+    assert.equal(denied.sent.conversationId, summary.data.conversationId);
+    assert.equal(denied.http, 403);
+    assert.equal(denied.data.error.code, 'FORBIDDEN');
+    assert.equal(await text(current + ' .asked'), forbiddenQuestion);
+    assert.match(await text(current + ' [role=alert]'), /无权访问/);
+    assert.equal(await inspect('document.querySelector(".question-output .answer") === null'), true);
+    await click('.playground > details > summary');
+    assert.equal(await text('.conversation-history .asked'), summaryQuestion);
+    report('out-of-scope question leaves the previous answer in history', denied);
+
+    const zero = await ask('华东工厂组件 B 未来七天缺多少件？');
+    assert.equal(zero.sent.conversationId, summary.data.conversationId);
+    assert.equal(zero.http, 200);
+    assert.equal(zero.data.numbers.shortage, 0);
+    assert.match(await text(current + ' .conclusion'), /0 件/);
+    report('authorized follow-up after a denied question', zero);
+  } else if (scopeCheck) {
     const clarification = await ask('两座工厂的补货缺口有多少？');
     assert.equal(clarification.data.status, 'clarification_required');
     const options = clarification.data.options;
