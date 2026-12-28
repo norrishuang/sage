@@ -17,14 +17,9 @@ npm run deploy:initialize -- .sage-local/production.json
 
 首装完成后，由数据负责人接入真实快照并在工作台发布首个版本。企业入口配置、数据格式、升级和回退见[生产部署手册](docs/production.md)。
 
-## 开发
+## 文档
 
-```bash
-npm ci
-npm run build
-npm test
-npm ci --prefix runtime/domains
-npm test --prefix runtime/domains
-```
-
-[开发记录](docs/development.md)保留原始项目说明及 T1–T10 的部署脚本、接口契约与验收证据。
+- 部署、首发、升级和复验记录见[生产部署手册](docs/production.md)。
+- Playground 问答链路及外部 Agent 的接入协议见 [Context 与 MCP 指南](docs/context.md)。
+- 本地构建、回归测试和源码入口见[开发指南](docs/development.md)。
+- 旧 `SageContext` 工作台和 T1–T10 的部署、接口契约与验收证据见[开发归档](docs/archive/README.md)。

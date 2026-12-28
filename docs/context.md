@@ -1,56 +1,31 @@
-# 在宁夏部署 SAGE Context 工作台
+# SAGE Context 与 MCP 接入
 
-可选 CDK 栈 `SageContext` 在宁夏私有子网部署工作台。它复用 `SageRuntime` 的 VPC 和 SSM 连接器，使用加密且启用版本控制的 S3 桶保存上传制品，并用独立的 Athena 工作组 `sage-context` 查询数据。工作台内部的 Ontop 进程按所选版本加载 OWL 和映射。已发布版本由 S3 上的条件更新指针标识。
+SAGE Context 以生效发布为准，把获准业务域和工厂的数据快照、来源、只读查询及业务语义交给 Agent。当前生产配置支持华东工厂的补货业务。配置和首发步骤见[生产部署手册](production.md)。
 
-## 部署与授权
+## Playground 问答
 
-先按[宁夏运行手册](ningxia.md)完成 CDK 引导、基础栈部署和样例装载。工作台要求启用 SSM 与 AgentCore。使用 `agentCoreMode=active` 可使正式网页与 Playground 都走已发布的 Context。使用当前基础栈的部署配置。以下为已启用 DeepSeek、AgentCore、Ontop Portal 和扩展服务的例子。
+`Playground → AgentCore → MCP get_context → SQL 生成 → MCP query_sql → Athena → Playground`
 
-```bash
-export AWS_PROFILE=cn AWS_REGION=cn-northwest-1
-sage_seed_principal=$(aws sts get-caller-identity --query Arn --output text)
-npx cdk --app 'npx tsx bin/sage.ts' deploy SageContext \
-  -c "seedPrincipalArn=$sage_seed_principal" \
-  -c sessionAccess=true -c lakeFormationQueryGrants=database \
-  -c "deepSeekSecretArn=$SAGE_DEEPSEEK_SECRET_ARN" \
-  -c deepSeekModel=deepseek-v4-flash -c agentCoreMode=active \
-  -c ontopPortal=true -c productionExtensions=true -c contextWorkbench=true
-bash scripts/grant-context.sh
-```
+1. Playground 把问题提交给工作台的 `POST /v1/ask`。工作台验证企业 OIDC 身份，确定业务域、工厂和生效发布，再调用 AgentCore 的 `WEB` 端点。
+2. AgentCore 携带用户授权调用 `get_context`，读取同一份发布的快照、表字段和 SQL 口径。AgentCore 根据问题选择库存或供应查询。
+3. 配置 `deepSeek` 后，Playground 默认使用指定模型生成 SQL。省略该配置时使用 Context 提供的固定 SQL。已启用模型的环境也可在问答请求中传入 `"useModel": false`。模型调用失败时，请求返回查询错误。
+4. AgentCore 调用 `query_sql`，MCP 服务校验语句并执行 Athena 查询。AgentCore 将结果整理成回答。Playground 展示生效版本、数据时点及查询依据，使用 DeepSeek 时显示模型名称，执行 SQL 时显示 Athena 执行 ID。
 
-由样例表所有者或有授权权限的 Lake Formation 管理员运行授权脚本。该脚本只授予工作台角色对四张样例表的 `SELECT`。
+已发布问答和独立的 Cube BI 共享同一份发布清单。工作台维护人员从候选发布页试问草稿时，服务按候选制品、快照以及 Cube 和 Ontop 工具执行受控查询。
 
-## 打开工作台与验收
+Workbench 的模型转发入口通过 ALB 的 8443 专用监听器接收请求，安全组只允许 AgentCore 连接该端口。Workbench 任务通过 `asm-exec` 解析凭据。发送给 DeepSeek 的内容包含问题、识别出的查询意图、生成 SQL 所需的表结构、查询示例及指标语义。Athena 数据行、报价结果、SOP 正文和用户 access token 保留在服务端。启用模型前按组织的数据出境规则核对问题内容和表元数据。
 
-在独立终端启动转发并保持会话，再打开 [Context 工作台](http://127.0.0.1:8082/)。
+## 其他 Agent 或 MCP 客户端接入
 
-```bash
-AWS_PROFILE=cn AWS_REGION=cn-northwest-1 bash scripts/open-context.sh
-```
+1. 从 `<namespace>-Workbench` 栈的 `ContextMcpUrl` 输出取得私网 HTTPS `/mcp` 地址。客户端需要能解析并访问该域名，并信任工作台的 TLS 证书。
+2. 选择 **Streamable HTTP**。每次请求发送 `Authorization: Bearer <access token>`。客户端从企业 IdP 获取并刷新 token，audience 使用工作台配置中的值。主体需要所查工厂的 `ask` 权限，例如 `planner`。
+3. 完成 MCP `initialize`，通过 `tools/list` 发现工具。会话采用无状态处理。读取 `get_context` 的结果后，把其 `releaseId`、选中的操作和 SQL 传给 `query_sql`。
 
-工作台容器滚动更新后，如果已有隧道无法返回页面，结束旧会话并重新运行命令。
+| 工具 | 输入 | 输出 |
+| --- | --- | --- |
+| `get_context` | `domainId`、`plant`，例如 `replenishment / EAST`。 | `releaseId`、发布摘要、快照、来源和工具修订、业务语义及允许的 `statements`。 |
+| `query_sql` | `domainId`、`plant`、`releaseId`、`operation`、`sql`。从 Context 选取 `inventory` 或已发布的 `supply` 查询，保留 `?` 占位符。 | 经发布摘要校验的结果行、来源、Athena `queryExecutionId`，以及供应查询对应的 SOP 依据。 |
 
-1. 在 Glue 数据源区选择 `replenishment_poc` 和四张样例表。展开表名以查看字段和类型。
-2. 为 Context 命名。上传 [OWL 本体](../runtime/ontop/replenishment-ontology.ttl) 和 [R2RML 映射](../runtime/ontop/replenishment.r2rml.ttl)，保存草稿。
-3. 打开 Playground。一般用户直接在默认发布版本中提问。维护者在版本菜单选择刚保存的草稿，输入「华东工厂组件 A 未来七天缺多少件？哪家供应商符合补货要求？」并发送。期待回答为库存 80 件、需求 120 件、缺口 40 件，推荐供应商甲，报价 QT-001。展开「查看数据依据和 SOP 条款」核对库存快照和规则。
-4. 勾选 DeepSeek 后可用「第一种组件」等别称。只把问题文本发送给模型。库存、报价和供应商有效性由 Agent 依据查询结果计算。
-5. 草稿查到业务数据后可发布。发布后的下一次默认问答使用新版本。重新发布一个已验证的旧版本即可回滚。每个回答显示此次查到的 Context 名称和版本编号。列表显示最近 25 个版本及当前发布版本。
-6. 可用下列脚本在**样例环境**验证版本隔离。脚本创建两份合成映射，暂时切换工作台和正式 Agent 共用的发布指针，并在已有发布版本时恢复它。标准映射缺口为 40 件，测试映射模拟库存等于需求，缺口为 0 件。
+MCP 只执行 Context 中的参数化 SELECT。工厂、快照 ID 和时点由服务端绑定。每种查询上限为 250 行，并使用有单次扫描上限的 Athena 工作组。两次调用之间若切换了发布，重新运行 `get_context` 后再构造查询。处理工具响应时检查 `isError`，成功结果可从 `structuredContent` 读取。
 
-```bash
-node scripts/smoke-context.mjs http://127.0.0.1:8082
-```
-
-## 宁夏实测
-
-2026 年 12 月 26 日，工作台浏览器和正式问答入口均通过 AgentCore WEB 端点读取了同一已发布版本。工作台问「华东工厂组件 A 未来七天缺多少件？哪家供应商符合补货要求？」，页面在已加载的版本上用时 7.6 秒，返回缺口 40 件、成品甲和成品乙、供应商甲的 350 元报价 QT-001。展开依据可见库存快照 I-001 和《加急补货 SOP》3.1、4.2、5.1。正式问答入口启用 DeepSeek 后，用「第一种组件」提问得到了相同结果。
-
-同一问题在标准版本得到 40 件，在模拟库存等于需求的草稿中得到 0 件。试问草稿时，默认入口仍返回 40 件。发布测试版本后默认回答变为 0 件，回滚后恢复为 40 件。验收结束已恢复测试前的发布指针。
-
-## 首版边界与回收
-
-首版目录范围为同账号同区域的 `AwsDataCatalog`、`replenishment_poc` 及四张示例表。上传格式为 Turtle。映射支持 `rr:tableName` 和字段模板。用已授权的表或视图承载需要 SQL 或联接的映射。SPARQL 查询限于 SELECT 和 ASK，SELECT 最多返回 100 行。SSM 连接器权限授予能够维护合成数据 Context 的操作者。工作台按需加载所选版本并串行查询。生产多用户需要应用认证、权限隔离、审计和独立查询执行能力。
-
-问题类型目前覆盖补货场景已有的库存、需求、BOM、资质和报价。SOP 与查询模板随 Agent 镜像发布。每次问答由 Agent 在私网读取工作台发布指针并锁定版本，然后对同一版本执行各项读取。正式网页仅使用已发布版本。
-
-按原部署上下文销毁 `SageContext`，再按需回收基础栈。制品桶保留，便于导出版本及上次验收查询。
+[宁夏端到端验收](production.md#2026-年-12-月-27-日宁夏-deepseek-与-mcp-复验) · [早期 SageContext 工作台记录](archive/context-workbench.md)

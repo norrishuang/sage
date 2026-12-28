@@ -63,18 +63,7 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 
 ## Playground 与 MCP 接入
 
-`Playground → AgentCore → MCP get_context → SQL 生成 → MCP query_sql → Athena → Playground`
-
-AgentCore 在每轮开始时取得授权工厂的已发布 Context。配置 DeepSeek 后，Playground 默认用指定模型生成 SQL。模型请求经 ALB 的 8443 专用监听器转发，安全组将该端口限定给 AgentCore。凭据由 Workbench 任务通过 `asm-exec` 解析。外发内容包含用户问题、识别出的查询意图和 SQL 所需的表结构、示例与指标语义。Athena 数据行、报价结果、SOP 正文和用户 access token 留在服务端。启用前按既有数据出境规则核对问题内容和表元数据。省略 `deepSeek` 时使用固定 SQL。已启用模型的环境也可在 `POST /v1/ask` 中传入 `"useModel": false`。请求模型的问答若调用失败，会返回查询错误。
-
-其他 Agent 或 MCP 客户端可在企业网络内直接使用 `ContextMcpUrl`。选择 **Streamable HTTP**，在每次请求中发送企业 IdP 签发的 `Authorization: Bearer <access token>`，audience 使用配置的工作台 audience。主体需要所查工厂的 `ask` 权限，例如 `planner`。客户端先完成 MCP `initialize`，再用 `tools/list` 发现工具。服务端采用无状态请求，客户端需要自行从企业 IdP 获取和刷新 access token。
-
-| 工具 | 参数及结果 |
-| --- | --- |
-| `get_context` | 参数 `domainId`、`plant`，例如 `replenishment / EAST`。返回生效 `releaseId`、发布校验摘要、快照、字段和业务语义，以及支持的 `statements`。 |
-| `query_sql` | 参数 `domainId`、`plant`、`releaseId`、`operation`、`sql`。选取 Context 给出的 `inventory` 或 `supply` 查询，保留 `?` 占位符。返回经发布摘要校验的行、来源、Athena `queryExecutionId`，以及适用的 SOP 依据。 |
-
-查询入口只执行当前 Context 批准的参数化 SELECT，由服务端绑定工厂、快照 ID 和时间戳。每种查询上限为 250 行，使用具有单次扫描上限的 Athena 工作组。发布在两次调用之间切换时，客户端需重新读取 Context。Playground 在答案依据中显示执行引擎和 SQL 执行 ID。独立 BI 查询仍使用 Cube，与问答共享同一份发布清单。
+首份发布生效后，已发布问答通过 AgentCore 和 MCP 执行。其他 Agent 使用 `ContextMcpUrl` 接入同一份 Context。问答链路、模型设置的运行语义和客户端协议见 [Context 与 MCP 指南](context.md)。
 
 ## 更新、备份与回退
 
