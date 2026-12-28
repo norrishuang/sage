@@ -1,9 +1,10 @@
 {
+  "mode": "lightweight",
   "account": "111122223333",
   "namespace": "sage-prod",
   "vpcCidr": "10.220.0.0/20",
   "athenaScanLimitBytes": 1000000000,
-  "vocbenchBaseIri": "https://data.example.com/ontology/replenishment",
+  "ontologyBaseIri": "https://data.example.com/ontology",
   "ingress": {
     "cidr": "10.30.0.0/24",
     "certificateArn": "arn:aws-cn:acm:cn-northwest-1:111122223333:certificate/00000000-0000-0000-0000-000000000000"
@@ -13,20 +14,48 @@
     "issuer": "https://idp.example.com",
     "audience": "sage-workbench",
     "jwksUrl": "https://idp.example.com/.well-known/jwks.json",
+    "groupsClaim": "groups",
     "roles": {
-      "replace-with-editor-sub": ["editor"],
-      "replace-with-reviewer-sub": ["reviewer"],
-      "replace-with-data-owner-sub": ["data_owner"],
-      "replace-with-quality-owner-sub": ["quality_owner"],
-      "replace-with-publisher-sub": ["publisher"],
-      "replace-with-planner-sub": ["planner"],
-      "replace-with-bi-reader-sub": ["bi_reader"]
+      "replace-with-editor-sub": ["editor", { "role": "editor", "domainId": "sales", "scopes": ["NORTH", "WEST"] }],
+      "replace-with-reviewer-sub": ["reviewer", { "role": "reviewer", "domainId": "sales", "scopes": ["NORTH", "WEST"] }]
     }
   },
-  "qualificationSnapshots": [
-    { "id": "qualification-2026-12-27", "at": "2026-12-27T01:00:00.000Z" }
+  "scopeValues": [
+    { "id": "NORTH", "name": "华北区", "aliases": ["华北"] },
+    { "id": "WEST", "name": "华西区", "aliases": ["华西"] }
   ],
-  "inventorySnapshots": [
-    { "id": "inventory-2026-12-27", "at": "2026-12-27T01:00:00.000Z" }
-  ]
+  "domains": [
+    {
+      "id": "sales",
+      "name": "销售",
+      "aliases": ["销售额", "订单"],
+      "scopes": ["NORTH", "WEST"],
+      "exampleQuestions": ["华北区上月销售额是多少？"]
+    }
+  ],
+  "semantic": {
+    "domains": [
+      {
+        "id": "sales",
+        "databases": ["sales_mart"],
+        "scopes": [{ "id": "region", "label": "区域", "column": "region_code" }]
+      }
+    ],
+    "dataLocations": ["arn:aws-cn:s3:::example-sales-lake/mart"]
+  },
+  "accessGroups": [
+    {
+      "id": "demo-planners",
+      "idpGroups": ["sage-demo-planners"],
+      "grants": [{ "role": "planner", "domainId": "replenishment", "scopes": ["EAST"] }]
+    },
+    {
+      "id": "north-sales",
+      "idpGroups": ["sage-north-sales"],
+      "grants": [{ "role": "planner", "domainId": "sales", "scopes": ["NORTH"] }]
+    }
+  ],
+  "demo": { "enabled": true },
+  "rateLimits": { "askPerMinute": 20, "sqlPerMinute": 60 },
+  "alarmTopicArn": "arn:aws-cn:sns:cn-northwest-1:111122223333:sage-alarms"
 }

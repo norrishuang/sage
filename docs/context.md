@@ -1,31 +1,52 @@
 # SAGE Context 与 MCP 接入
 
-SAGE Context 以生效发布为准，把获准业务域和工厂的数据快照、来源、只读查询及业务语义交给 Agent。当前生产配置支持华东工厂的补货业务。配置和首发步骤见[生产部署手册](production.md)。
+SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 SQL 执行。每个业务域的上下文来自审核者批准的语义模型修订，包括 Glue 表结构、业务概念与关系、指标口径、已验证查询和 SOP 条款。语义模型的扫描与审批见[生产部署手册](production.md#接入自有-glue-catalog)。
 
-## Playground 问答
-
-`Playground → AgentCore → MCP get_context → SQL 生成 → MCP query_sql → Athena → Playground`
-
-1. Playground 把问题提交给工作台的 `POST /v1/ask`。工作台验证企业 OIDC 身份，确定业务域、工厂和生效发布，再调用 AgentCore 的 `WEB` 端点。
-2. AgentCore 携带用户授权调用 `get_context`，读取同一份发布的快照、表字段和 SQL 口径。AgentCore 根据问题选择库存或供应查询。
-3. 配置 `deepSeek` 后，Playground 默认使用指定模型生成 SQL。省略该配置时使用 Context 提供的固定 SQL。已启用模型的环境也可在问答请求中传入 `"useModel": false`。模型调用失败时，请求返回查询错误。
-4. AgentCore 调用 `query_sql`，MCP 服务校验语句并执行 Athena 查询。AgentCore 将结果整理成回答。Playground 展示生效版本、数据时点及查询依据，使用 DeepSeek 时显示模型名称，执行 SQL 时显示 Athena 执行 ID。
-
-已发布问答和独立的 Cube BI 共享同一份发布清单。工作台维护人员从候选发布页试问草稿时，服务按候选制品、快照以及 Cube 和 Ontop 工具执行受控查询。
-
-Workbench 的模型转发入口通过 ALB 的 8443 专用监听器接收请求，安全组只允许 AgentCore 连接该端口。Workbench 任务通过 `asm-exec` 解析凭据。发送给 DeepSeek 的内容包含问题、识别出的查询意图、生成 SQL 所需的表结构、查询示例及指标语义。Athena 数据行、报价结果、SOP 正文和用户 access token 保留在服务端。启用模型前按组织的数据出境规则核对问题内容和表元数据。
-
-## 其他 Agent 或 MCP 客户端接入
+## 接入方式
 
 1. 从 `<namespace>-Workbench` 栈的 `ContextMcpUrl` 输出取得私网 HTTPS `/mcp` 地址。客户端需要能解析并访问该域名，并信任工作台的 TLS 证书。
-2. 选择 **Streamable HTTP**。每次请求发送 `Authorization: Bearer <access token>`。客户端从企业 IdP 获取并刷新 token，audience 使用工作台配置中的值。主体需要所查工厂的 `ask` 权限，例如 `planner`。
-3. 完成 MCP `initialize`，通过 `tools/list` 发现工具。会话采用无状态处理。读取 `get_context` 的结果后，把其 `releaseId`、选中的操作和 SQL 传给 `query_sql`。
+2. 选择 **Streamable HTTP**。每次请求发送 `Authorization: Bearer <access token>`，token 由企业 IdP 签发，audience 使用工作台配置中的值。主体需要所查业务域的 `ask` 权限，例如 `planner`。会话采用无状态处理。
+3. 完成 `initialize` 后，通过 `tools/list` 发现工具。处理工具响应时检查 `isError`，成功结果和结构化错误都在 `structuredContent` 中。
+
+## 工具
 
 | 工具 | 输入 | 输出 |
 | --- | --- | --- |
-| `get_context` | `domainId`、`plant`，例如 `replenishment / EAST`。 | `releaseId`、发布摘要、快照、来源和工具修订、业务语义及允许的 `statements`。 |
-| `query_sql` | `domainId`、`plant`、`releaseId`、`operation`、`sql`。从 Context 选取 `inventory` 或已发布的 `supply` 查询，保留 `?` 占位符。 | 经发布摘要校验的结果行、来源、Athena `queryExecutionId`，以及供应查询对应的 SOP 依据。 |
+| `list_domains` | 无 | 当前身份可查询的业务域、生效的语义模型修订、行级范围及其允许取值。 |
+| `search_context` | `domainId`、`question` | 与问题相关的表和列（类型、角色、描述、同义词、非敏感样例值）、join 路径、指标表达式、已验证查询、SOP 条款、行级范围列、`allowedScopeValues`、SQL 方言与规则，以及 `revision`。 |
+| `describe_table` | `domainId`、`table` | 一张表的全部列与关系。 |
+| `execute_sql` | `domainId`、`sql`、可选 `revision` | 列定义、最多 1000 行结果、`truncated`、Athena `queryExecutionId`、扫描字节数，以及服务端核对的表和范围。 |
 
-MCP 只执行 Context 中的参数化 SELECT。工厂、快照 ID 和时点由服务端绑定。每种查询上限为 250 行，并使用有单次扫描上限的 Athena 工作组。两次调用之间若切换了发布，重新运行 `get_context` 后再构造查询。处理工具响应时检查 `isError`，成功结果可从 `structuredContent` 读取。
+推荐流程：`search_context` → Agent 按返回的表、join 和指标写一条 Athena（Trino）SELECT → `execute_sql`，并传入 `revision`。若返回 `RELEASE_STALE`，重新调用 `search_context`。
 
-[宁夏端到端验收](production.md#2026-年-12-月-27-日宁夏-deepseek-与-mcp-复验) · [早期 SageContext 工作台记录](archive/context-workbench.md)
+## SQL 执行规则
+
+`execute_sql` 先做词法检查，再用 Athena `EXPLAIN (TYPE IO)` 由引擎解析语句实际读取的表和下推的过滤条件，通过后才执行：
+
+- 只接受一条只读 SELECT 或 WITH 语句，不接受注释、DDL、DML、`TABLE(...)` 表函数。
+- 只能读取已批准语义模型中的表。CTE、视图展开后的基表与 `information_schema` 等系统表都在检查范围内。
+- 带行级范围列的表必须按调用者允许的取值过滤，例如 `WHERE plant_id IN ('EAST')`。过滤可写在任一 join 表上，只要引擎能把条件传递到每张受控表。
+- 查询在独立的 `<namespace>-sage-context-sql` Athena 工作组执行，受单次扫描上限和 30 秒执行时间限制。
+
+错误以结构化形式返回，Agent 可据此自行修正后重试：
+
+| 代码 | 含义 | 附加字段 |
+| --- | --- | --- |
+| `SQL_REJECTED` | 不是单条只读 SELECT | `reason` |
+| `SQL_INVALID` | Athena 无法编译语句 | `detail`（已去除 ARN、账号和 S3 地址） |
+| `SQL_TABLE_FORBIDDEN` | 读取了模型之外的表 | `tables` |
+| `SQL_SCOPE_REQUIRED` | 受控表缺少范围过滤或超出允许取值 | `table`、`column`、`allowed` |
+| `SQL_TIMEOUT`、`SQL_SCAN_LIMIT` | 超过时间或扫描上限 | — |
+| `SQL_FAILED` | 执行失败 | `detail`（仅 Athena 错误类型） |
+| `NO_SEMANTIC_MODEL`、`RELEASE_STALE`、`FORBIDDEN` | 尚无批准的模型、模型已更新或无权访问 | — |
+| `ACCESS_AMBIGUOUS`、`ACCESS_UNAVAILABLE` | 用户属于多个访问组，或无法取得组角色凭据 | `groups` |
+
+配置访问组后，`execute_sql` 以调用者所属组的 IAM 角色执行，会话带有用户的 `SourceIdentity`，Lake Formation 按该组的数据单元格过滤器强制行列权限，即使语句未加范围条件也只返回该组可见的行。`list_domains` 与 `search_context` 显示的 `allowedScopeValues` 与执行时生效的范围一致。用户属于多个对该域有权限的访问组时返回 `ACCESS_AMBIGUOUS`。权限配置见[生产部署手册](production.md#按用户组的数据权限)。
+
+## Playground 问答
+
+`Playground → AgentCore → search_context → 模型生成 SQL → execute_sql（失败时带错误修正，最多重试两次）→ 回答`
+
+配置模型后，SQL 由模型生成。未配置模型或问答请求传入 `"useModel": false` 时，AgentCore 选用与问题最匹配的已验证查询，同样经 `execute_sql` 执行。回答默认由结果行确定性生成；部署配置 `semantic.answerWithModel` 为 `true` 时，才把结果行（最多 100 行）发送给模型组织回答。发送给模型的内容为问题、表结构与描述、指标口径、SOP 摘要和非敏感列的样例值，用户 access token 不会发送给模型。启用前按组织的数据出境规则核对。
+
+尚无批准语义模型的业务域沿用早期的发布清单问答，工具为 `get_context` 与 `query_sql`，见[早期 SageContext 工作台记录](archive/context-workbench.md)及 [2026 年 12 月宁夏复验](production.md#2026-年-12-月-27-日宁夏-deepseek-与-mcp-复验)。

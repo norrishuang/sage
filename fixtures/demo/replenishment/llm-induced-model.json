@@ -1,0 +1,824 @@
+{
+  "schemaVersion": "sage.semantic/v1",
+  "domain": {
+    "id": "replenishment",
+    "name": "replenishment",
+    "description": "补货（replenishment）域：包含物料清单、库存快照、供应商资质与供应商报价，用于识别短缺组件、匹配受影响成品及备选供应商。",
+    "aliases": [
+      "补货",
+      "补货域",
+      "replenishment"
+    ]
+  },
+  "scopes": [
+    {
+      "id": "plant",
+      "label": "工厂"
+    }
+  ],
+  "sources": [
+    {
+      "id": "sage-prodval-replenishment-poc-bill-of-materials",
+      "kind": "glue-table",
+      "database": "sage_prodval_replenishment_poc",
+      "table": "bill_of_materials",
+      "columns": [
+        {
+          "name": "bom_entry_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "物料清单条目唯一标识。",
+          "synonyms": [
+            "BOM条目ID",
+            "物料清单ID"
+          ]
+        },
+        {
+          "name": "plant_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "工厂标识。",
+          "synonyms": [
+            "工厂ID",
+            "工厂编码"
+          ]
+        },
+        {
+          "name": "component_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "组件标识。",
+          "synonyms": [
+            "组件ID",
+            "零件ID"
+          ]
+        },
+        {
+          "name": "product_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "成品标识。",
+          "synonyms": [
+            "产品ID",
+            "成品ID"
+          ]
+        },
+        {
+          "name": "product_name",
+          "type": "string",
+          "origin": "llm",
+          "role": "dimension",
+          "description": "成品名称。",
+          "synonyms": [
+            "产品名称"
+          ]
+        }
+      ],
+      "origin": "scan",
+      "rowScopes": {
+        "plant": "plant_id"
+      }
+    },
+    {
+      "id": "sage-prodval-replenishment-poc-inventory-snapshot",
+      "kind": "glue-table",
+      "database": "sage_prodval_replenishment_poc",
+      "table": "inventory_snapshot",
+      "columns": [
+        {
+          "name": "inventory_snapshot_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "库存快照唯一标识。",
+          "synonyms": [
+            "库存快照ID"
+          ]
+        },
+        {
+          "name": "plant_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "工厂标识。",
+          "synonyms": [
+            "工厂ID",
+            "工厂编码"
+          ]
+        },
+        {
+          "name": "plant_name",
+          "type": "string",
+          "origin": "llm",
+          "role": "dimension",
+          "description": "工厂名称。",
+          "synonyms": [
+            "工厂名"
+          ]
+        },
+        {
+          "name": "component_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "组件标识。",
+          "synonyms": [
+            "组件ID",
+            "零件ID"
+          ]
+        },
+        {
+          "name": "component_name",
+          "type": "string",
+          "origin": "llm",
+          "role": "dimension",
+          "description": "组件名称。",
+          "synonyms": [
+            "组件名",
+            "零件名称"
+          ]
+        },
+        {
+          "name": "snapshot_at_utc",
+          "type": "timestamp",
+          "origin": "llm",
+          "role": "time",
+          "description": "库存快照时间（UTC）。",
+          "synonyms": [
+            "快照时间",
+            "库存快照时间"
+          ]
+        },
+        {
+          "name": "available_units",
+          "type": "int",
+          "origin": "llm",
+          "role": "measure",
+          "description": "可用库存数量（单位：件）。",
+          "synonyms": [
+            "可用库存",
+            "可用数量"
+          ]
+        },
+        {
+          "name": "net_demand_7d_units",
+          "type": "int",
+          "origin": "llm",
+          "role": "measure",
+          "description": "七天净需求数量（单位：件）。",
+          "synonyms": [
+            "七天净需求",
+            "7天净需求"
+          ]
+        }
+      ],
+      "origin": "scan",
+      "rowScopes": {
+        "plant": "plant_id"
+      }
+    },
+    {
+      "id": "sage-prodval-replenishment-poc-supplier-qualification",
+      "kind": "glue-table",
+      "database": "sage_prodval_replenishment_poc",
+      "table": "supplier_qualification",
+      "columns": [
+        {
+          "name": "supplier_qualification_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "供应商资质记录唯一标识。",
+          "synonyms": [
+            "资质记录ID",
+            "供应商资质ID"
+          ]
+        },
+        {
+          "name": "plant_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "工厂标识。",
+          "synonyms": [
+            "工厂ID",
+            "工厂编码"
+          ]
+        },
+        {
+          "name": "component_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "组件标识。",
+          "synonyms": [
+            "组件ID",
+            "零件ID"
+          ]
+        },
+        {
+          "name": "supplier_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "供应商标识。",
+          "synonyms": [
+            "供应商ID"
+          ]
+        },
+        {
+          "name": "supplier_name",
+          "type": "string",
+          "origin": "llm",
+          "role": "dimension",
+          "description": "供应商名称。",
+          "synonyms": [
+            "供应商名"
+          ]
+        },
+        {
+          "name": "valid_from",
+          "type": "date",
+          "origin": "llm",
+          "role": "time",
+          "description": "资质生效日期（含当日）。",
+          "synonyms": [
+            "资质起始日期",
+            "生效日期"
+          ]
+        },
+        {
+          "name": "valid_to",
+          "type": "date",
+          "origin": "llm",
+          "role": "time",
+          "description": "资质失效日期（含当日）。",
+          "synonyms": [
+            "资质截止日期",
+            "失效日期"
+          ]
+        }
+      ],
+      "origin": "scan",
+      "rowScopes": {
+        "plant": "plant_id"
+      }
+    },
+    {
+      "id": "sage-prodval-replenishment-poc-supplier-quote",
+      "kind": "glue-table",
+      "database": "sage_prodval_replenishment_poc",
+      "table": "supplier_quote",
+      "columns": [
+        {
+          "name": "supplier_quote_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "供应商报价记录唯一标识。",
+          "synonyms": [
+            "报价ID",
+            "供应商报价ID"
+          ]
+        },
+        {
+          "name": "plant_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "工厂标识。",
+          "synonyms": [
+            "工厂ID",
+            "工厂编码"
+          ]
+        },
+        {
+          "name": "component_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "组件标识。",
+          "synonyms": [
+            "组件ID",
+            "零件ID"
+          ]
+        },
+        {
+          "name": "supplier_id",
+          "type": "string",
+          "origin": "llm",
+          "role": "identifier",
+          "description": "供应商标识。",
+          "synonyms": [
+            "供应商ID"
+          ]
+        },
+        {
+          "name": "quote_version",
+          "type": "string",
+          "origin": "llm",
+          "role": "dimension",
+          "description": "报价版本。",
+          "synonyms": [
+            "版本",
+            "报价版本号"
+          ]
+        },
+        {
+          "name": "unit_price_cny",
+          "type": "decimal(10,2)",
+          "origin": "llm",
+          "role": "measure",
+          "description": "单价（人民币元）。",
+          "synonyms": [
+            "单价",
+            "报价单价"
+          ]
+        }
+      ],
+      "origin": "scan",
+      "rowScopes": {
+        "plant": "plant_id"
+      }
+    }
+  ],
+  "concepts": [
+    {
+      "id": "BillOfMaterials",
+      "label": "物料清单",
+      "source": "sage-prodval-replenishment-poc-bill-of-materials",
+      "key": [
+        "bom_entry_id"
+      ],
+      "labelColumn": "product_name",
+      "origin": "llm",
+      "description": "工厂内成品与组件的物料清单关系，用于按工厂和组件列出受影响成品。",
+      "synonyms": [
+        "BOM",
+        "物料清单条目"
+      ],
+      "properties": [
+        {
+          "id": "bomPlantId",
+          "label": "工厂标识",
+          "column": "plant_id",
+          "description": "物料清单所属工厂。",
+          "synonyms": [
+            "工厂ID"
+          ]
+        },
+        {
+          "id": "bomComponentId",
+          "label": "组件标识",
+          "column": "component_id",
+          "description": "物料清单中的组件。",
+          "synonyms": [
+            "组件ID"
+          ]
+        },
+        {
+          "id": "bomProductId",
+          "label": "成品标识",
+          "column": "product_id",
+          "description": "物料清单中的成品。",
+          "synonyms": [
+            "产品ID"
+          ]
+        },
+        {
+          "id": "bomProductName",
+          "label": "成品名称",
+          "column": "product_name",
+          "description": "物料清单中的成品名称。",
+          "synonyms": [
+            "产品名称"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "InventorySnapshot",
+      "label": "库存快照",
+      "source": "sage-prodval-replenishment-poc-inventory-snapshot",
+      "key": [
+        "inventory_snapshot_id"
+      ],
+      "labelColumn": "plant_name",
+      "origin": "llm",
+      "description": "按工厂和组件记录的库存快照，包含可用库存与七天净需求，用于计算短缺缺口。",
+      "synonyms": [
+        "库存",
+        "库存快照记录"
+      ],
+      "properties": [
+        {
+          "id": "invPlantId",
+          "label": "工厂标识",
+          "column": "plant_id",
+          "description": "库存快照所属工厂。",
+          "synonyms": [
+            "工厂ID"
+          ]
+        },
+        {
+          "id": "invPlantName",
+          "label": "工厂名称",
+          "column": "plant_name",
+          "description": "库存快照所属工厂名称。",
+          "synonyms": [
+            "工厂名"
+          ]
+        },
+        {
+          "id": "invComponentId",
+          "label": "组件标识",
+          "column": "component_id",
+          "description": "库存快照中的组件。",
+          "synonyms": [
+            "组件ID"
+          ]
+        },
+        {
+          "id": "invComponentName",
+          "label": "组件名称",
+          "column": "component_name",
+          "description": "库存快照中的组件名称。",
+          "synonyms": [
+            "组件名"
+          ]
+        },
+        {
+          "id": "invSnapshotAt",
+          "label": "快照时间",
+          "column": "snapshot_at_utc",
+          "description": "库存快照时间（UTC）。",
+          "synonyms": [
+            "快照时间"
+          ]
+        },
+        {
+          "id": "invAvailableUnits",
+          "label": "可用库存",
+          "column": "available_units",
+          "description": "可用库存数量（件）。",
+          "synonyms": [
+            "可用数量"
+          ]
+        },
+        {
+          "id": "invNetDemand7d",
+          "label": "七天净需求",
+          "column": "net_demand_7d_units",
+          "description": "七天净需求数量（件）。",
+          "synonyms": [
+            "7天净需求"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "SupplierQualification",
+      "label": "供应商资质",
+      "source": "sage-prodval-replenishment-poc-supplier-qualification",
+      "key": [
+        "supplier_qualification_id"
+      ],
+      "labelColumn": "supplier_name",
+      "origin": "llm",
+      "description": "按工厂、组件和供应商记录的资质有效期，起止日期均包含；缺少资质记录或日期的标为待核实。",
+      "synonyms": [
+        "资质",
+        "供应商资质记录"
+      ],
+      "properties": [
+        {
+          "id": "qualPlantId",
+          "label": "工厂标识",
+          "column": "plant_id",
+          "description": "资质所属工厂。",
+          "synonyms": [
+            "工厂ID"
+          ]
+        },
+        {
+          "id": "qualComponentId",
+          "label": "组件标识",
+          "column": "component_id",
+          "description": "资质对应的组件。",
+          "synonyms": [
+            "组件ID"
+          ]
+        },
+        {
+          "id": "qualSupplierId",
+          "label": "供应商标识",
+          "column": "supplier_id",
+          "description": "资质对应的供应商。",
+          "synonyms": [
+            "供应商ID"
+          ]
+        },
+        {
+          "id": "qualSupplierName",
+          "label": "供应商名称",
+          "column": "supplier_name",
+          "description": "资质对应的供应商名称。",
+          "synonyms": [
+            "供应商名"
+          ]
+        },
+        {
+          "id": "qualValidFrom",
+          "label": "资质生效日期",
+          "column": "valid_from",
+          "description": "资质生效日期（含当日）。",
+          "synonyms": [
+            "生效日期"
+          ]
+        },
+        {
+          "id": "qualValidTo",
+          "label": "资质失效日期",
+          "column": "valid_to",
+          "description": "资质失效日期（含当日）。",
+          "synonyms": [
+            "失效日期"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "SupplierQuote",
+      "label": "供应商报价",
+      "source": "sage-prodval-replenishment-poc-supplier-quote",
+      "key": [
+        "supplier_quote_id"
+      ],
+      "origin": "llm",
+      "description": "按工厂、组件和供应商记录的报价及报价版本；仅有报价不能证明资质。",
+      "synonyms": [
+        "报价",
+        "供应商报价记录"
+      ],
+      "properties": [
+        {
+          "id": "quotePlantId",
+          "label": "工厂标识",
+          "column": "plant_id",
+          "description": "报价所属工厂。",
+          "synonyms": [
+            "工厂ID"
+          ]
+        },
+        {
+          "id": "quoteComponentId",
+          "label": "组件标识",
+          "column": "component_id",
+          "description": "报价对应的组件。",
+          "synonyms": [
+            "组件ID"
+          ]
+        },
+        {
+          "id": "quoteSupplierId",
+          "label": "供应商标识",
+          "column": "supplier_id",
+          "description": "报价对应的供应商。",
+          "synonyms": [
+            "供应商ID"
+          ]
+        },
+        {
+          "id": "quoteVersion",
+          "label": "报价版本",
+          "column": "quote_version",
+          "description": "报价版本。",
+          "synonyms": [
+            "版本"
+          ]
+        },
+        {
+          "id": "quoteUnitPriceCny",
+          "label": "单价（人民币元）",
+          "column": "unit_price_cny",
+          "description": "报价单价（人民币元）。",
+          "synonyms": [
+            "单价"
+          ]
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "bomToInventory",
+      "label": "物料清单组件对应库存快照",
+      "description": "按工厂和组件匹配物料清单与库存快照。",
+      "from": "BillOfMaterials",
+      "to": "InventorySnapshot",
+      "cardinality": "many-to-one",
+      "join": [
+        {
+          "from": "plant_id",
+          "to": "plant_id"
+        },
+        {
+          "from": "component_id",
+          "to": "component_id"
+        }
+      ],
+      "origin": "llm"
+    },
+    {
+      "id": "inventoryToQualification",
+      "label": "库存组件对应供应商资质",
+      "description": "按工厂和组件匹配库存快照与供应商资质。",
+      "from": "InventorySnapshot",
+      "to": "SupplierQualification",
+      "cardinality": "one-to-many",
+      "join": [
+        {
+          "from": "plant_id",
+          "to": "plant_id"
+        },
+        {
+          "from": "component_id",
+          "to": "component_id"
+        }
+      ],
+      "origin": "llm"
+    },
+    {
+      "id": "inventoryToQuote",
+      "label": "库存组件对应供应商报价",
+      "description": "按工厂和组件匹配库存快照与供应商报价。",
+      "from": "InventorySnapshot",
+      "to": "SupplierQuote",
+      "cardinality": "one-to-many",
+      "join": [
+        {
+          "from": "plant_id",
+          "to": "plant_id"
+        },
+        {
+          "from": "component_id",
+          "to": "component_id"
+        }
+      ],
+      "origin": "llm"
+    },
+    {
+      "id": "qualificationToQuote",
+      "label": "资质与报价按供应商匹配",
+      "description": "按工厂、组件和供应商匹配资质与报价。",
+      "from": "SupplierQualification",
+      "to": "SupplierQuote",
+      "cardinality": "one-to-many",
+      "join": [
+        {
+          "from": "plant_id",
+          "to": "plant_id"
+        },
+        {
+          "from": "component_id",
+          "to": "component_id"
+        },
+        {
+          "from": "supplier_id",
+          "to": "supplier_id"
+        }
+      ],
+      "origin": "llm"
+    }
+  ],
+  "documents": [
+    {
+      "id": "expedited-replenishment",
+      "kind": "sop",
+      "title": "加急补货 SOP",
+      "version": "1.0",
+      "uri": "sop/expedited-replenishment.txt",
+      "sections": [
+        {
+          "id": "3.1",
+          "title": "判定短缺",
+          "summary": "逐组件计算 max(0, 七天净需求 − 可用库存)，仅缺口大于零的组件列为短缺项；按工厂和组件匹配物料清单列出受影响成品。"
+        },
+        {
+          "id": "4.1",
+          "title": "匹配资质和报价",
+          "summary": "按工厂、组件和供应商匹配资质与报价，记录报价版本。"
+        },
+        {
+          "id": "4.2",
+          "title": "资质有效性",
+          "summary": "备选供应商必须在业务日期具有有效资质，起止日期均包含；仅有报价不能证明资质；缺少资质记录或日期的标为待核实。"
+        }
+      ]
+    }
+  ],
+  "metrics": [
+    {
+      "id": "shortageUnits",
+      "label": "短缺缺口",
+      "description": "逐组件计算 max(0, 七天净需求 − 可用库存)，仅缺口大于零的组件列为短缺项。",
+      "source": "sage-prodval-replenishment-poc-inventory-snapshot",
+      "expression": "sum(greatest(net_demand_7d_units - available_units, 0))",
+      "filters": [
+        "net_demand_7d_units > available_units"
+      ],
+      "dimensions": [
+        "plant_id",
+        "component_id"
+      ],
+      "unit": "件",
+      "synonyms": [
+        "缺口",
+        "短缺数量"
+      ],
+      "origin": "llm"
+    },
+    {
+      "id": "availableUnits",
+      "label": "可用库存合计",
+      "description": "可用库存数量合计（件）。",
+      "source": "sage-prodval-replenishment-poc-inventory-snapshot",
+      "expression": "sum(available_units)",
+      "dimensions": [
+        "plant_id",
+        "component_id"
+      ],
+      "unit": "件",
+      "synonyms": [
+        "可用库存",
+        "库存合计"
+      ],
+      "origin": "llm"
+    },
+    {
+      "id": "netDemand7dUnits",
+      "label": "七天净需求合计",
+      "description": "七天净需求数量合计（件）。",
+      "source": "sage-prodval-replenishment-poc-inventory-snapshot",
+      "expression": "sum(net_demand_7d_units)",
+      "dimensions": [
+        "plant_id",
+        "component_id"
+      ],
+      "unit": "件",
+      "synonyms": [
+        "七天净需求",
+        "7天净需求"
+      ],
+      "origin": "llm"
+    }
+  ],
+  "verifiedQueries": [
+    {
+      "id": "shortage-components",
+      "question": "哪些工厂和组件存在短缺？",
+      "description": "逐组件计算 max(0, 七天净需求 − 可用库存)，仅返回缺口大于零的组件。",
+      "sql": "SELECT plant_id, component_id, max(plant_name) AS plant_name, max(component_name) AS component_name, sum(greatest(net_demand_7d_units - available_units, 0)) AS shortage_units FROM \"sage_prodval_replenishment_poc\".\"inventory_snapshot\" GROUP BY plant_id, component_id HAVING sum(greatest(net_demand_7d_units - available_units, 0)) > 0",
+      "sources": [
+        "sage-prodval-replenishment-poc-inventory-snapshot"
+      ],
+      "metrics": [
+        "shortageUnits"
+      ],
+      "origin": "llm"
+    },
+    {
+      "id": "shortage-affected-products",
+      "question": "短缺组件影响哪些成品？",
+      "description": "按工厂和组件匹配物料清单，列出短缺组件对应的受影响成品。",
+      "sql": "SELECT b.plant_id, b.component_id, b.product_id, b.product_name, s.shortage_units FROM \"sage_prodval_replenishment_poc\".\"bill_of_materials\" b JOIN (SELECT plant_id, component_id, sum(greatest(net_demand_7d_units - available_units, 0)) AS shortage_units FROM \"sage_prodval_replenishment_poc\".\"inventory_snapshot\" GROUP BY plant_id, component_id HAVING sum(greatest(net_demand_7d_units - available_units, 0)) > 0) s ON b.plant_id = s.plant_id AND b.component_id = s.component_id",
+      "sources": [
+        "sage-prodval-replenishment-poc-bill-of-materials",
+        "sage-prodval-replenishment-poc-inventory-snapshot"
+      ],
+      "metrics": [
+        "shortageUnits"
+      ],
+      "origin": "llm"
+    },
+    {
+      "id": "shortage-supplier-quotes",
+      "question": "短缺组件的备选供应商报价及资质有效性如何？",
+      "description": "按工厂、组件和供应商匹配报价与资质，判断业务日期是否在资质有效期内（起止日期均包含）；缺少资质记录或日期的标为待核实。",
+      "sql": "SELECT q.plant_id, q.component_id, q.supplier_id, q.quote_version, q.unit_price_cny, ql.supplier_name, ql.valid_from, ql.valid_to, CASE WHEN ql.supplier_qualification_id IS NULL OR ql.valid_from IS NULL OR ql.valid_to IS NULL THEN '待核实' WHEN current_date BETWEEN ql.valid_from AND ql.valid_to THEN '有效' ELSE '无效' END AS qualification_status FROM \"sage_prodval_replenishment_poc\".\"supplier_quote\" q JOIN (SELECT plant_id, component_id, sum(greatest(net_demand_7d_units - available_units, 0)) AS shortage_units FROM \"sage_prodval_replenishment_poc\".\"inventory_snapshot\" GROUP BY plant_id, component_id HAVING sum(greatest(net_demand_7d_units - available_units, 0)) > 0) s ON q.plant_id = s.plant_id AND q.component_id = s.component_id LEFT JOIN \"sage_prodval_replenishment_poc\".\"supplier_qualification\" ql ON q.plant_id = ql.plant_id AND q.component_id = ql.component_id AND q.supplier_id = ql.supplier_id",
+      "sources": [
+        "sage-prodval-replenishment-poc-supplier-quote",
+        "sage-prodval-replenishment-poc-supplier-qualification",
+        "sage-prodval-replenishment-poc-inventory-snapshot"
+      ],
+      "metrics": [
+        "shortageUnits"
+      ],
+      "origin": "llm"
+    }
+  ]
+}

@@ -1,0 +1,219 @@
+// Synthesizes the production app offline in both deployment modes and checks the templates.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const work = mkdtempSync(join(tmpdir(), 'sage-cdk-'));
+after(() => rmSync(work, { recursive: true, force: true }));
+
+const example = name => JSON.parse(readFileSync(root + 'config/' + name, 'utf8'));
+const lightweight = example('production.example.json');
+const advanced = example('production.advanced.example.json');
+const tsx = join(root, 'node_modules/.bin/tsx');
+let runs = 0;
+
+function run(config, script = 'bin/production.ts') {
+  const directory = join(work, String(++runs));
+  const file = directory + '.json';
+  writeFileSync(file, JSON.stringify(config));
+  const result = spawnSync(tsx, [script, file], { cwd: root, encoding: 'utf8', env: {
+    PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: tmpdir(), AWS_REGION: 'cn-northwest-1', JSII_DEPRECATED: 'quiet',
+    SAGE_DEPLOY_CONFIG: file, CDK_OUTDIR: directory, CDK_CONTEXT_JSON: JSON.stringify({
+      ['availability-zones:account=' + config.account + ':region=cn-northwest-1']:
+        ['cn-northwest-1a', 'cn-northwest-1b', 'cn-northwest-1c'],
+    }),
+  } });
+  return { ...result, directory };
+}
+
+function synth(config) {
+  const { status, stderr, directory } = run(config);
+  assert.equal(status, 0, stderr);
+  const manifest = JSON.parse(readFileSync(join(directory, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.missing, undefined, 'synthesis needs no AWS lookups');
+  const suffix = '.template.json';
+  const stacks = Object.fromEntries(readdirSync(directory).filter(name => name.endsWith(suffix)).map(name =>
+    [name.slice(config.namespace.length + 1, -suffix.length), JSON.parse(readFileSync(join(directory, name), 'utf8'))]));
+  return { stacks, directory, manifest };
+}
+
+const resources = (template, type) => Object.values(template.Resources).filter(resource => resource.Type === type);
+const alarmsOf = template => resources(template, 'AWS::CloudWatch::Alarm');
+const container = template => resources(template, 'AWS::ECS::TaskDefinition')
+  .flatMap(task => task.Properties.ContainerDefinitions).find(({ Name }) => Name === 'Domains');
+const environment = template => Object.fromEntries(container(template).Environment.map(({ Name, Value }) => [Name, Value]));
+const without = (config, ...fields) => Object.fromEntries(Object.entries(config).filter(([key]) => !fields.includes(key)));
+
+const light = synth(lightweight);
+const full = synth(advanced);
+const demoDatabase = 'sage_prod_replenishment_poc';
+
+test('each mode deploys its stack set, and a configuration without a mode is advanced', () => {
+  assert.equal(advanced.mode, undefined);
+  assert.deepEqual(Object.keys(light.stacks).sort(), ['Data', 'Rdf4j', 'Runtime', 'Workbench']);
+  assert.deepEqual(Object.keys(full.stacks).sort(), ['Data', 'Metrics', 'Quality', 'Rdf4j', 'Release', 'Runtime', 'Sources',
+    'Supply', 'VocBench', 'VocBenchIdentities', 'VocBenchInitialization', 'Workbench']);
+});
+
+test('the lightweight mode has no VocBench, Cube or Ontop resources', () => {
+  for (const [name, template] of Object.entries(light.stacks)) {
+    const ids = Object.keys(template.Resources).join('\n');
+    assert.doesNotMatch(ids, /vocbench|cube|ontop/i, name);
+    assert.doesNotMatch(JSON.stringify(without(template, 'Metadata')), /vocbench|cube|ontop|SageT\d|SAGE_T[45678]_/i, name);
+  }
+  assert.equal(resources(light.stacks.Runtime, 'AWS::ECS::TaskDefinition').length, 0);
+  assert.equal(resources(light.stacks.Runtime, 'AWS::BedrockAgentCore::Runtime').length, 1);
+  assert.equal(resources(light.stacks.Rdf4j, 'AWS::ECS::Service').length, 1);
+});
+
+test('the lightweight Workbench owns a private state bucket and its task role', () => {
+  const { Workbench } = light.stacks;
+  const [bucket, ...others] = resources(Workbench, 'AWS::S3::Bucket');
+  assert.equal(others.length, 0);
+  assert.equal(bucket.DeletionPolicy, 'Retain');
+  assert.equal(bucket.Properties.VersioningConfiguration.Status, 'Enabled');
+  assert.ok(bucket.Properties.BucketEncryption);
+  assert.ok(Object.values(bucket.Properties.PublicAccessBlockConfiguration).every(value => value === true));
+  const [policy] = resources(Workbench, 'AWS::S3::BucketPolicy');
+  assert.ok(policy.Properties.PolicyDocument.Statement.some(statement => statement.Effect === 'Deny'
+    && statement.Condition.Bool['aws:SecureTransport'] === 'false'));
+  const roleId = Object.keys(Workbench.Resources).find(key => /^TaskRole/.test(key));
+  const [task] = resources(Workbench, 'AWS::ECS::TaskDefinition');
+  assert.deepEqual(task.Properties.TaskRoleArn, { 'Fn::GetAtt': [roleId, 'Arn'] });
+});
+
+test('the lightweight Workbench runs semantic Context MCP against the graph store', () => {
+  const { Workbench } = light.stacks;
+  const values = environment(Workbench);
+  assert.equal(values.SAGE_CONTEXT_ATHENA_WORKGROUP, values.SAGE_CONTEXT_SQL_WORKGROUP);
+  assert.equal(values.SAGE_SEMANTIC_BASE_IRI, lightweight.ontologyBaseIri + '/');
+  assert.match(values.SAGE_SEMANTIC_GRAPH_URL, /^http:\/\/rdf4j\.extensions\.sage-prod\.sage\.internal:8080\//);
+  assert.equal(values.SAGE_CONTEXT_MCP_ORIGIN, 'https://workbench.example.com');
+  for (const type of ['AWS::EC2::SecurityGroupEgress', 'AWS::EC2::SecurityGroupIngress']) {
+    assert.ok(resources(Workbench, type).some(({ Properties }) => Properties.FromPort === 8080
+      && /Rdf4j/.test(JSON.stringify(Properties))), type + ' to RDF4J');
+  }
+  // The demo stays available beside the customer domain in the example.
+  assert.deepEqual(Object.keys(JSON.parse(values.SAGE_SEMANTIC_DOMAINS_JSON)), ['sales', 'replenishment']);
+  // The stack reads the demo tables and the graph store by name, so they have to be deployed first.
+  const { dependencies } = light.manifest.artifacts['sage-prod-Workbench'];
+  for (const name of ['sage-prod-Data', 'sage-prod-Rdf4j', 'sage-prod-Runtime']) assert.ok(dependencies.includes(name), name);
+});
+
+for (const [mode, { stacks, directory }] of Object.entries({ lightweight: light, advanced: full })) {
+  test(`${mode}: the Workbench has a retained conversation table and rate limits`, () => {
+    const [table, ...others] = resources(stacks.Workbench, 'AWS::DynamoDB::Table');
+    assert.equal(others.length, 0);
+    assert.equal(table.DeletionPolicy, 'Retain');
+    assert.deepEqual(table.Properties.KeySchema, [{ AttributeName: 'id', KeyType: 'HASH' }]);
+    assert.deepEqual(table.Properties.AttributeDefinitions, [{ AttributeName: 'id', AttributeType: 'S' }]);
+    assert.deepEqual(table.Properties.TimeToLiveSpecification, { AttributeName: 'expiresAt', Enabled: true });
+    assert.equal(table.Properties.BillingMode, 'PAY_PER_REQUEST');
+    assert.equal(table.Properties.PointInTimeRecoverySpecification.PointInTimeRecoveryEnabled, false);
+    assert.equal(table.Properties.SSESpecification.SSEEnabled, true);
+    const { Properties: { PolicyDocument, Roles } } = stacks.Workbench.Resources.ConversationAccess;
+    assert.equal(Roles.length, 1);
+    assert.deepEqual(PolicyDocument.Statement[0].Action, ['GetItem', 'PutItem', 'UpdateItem', 'DeleteItem', 'ConditionCheckItem']
+      .map(action => 'dynamodb:' + action));
+    const values = environment(stacks.Workbench);
+    assert.equal(stacks.Workbench.Resources[values.SAGE_CONVERSATION_TABLE.Ref].Type, 'AWS::DynamoDB::Table');
+    assert.deepEqual(JSON.parse(values.SAGE_RATE_LIMIT_JSON), { askPerMinute: 20, sqlPerMinute: 60 });
+  });
+
+  test(`${mode}: the demo data is added without deleting objects`, () => {
+    const [upload, ...others] = resources(stacks.Data, 'Custom::CDKBucketDeployment');
+    assert.equal(others.length, 0);
+    assert.equal(upload.Properties.Prune, false);
+    assert.equal(upload.Properties.RetainOnDelete ?? true, true);
+    assert.equal(upload.Properties.DestinationBucketKeyPrefix, 'data');
+    assert.ok(resources(stacks.Data, 'AWS::IAM::Policy').flatMap(policy => policy.Properties.PolicyDocument.Statement)
+      .some(({ Effect, Action }) => Effect === 'Deny' && Action === 's3:DeleteObject*'));
+    const tables = resources(stacks.Data, 'AWS::Glue::Table');
+    assert.equal(tables.length, 4);
+    assert.ok(tables.every(table => table.DeletionPolicy === 'Retain'));
+    assert.deepEqual(JSON.parse(environment(stacks.Workbench).SAGE_DEMO_SEMANTIC_JSON),
+      { domainId: 'replenishment', database: demoDatabase });
+  });
+
+  test(`${mode}: the Workbench image context contains the demo model and no other fixtures`, () => {
+    const assets = JSON.parse(readFileSync(join(directory, 'sage-prod-Workbench.assets.json'), 'utf8'));
+    const image = Object.values(assets.dockerImages).find(({ source }) =>
+      source.dockerFile === 'deploy/workbench-image/Dockerfile');
+    const demo = join(directory, image.source.directory, 'fixtures/demo/replenishment');
+    assert.deepEqual(readdirSync(demo).sort(), ['semantic-model.json', 'sop']);
+    assert.ok(existsSync(join(demo, 'sop/expedited-replenishment.txt')));
+    assert.deepEqual(readdirSync(join(demo, '../..')), ['demo']);
+  });
+
+  test(`${mode}: the Workbench has alarms with namespaced names`, () => {
+    const alarms = alarmsOf(stacks.Workbench);
+    assert.deepEqual(alarms.map(({ Properties }) => Properties.AlarmName).filter(Boolean).sort(), [
+      'context-sql-failed-queries', 'conversation-table-throttles', 'workbench-cpu', 'workbench-memory',
+      'workbench-response-time-p95', 'workbench-target-5xx'].map(name => 'sage-prod-' + name));
+    assert.equal(alarms.length, 7, 'and the existing healthy-host alarm');
+  });
+}
+
+test('the alarm topic receives alarm and OK notifications', () => {
+  for (const { Properties } of alarmsOf(light.stacks.Workbench)) {
+    assert.deepEqual(Properties.AlarmActions, [lightweight.alarmTopicArn]);
+    assert.deepEqual(Properties.OKActions, [lightweight.alarmTopicArn]);
+  }
+  assert.ok(alarmsOf(full.stacks.Workbench).every(({ Properties }) => !Properties.AlarmActions));
+});
+
+test('the demo can be disabled, and the settings reach the Workbench', () => {
+  const { stacks } = synth({ ...without(lightweight, 'accessGroups', 'alarmTopicArn'), demo: { enabled: false },
+    rateLimits: { askPerMinute: 5 } });
+  assert.equal(resources(stacks.Data, 'Custom::CDKBucketDeployment').length, 0);
+  const values = environment(stacks.Workbench);
+  assert.equal(values.SAGE_DEMO_SEMANTIC_JSON, undefined);
+  assert.deepEqual(Object.keys(JSON.parse(values.SAGE_SEMANTIC_DOMAINS_JSON)), ['sales']);
+  assert.deepEqual(JSON.parse(values.SAGE_RATE_LIMIT_JSON), { askPerMinute: 5, sqlPerMinute: 60 });
+});
+
+test('the demo model is not installed over customer data in the demo domain', () => {
+  const { stacks } = synth({ ...lightweight, semantic: { domains: [{ id: 'replenishment', databases: ['customer_stock'] }] } });
+  const values = environment(stacks.Workbench);
+  assert.equal(values.SAGE_DEMO_SEMANTIC_JSON, undefined);
+  assert.deepEqual(JSON.parse(values.SAGE_SEMANTIC_DOMAINS_JSON).replenishment.databases, ['customer_stock']);
+});
+
+test('configuration validation rejects invalid settings', () => {
+  const reader = join(work, 'read-config.ts');
+  writeFileSync(reader, `import { readFileSync, writeFileSync } from 'node:fs';
+import { readProductionConfig } from ${JSON.stringify(join(root, 'deploy/production-config.ts'))};
+const cases = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const file = process.argv[2] + '.case';
+console.log(JSON.stringify(cases.map((config: unknown) => {
+  writeFileSync(file, JSON.stringify(config));
+  try { readProductionConfig(file); return null; } catch (error) { return (error as Error).message; }
+})));`);
+  const topic = 'arn:aws-cn:sns:cn-northwest-1:111122223333:sage-alarms';
+  const cases = [
+    [lightweight, null], [advanced, null], [{ ...advanced, mode: 'advanced', alarmTopicArn: topic }, null],
+    [{ ...lightweight, mode: 'light' }, /^mode/], [{ ...lightweight, mode: null }, /^mode/],
+    [without(lightweight, 'ontologyBaseIri'), /ontologyBaseIri/],
+    [{ ...lightweight, ontologyBaseIri: 'http://data.example.com/' }, /ontologyBaseIri/],
+    ...[0, 1001, 1.5, '20', null].map(askPerMinute => [{ ...lightweight, rateLimits: { askPerMinute } }, /rateLimits\.askPerMinute/]),
+    [{ ...lightweight, rateLimits: { sqlPerMinute: 0 } }, /rateLimits\.sqlPerMinute/], [{ ...lightweight, rateLimits: 20 }, /rateLimits/],
+    ...['arn:aws:sns:cn-northwest-1:111122223333:sage', 'arn:aws-cn:sns:cn-north-1:111122223333:sage',
+      'arn:aws-cn:sns:cn-northwest-1:444455556666:sage', topic + '.fifo', 7]
+      .map(alarmTopicArn => [{ ...lightweight, alarmTopicArn }, /alarmTopicArn/]),
+    [{ ...lightweight, demo: { enabled: 'yes' } }, /demo\.enabled/],
+    [without(advanced, 'vocbenchBaseIri'), /vocbenchBaseIri/], [without(advanced, 'inventorySnapshots'), /inventorySnapshots/],
+    [{ ...advanced, oidc: { ...advanced.oidc, roles: { someone: ['editor'] } } }, /VocBench reviewer/],
+  ];
+  const input = join(work, 'cases.json');
+  writeFileSync(input, JSON.stringify(cases.map(([config]) => config)));
+  const messages = JSON.parse(execFileSync(tsx, [reader, input], { cwd: root, encoding: 'utf8' }));
+  cases.forEach(([config, expected], index) => {
+    if (expected) assert.match(messages[index] ?? 'accepted', expected, JSON.stringify(config).slice(0, 80));
+    else assert.equal(messages[index], null);
+  });
+});

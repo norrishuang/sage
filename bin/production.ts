@@ -1,28 +1,31 @@
 import * as cdk from 'aws-cdk-lib';
-import { aws_servicediscovery as discovery } from 'aws-cdk-lib';
-import { DomainService } from '../deploy/domains.js';
+import { aws_iam as iam, aws_servicediscovery as discovery } from 'aws-cdk-lib';
+import { WorkbenchService } from '../deploy/workbench.js';
 import { SageExtensions } from '../deploy/extensions.js';
 import { freshDns, freshName } from '../deploy/fresh-config.js';
+import { workbenchAlarms } from '../deploy/alarms.js';
+import { conversationConfig } from '../deploy/conversations.js';
+import { contextAgentConfig, workbenchFoundation } from '../deploy/lightweight.js';
 import { productionRegion, readProductionConfig } from '../deploy/production-config.js';
+import { accessGroupConfig } from '../deploy/access.js';
+import { semanticServiceConfig } from '../deploy/semantic.js';
 import { SageData, SageRuntime } from '../deploy/stacks.js';
-import { T4Data, t4ServiceConfig } from '../deploy/t4-data.js';
-import { T5Credentials, t5ServiceConfig } from '../deploy/t5-config.js';
-import { T5Bootstrap } from '../deploy/t5-runtime.js';
-import { T5VocBench } from '../deploy/t5-vocbench.js';
-import { T6Data, t6ServiceEnvironment } from '../deploy/t6-data.js';
-import { T7Metrics, t7SecurityExport, t7ServiceEnvironment } from '../deploy/t7-data.js';
-import { T8Release, t8ServiceConfig } from '../deploy/t8-release.js';
-import { T9Data, t9ServiceConfig } from '../deploy/t9-data.js';
+import { SourcesStack, sourcesServiceConfig } from '../deploy/sources.js';
+import { VocBenchIdentitiesStack, ontologyServiceConfig } from '../deploy/vocbench-identities.js';
+import { VocBenchInitializationStack } from '../deploy/workbench-image.js';
+import { VocBenchStack } from '../deploy/vocbench.js';
+import { QualityStack, qualityServiceEnvironment } from '../deploy/quality.js';
+import { MetricsStack, metricsSecurityExport, metricsServiceEnvironment } from '../deploy/metrics.js';
+import { ReleaseStack, releaseServiceConfig } from '../deploy/release.js';
+import { SupplyStack, askServiceConfig } from '../deploy/supply.js';
 
 const config = readProductionConfig(process.env.SAGE_DEPLOY_CONFIG);
 const app = new cdk.App();
 for (const [key, value] of Object.entries({
-  sageFreshNamespace: config.namespace, sageProductionDeployment: true, sageProductionVpcCidr: config.vpcCidr,
-  sageProductionScanLimit: config.scanLimit,
-  sessionAccess: 'true', ontopPortal: 'false', agentCoreMode: 'active',
-  contextWorkbench: 'false', externalModel: 'disabled',
+  sageFreshNamespace: config.namespace, sageProductionVpcCidr: config.vpcCidr, sageProductionScanLimit: config.scanLimit,
   sageContextMcpUrl: config.contextMcp.url, sageContextMcpCaBase64: config.contextMcp.caPem ? Buffer.from(config.contextMcp.caPem).toString('base64') : '',
   sageContextDeepSeek: Boolean(config.deepSeek),
+  sageLightweightDeployment: config.mode === 'lightweight', sageDemoSeeding: config.demo,
 })) app.node.setContext(key, value);
 
 const props = { env: { account: config.account, region: productionRegion }, terminationProtection: true };
@@ -31,63 +34,126 @@ cdk.Tags.of(app).add('SageEnvironment', config.namespace);
 
 const data = new SageData(app, id('Data'), props);
 const runtime = new SageRuntime(app, id('Runtime'), props, data);
-const rdf4j = new SageExtensions(app, id('Rdf4j'), props, data, runtime);
-const sources = new T4Data(app, id('Sources'), props);
-const credentials = new T5Credentials(app, id('VocBenchIdentities'), props);
-const quality = new T6Data(app, id('Quality'), props);
-const supply = new T9Data(app, id('Supply'), props);
-quality.addDependency(sources);
-supply.addDependency(sources);
+const rdf4j = new SageExtensions(app, id('Rdf4j'), props, runtime);
 
 const network = {
   vpcId: runtime.vpc.vpcId, availabilityZones: runtime.vpc.availabilityZones,
   privateSubnetIds: runtime.vpc.privateSubnets.map(subnet => subnet.subnetId),
-  clusterName: runtime.cluster.clusterName, domainsSecurityGroupId: runtime.workbenchSecurity!.securityGroupId,
-  connectorSecurityGroupId: runtime.sessionSecurity!.securityGroupId,
+  clusterName: runtime.cluster.clusterName, domainsSecurityGroupId: runtime.workbenchSecurity.securityGroupId,
+  connectorSecurityGroupId: runtime.sessionSecurity.securityGroupId,
 };
-const vocbench = new T5VocBench(app, id('VocBench'), {
-  ...props, vpcId: network.vpcId, clusterName: network.clusterName,
-  zones: network.availabilityZones, subnetIds: network.privateSubnetIds,
-  domainsSecurityGroup: network.domainsSecurityGroupId, connectorSecurityGroup: network.connectorSecurityGroupId,
-});
-const workspace = { ...config.subjects, baseIri: config.vocbenchBaseIri };
-const initialization = new T5Bootstrap(app, id('VocBenchInitialization'), {
-  ...props, vpcId: network.vpcId, zones: network.availabilityZones, issuer: config.oidc.issuer,
-  vocbenchSecurityGroup: vocbench.securityGroup.securityGroupId, workspace,
-});
-initialization.addDependency(credentials);
+const agentArn = runtime.contextAgent.arn;
 
-const metrics = new T7Metrics(app, id('Metrics'), { ...props, ...network });
-metrics.addDependency(sources);
-const release = new T8Release(app, id('Release'), {
-  ...props, privateSubnetIds: network.privateSubnetIds, clusterName: network.clusterName,
-  cubeTaskDefinitionArn: metrics.taskDefinitionArn, cubeNamespaceId: metrics.namespaceId, candidateCubeEnabled: true,
-});
-release.addDependency(metrics);
+type WorkbenchProps = ConstructorParameters<typeof WorkbenchService>[2];
+type TopologyProps = Pick<WorkbenchProps, 'sources' | 'taskRole' | 'ontology' | 'quality' | 'metrics' | 'release' | 'ask'
+  | 'graphSecurityGroupId'>;
+interface Topology { workbench: cdk.Stack; taskRole: iam.IRole; bucketName: string; graphUrl?: string; props: TopologyProps }
 
-const workbench = new cdk.Stack(app, id('Workbench'), props);
-for (const dependency of [sources, credentials, quality, supply, metrics, release, initialization]) {
-  workbench.addDependency(dependency);
+// The Workbench with its own state bucket, the Context agent and the RDF4J store of approved semantic revisions.
+function lightweightTopology(): Topology {
+  const workbench = new cdk.Stack(app, id('Workbench'), props);
+  // The Workbench names the demo database and the graph store host without referencing their stacks.
+  workbench.addDependency(data);
+  workbench.addDependency(rdf4j);
+  const { bucket, taskRole } = workbenchFoundation(workbench);
+  return {
+    workbench, taskRole, bucketName: bucket.bucketName,
+    graphUrl: `http://${freshDns(workbench, 'rdf4j.extensions.sage.internal')}:8080/rdf4j-server/`,
+    props: { taskRole, ask: contextAgentConfig(workbench, taskRole, agentArn),
+      graphSecurityGroupId: rdf4j.securityGroup.securityGroupId },
+  };
 }
-const t4 = t4ServiceConfig(workbench, true, true, true);
-const service = new DomainService(workbench, 'Domains', {
+
+// Adds the governance stacks: VocBench, source and quality checks, Cube metrics, and Ontop-backed releases.
+function advancedTopology({ subjects, vocbenchBaseIri, qualification, metrics: snapshots }: NonNullable<typeof config.advanced>): Topology {
+  const sources = new SourcesStack(app, id('Sources'), props);
+  const credentials = new VocBenchIdentitiesStack(app, id('VocBenchIdentities'), props);
+  const quality = new QualityStack(app, id('Quality'), props);
+  const supply = new SupplyStack(app, id('Supply'), props);
+  quality.addDependency(sources);
+  supply.addDependency(sources);
+
+  const vocbench = new VocBenchStack(app, id('VocBench'), {
+    ...props, vpcId: network.vpcId, clusterName: network.clusterName,
+    zones: network.availabilityZones, subnetIds: network.privateSubnetIds,
+    domainsSecurityGroup: network.domainsSecurityGroupId, connectorSecurityGroup: network.connectorSecurityGroupId,
+  });
+  const workspace = { ...subjects, baseIri: vocbenchBaseIri };
+  const initialization = new VocBenchInitializationStack(app, id('VocBenchInitialization'), {
+    ...props, vpcId: network.vpcId, zones: network.availabilityZones, issuer: config.oidc.issuer,
+    vocbenchSecurityGroup: vocbench.securityGroup.securityGroupId, workspace,
+  });
+  initialization.addDependency(credentials);
+
+  const metrics = new MetricsStack(app, id('Metrics'), { ...props, ...network });
+  metrics.addDependency(sources);
+  const release = new ReleaseStack(app, id('Release'), {
+    ...props, privateSubnetIds: network.privateSubnetIds, clusterName: network.clusterName,
+    cubeTaskDefinitionArn: metrics.taskDefinitionArn, cubeNamespaceId: metrics.namespaceId,
+  });
+  release.addDependency(metrics);
+
+  const workbench = new cdk.Stack(app, id('Workbench'), props);
+  for (const dependency of [sources, credentials, quality, supply, metrics, release, initialization]) {
+    workbench.addDependency(dependency);
+  }
+  const t4 = sourcesServiceConfig(workbench);
+  return {
+    workbench, taskRole: t4.taskRole, bucketName: t4.taskEnvironment.SAGE_T4_BUCKET,
+    props: {
+      sources: t4,
+      ontology: ontologyServiceConfig(workbench, config.oidc.issuer, t4.taskRole, workspace),
+      quality: { taskEnvironment: qualityServiceEnvironment(workbench, qualification),
+        rdf4jSecurityGroupId: rdf4j.securityGroup.securityGroupId },
+      metrics: { taskEnvironment: metricsServiceEnvironment(workbench, snapshots),
+        cubeSecurityGroupId: cdk.Fn.importValue(freshName(workbench, metricsSecurityExport)) },
+      release: releaseServiceConfig(workbench, t4.taskRole, 'stock'),
+      ask: askServiceConfig(workbench, t4.taskRole, agentArn, 'WEB', 'active'),
+    },
+  };
+}
+
+const topology = config.advanced ? advancedTopology(config.advanced) : lightweightTopology();
+const { workbench, taskRole, bucketName } = topology;
+
+const demoDomain = { id: 'replenishment', databases: [data.databaseName],
+  scopes: [{ id: 'plant', label: '工厂', column: 'plant_id' }] };
+// Without a semantic section the bundled demo tables in the Data stack are scanned.
+const semanticDomains = [...config.semantic?.domains ?? [demoDomain]];
+const claimed = semanticDomains.some(domain => domain.id === demoDomain.id || domain.databases.includes(data.databaseName));
+// The demo stays available beside customer domains unless they take over its domain or database.
+if (config.demo && !claimed) semanticDomains.push(demoDomain);
+const demoReadable = semanticDomains.some(domain => domain.id === demoDomain.id && domain.databases.includes(data.databaseName));
+
+const semantic = semanticServiceConfig(workbench, {
+  taskRole, bucketName, scanLimitBytes: config.scanLimit, graphUrl: topology.graphUrl,
+  baseIri: config.semanticBaseIri, dataLocations: config.semantic?.dataLocations, model: config.semantic?.model, answerWithModel: config.semantic?.answerWithModel,
+  domains: semanticDomains, grantable: config.accessGroups.length > 0,
+});
+const access = config.accessGroups.length ? accessGroupConfig(workbench, {
+  groups: config.accessGroups, taskRole, bucketName,
+  databases: [...new Set(semanticDomains.flatMap(domain => domain.databases))], scanLimitBytes: config.scanLimit,
+  groupsClaim: config.groupsClaim,
+}) : undefined;
+const conversations = conversationConfig(workbench, taskRole, config.rateLimits);
+const service = new WorkbenchService(workbench, 'Domains', {
+  ...topology.props,
   cluster: runtime.cluster, subnets: { subnets: runtime.vpc.privateSubnets },
   namespace: new discovery.PrivateDnsNamespace(workbench, 'Namespace', {
     name: freshDns(workbench, 'domains.sage.internal'), vpc: runtime.vpc,
   }),
   oidc: config.oidc, https: config.ingress, connectorSecurityGroupId: network.connectorSecurityGroupId,
-  workbenchSecurity: runtime.workbenchSecurity, t4,
-  contextMcp: { origin: config.contextMcp.origin, agentSecurityGroupId: runtime.contextAgent!.security.securityGroupId,
+  workbenchSecurity: runtime.workbenchSecurity,
+  contextMcp: { origin: config.contextMcp.origin, agentSecurityGroupId: runtime.contextAgent.security.securityGroupId,
     deepSeek: config.deepSeek },
-  t5: t5ServiceConfig(workbench, config.oidc.issuer, t4.taskRole, workspace),
-  t6: { taskEnvironment: t6ServiceEnvironment(workbench, config.qualification),
-    rdf4jSecurityGroupId: rdf4j.securityGroup.securityGroupId },
-  t7: { taskEnvironment: t7ServiceEnvironment(workbench, config.metrics),
-    cubeSecurityGroupId: cdk.Fn.importValue(freshName(workbench, t7SecurityExport)) },
-  t8: t8ServiceConfig(workbench, t4.taskRole, 'stock'),
-  t9: t9ServiceConfig(workbench, t4.taskRole, runtime.contextAgent!.arn, 'WEB', 'active'),
+  semantic, catalogDomains: config.domains, access, conversations,
+  demo: config.demo && demoReadable ? { domainId: demoDomain.id, database: data.databaseName } : undefined,
 });
-new cdk.CfnOutput(workbench, 'HttpsLoadBalancer', { value: service.loadBalancer!.loadBalancerDnsName });
+workbenchAlarms(workbench, {
+  workbench: service, conversations: conversations.table,
+  sqlWorkgroupName: semantic.taskEnvironment.SAGE_CONTEXT_SQL_WORKGROUP, topicArn: config.alarmTopicArn,
+});
+new cdk.CfnOutput(workbench, 'HttpsLoadBalancer', { value: service.loadBalancer.loadBalancerDnsName });
 new cdk.CfnOutput(workbench, 'ServiceName', { value: service.service.serviceName });
 new cdk.CfnOutput(workbench, 'LogGroup', { value: service.logGroup.logGroupName });
 

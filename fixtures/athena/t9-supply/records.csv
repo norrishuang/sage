@@ -1,7 +1,0 @@
-EAST,replenishment-east-2026-06-15t0100z,2026-06-15T01:00:00.000Z,bom,B-001,A,P-01,成品甲,,,,,,
-EAST,replenishment-east-2026-06-15t0100z,2026-06-15T01:00:00.000Z,bom,B-002,A,P-02,成品乙,,,,,,
-EAST,replenishment-east-2026-06-15t0100z,2026-06-15T01:00:00.000Z,bom,B-003,B,P-01,成品甲,,,,,,
-EAST,replenishment-east-2026-06-15t0100z,2026-06-15T01:00:00.000Z,qualification,QF-001,A,,,S-01,供应商甲,2026-01-01,2026-12-31,,
-EAST,replenishment-east-2026-06-15t0100z,2026-06-15T01:00:00.000Z,quote,QT-001,A,,,S-01,供应商甲,2026-01-01,2026-12-31,V1,350
-EAST,replenishment-east-2026-06-15t0100z,2026-06-15T01:00:00.000Z,qualification,QF-002,A,,,S-02,供应商乙,2026-01-01,2026-06-14,,
-EAST,replenishment-east-2026-06-15t0100z,2026-06-15T01:00:00.000Z,quote,QT-002,A,,,S-02,供应商乙,2026-01-01,2026-06-14,V1,280

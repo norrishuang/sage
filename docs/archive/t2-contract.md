@@ -79,7 +79,7 @@
 
 [JSON Schema](../../runtime/domains/manifest.schema.json) 使用 JSON Schema Draft 2020-12。[补货生效清单](../../runtime/domains/manifests/replenishment-2026-12-26.1.json)、[补货草稿](../../runtime/domains/manifests/replenishment-draft.1.json)和[质量生效清单](../../runtime/domains/manifests/quality-2026-12-26.1.json)均由服务在启动时验证。制品以 URI、不可变 revision、原始字节 SHA-256 和媒体类型寻址。样例 `sage://fixture/…` 制品的确切 UTF-8 字节收录于 [artifact-fixtures.json](../../runtime/domains/manifests/artifact-fixtures.json) 的 JSON 字符串，启动时逐一校验摘要。真实业务制品应指向按版本可读的受控存储。
 
-`releaseId` 是域内不可变清单编号。可编辑候选用独立 `candidateId` 指向修订。内容摘要为 `schemaVersion,domainId,scope,snapshot,sources,ontology,mapping,sops,shacl,cubeModel,toolContract,tools` 的 UTF-8 SHA-256。该 JSON 逐层按键排序，保留数组顺序，无额外空白。审批、SHACL 报告和回归报告必须绑定该摘要。生效或归档清单要求独立审核批准、同一工厂与数据快照的校验、回归通过和生效时间。清单的 `t1References` 保存 VocBench 封存 project/shard、批准历史 IRI 及原始导出摘要，RDF4J SHACL 证据范围及媒体类型，以及 Cube 模型摘要和按修订查询路径。这些条目是历史验证引用；样例审批和报告标记为 fixture。 [VocBench](../t1-vocbench.md) · [RDF4J](../t1-rdf4j.md) · [Cube](../t1-cube.md)
+`releaseId` 是域内不可变清单编号。可编辑候选用独立 `candidateId` 指向修订。内容摘要为 `schemaVersion,domainId,scope,snapshot,sources,ontology,mapping,sops,shacl,cubeModel,toolContract,tools` 的 UTF-8 SHA-256。该 JSON 逐层按键排序，保留数组顺序，无额外空白。审批、SHACL 报告和回归报告必须绑定该摘要。生效或归档清单要求独立审核批准、同一工厂与数据快照的校验、回归通过和生效时间。清单的 `t1References` 保存 VocBench 封存 project/shard、批准历史 IRI 及原始导出摘要，RDF4J SHACL 证据范围及媒体类型，以及 Cube 模型摘要和按修订查询路径。这些条目是历史验证引用；样例审批和报告标记为 fixture。 [VocBench](t1-vocbench.md) · [RDF4J](t1-rdf4j.md) · [Cube](t1-cube.md)
 
 执行时用同一快照、工厂、工具配置和清单修订。服务校验返回依据的工具修订与数据时点；失配按后端不可用处理。在途请求保留已捕获的清单对象。T8 接入持久候选、制品准备、条件切换指针及回滚；T9 接入真实业务执行。当前服务执行可复现合成数据，没有外部模型调用。
 

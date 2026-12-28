@@ -1,6 +1,15 @@
 # SAGE 生产部署
 
-一个 CDK App 在 AWS 中国区宁夏部署工作台及其依赖。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。当前业务范围是 `replenishment` 域的 `EAST` 工厂。Playground 使用 AgentCore 执行问答。AgentCore 通过 MCP 取得已发布的 Context，生成并执行受控 SQL。已存在的演示栈和发布数据需要按下文接入流程迁入一个新命名空间。
+一个 CDK App 在 AWS 中国区宁夏部署 SAGE。部署完成后，SAGE 以 MCP Server 为数据 Agent 提供业务上下文与受控 SQL，Playground 经 AgentCore 用同一组工具问答。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。部署自带一套补货演示数据与已批准的演示语义模型，安装后即可体验；接入客户自有 Glue Catalog 见[接入自有 Glue Catalog](#接入自有-glue-catalog)。
+
+## 部署模式
+
+| 模式 | 栈 | 适用 |
+| --- | --- | --- |
+| `lightweight`（新安装推荐） | `Data`、`Runtime`、`Rdf4j`、`Workbench` | 扫描 Glue 生成语义模型，在工作台审核发布，经 MCP 与 Playground 提供上下文与受控 SQL，按访问组由 Lake Formation 强制数据权限。 |
+| `advanced` | 另含 `Sources`、`VocBench*`、`Quality`、`Supply`、`Metrics`、`Release` | 需要 VocBench 本体编辑审批、RDF4J SHACL 质量校验、Ontop SPARQL 与 Cube 指标对账的治理流程。 |
+
+配置不写 `mode` 时按 `advanced` 处理，以保持已有环境的拓扑。不要通过修改 `mode` 把已有的 `advanced` 环境改为 `lightweight`：工作台会切换到新的空状态桶和角色，原有栈会留下。需要轻量模式时新建命名空间。示例配置：[轻量模式](../config/production.example.json)、[高级模式](../config/production.advanced.example.json)。
 
 ## 部署前准备
 
@@ -15,7 +24,7 @@
 npm ci
 mkdir -p .sage-local
 cp config/production.example.json .sage-local/production.json
-# 用实际账号、网络、企业身份和快照替换示例值，并选用目标账号的 AWS_PROFILE。
+# 用实际账号、网络、企业身份和业务域替换示例值，并选用目标账号的 AWS_PROFILE。
 npm run synth -- .sage-local/production.json
 npm run deploy -- .sage-local/production.json
 ```
@@ -27,13 +36,22 @@ npm run deploy -- .sage-local/production.json
 | `contextMcp` | `url` 为工作台域名下的 HTTPS `/mcp`，例如 `https://workbench.example.com/mcp`。已有环境升级时补齐该字段。私有 CA 可用 `caPem` 配置 AgentCore 到工作台的单独信任证书。 |
 | `deepSeek` | 可选。填写 `model` 和同账号、同区域的完整 `secretArn`。JSON 格式的凭据填写 `secretJsonKey`，已有纯文本 SecretString 可省略该字段。凭据若由客户管理 KMS 密钥加密，还需在密钥策略中授权 Workbench 任务角色对该凭据解密。 |
 | `athenaScanLimitBytes` | 单次 Athena 查询的扫描字节上限。根据真实快照规模和预算设置。 |
-| `vocbenchBaseIri` | 本环境 VocBench 项目的 HTTPS 基础 IRI。 |
-| `oidc` | 企业 JWT 的固定 issuer、audience、HTTPS JWKS URL 与主体角色表。内部 CA 签发的 JWKS 服务可通过 `jwksCaPem` 指定信任证书，其作用范围仅为 JWKS 请求。VocBench 当前每个环境绑定一名编辑者和一名审核者，必须使用不同 subject。还应为数据负责人、质量负责人、发布者及问答和 BI 验收账号配置角色。 |
-| `inventorySnapshots`、`qualificationSnapshots` | 已计划的业务快照 ID 和毫秒精度 UTC ISO 8601 时点。每组第一条为默认快照。发布库存与供应数据使用相同的库存快照 ID 和时点。 |
+| `mode` | `lightweight` 或 `advanced`，见上文。 |
+| `ontologyBaseIri` | 轻量模式必填。语义模型与 RDF 图的 HTTPS 基础 IRI。 |
+| `vocbenchBaseIri` | 仅高级模式。本环境 VocBench 项目的 HTTPS 基础 IRI，也用作语义模型的基础 IRI。 |
+| `oidc` | 企业 JWT 的固定 issuer、audience、HTTPS JWKS URL 与主体角色表。内部 CA 签发的 JWKS 服务可通过 `jwksCaPem` 指定信任证书，其作用范围仅为 JWKS 请求。高级模式下 VocBench 每个环境绑定一名编辑者和一名审核者，必须使用不同 subject。还应为数据负责人、质量负责人、发布者及问答和 BI 验收账号配置角色。 |
+| `inventorySnapshots`、`qualificationSnapshots` | 仅高级模式。已计划的业务快照 ID 和毫秒精度 UTC ISO 8601 时点。每组第一条为默认快照。发布库存与供应数据使用相同的库存快照 ID 和时点。 |
+| `scopeValues`、`domains` | 可选。客户自有业务域及其行级范围取值，例如区域 `NORTH`。`domains[].scopes` 只能引用 `scopeValues` 中的取值，`replenishment` 与 `EAST` 由演示数据保留。 |
+| `oidc.roles` 授权对象 | 角色名字符串授予演示域 `replenishment / EAST`。授予自有业务域时写成 `{ "role": "editor", "domainId": "sales", "scopes": ["NORTH"] }`。 |
+| `demo` | `{ "enabled": true }` 为默认值：部署写入补货演示数据，工作台启动时把演示语义模型安装为首个已批准修订。设为 `false` 则不写入演示数据。 |
+| `rateLimits` | 可选。每个用户每分钟的 Playground 提问数 `askPerMinute`（默认 20）与 MCP `execute_sql` 次数 `sqlPerMinute`（默认 60）。超出时返回 `429 RATE_LIMITED`。 |
+| `alarmTopicArn` | 可选。同账号宁夏的 SNS 主题，接收工作台 5XX、响应时间、CPU 与内存、会话表限流、健康目标数及 Context SQL 失败告警。 |
+| `accessGroups`、`oidc.groupsClaim` | 可选，推荐。把企业 IdP 组映射为 SAGE 访问组，例如 `{ "id": "east-planners", "idpGroups": ["sage-east-planners"], "grants": [{ "role": "planner", "domainId": "replenishment", "scopes": ["EAST"] }] }`。`groupsClaim` 为 JWT 中组列表的声明名，默认 `groups`。每个访问组部署一个数据角色和一个专属 Athena 工作组，见下文“按用户组的数据权限”。 |
+| `semantic` | 可选。`domains[]` 为每个业务域列出要扫描的 Glue 数据库（`databases`）和行级范围列（`scopes`，例如 `{ "id": "region", "label": "区域", "column": "region_code" }`）。未在 Lake Formation 注册的表数据位置写入 `dataLocations`（S3 桶或前缀 ARN）。`model` 可指定兼容 OpenAI 接口的模型和 `baseUrl`，省略时沿用 `deepSeek`。`answerWithModel` 为 `true` 时允许 Playground 把查询结果行发送给模型组织回答，默认关闭。省略整个 `semantic` 时扫描演示数据库。 |
 
 `npm run deploy` 核对 AWS 调用账号，生成一次 cloud assembly，从同一产物执行 diff 与部署。终端会打印产物目录，保留对应源版本、配置和镜像摘要用于追踪和回退。也可用 `npm run diff -- .sage-local/production.json` 单独审查变更。所有业务栈使用 CloudFormation 删除保护，初始化参数和主体映射是部署配置，VocBench 密码在 ECS 任务内解析。
 
-首次安装在基础设施就绪后执行一次 VocBench 项目初始化。初始化同时检查服务就绪和任务退出码。已创建管理员或从备份恢复的项目用 `reconcile` 恢复初始化，常规代码更新运行部署命令即可。
+高级模式首次安装后，在基础设施就绪时执行一次 VocBench 项目初始化，轻量模式无需此步骤。初始化同时检查服务就绪和任务退出码。已创建管理员或从备份恢复的项目用 `reconcile` 恢复初始化，常规代码更新运行部署命令即可。
 
 ```bash
 npm run deploy:initialize -- .sage-local/production.json
@@ -43,9 +61,17 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 
 在 `<namespace>-Workbench` 栈读取 `HttpsLoadBalancer` 输出，再把证书覆盖的私有域名指向该 ALB。企业代理的 TLS SNI 应使用该域名。提供给集成方的端点见同一栈的 `ContextMcpUrl` 输出。
 
-## 导入数据并发布
+## 体验 Demo
 
-生产存储启动时为空。按 CloudFormation 的 `InputLocation` 输出，由数据接入角色向 S3 写入逐快照文件。输入使用无表头的 UTF-8 CSV，按列顺序写入，值中避免逗号和换行。已发布快照通过新增对象和快照 ID 更新，保留已发布的文件版本。表名和数据库可通过对应栈输出与 Glue 控制台确认。
+部署完成后，演示业务域 `replenishment`（华东工厂 `EAST`）已有自动批准的语义模型，修订审批人显示为 `demo-bootstrap`。为验收账号配置 `planner` 角色（或对应的访问组）后：
+
+1. 在 Playground 提问，例如“华东工厂下周缺多少件？”“缺料组件有哪些合格供应商和报价？”。回答附带 SQL、Athena 执行 ID、语义模型修订和 SOP 条款。
+2. 用 MCP 客户端依次调用 `list_domains`、`search_context` 与 `execute_sql`，见 [Context 与 MCP 指南](context.md)。
+3. 在工作台“语义模型”页查看演示模型的表、概念、关系、指标和已验证查询，或发起一次扫描体验从 Glue 生成草稿、审核与批准的流程。
+
+## 高级治理模式：导入数据并发布
+
+本节只适用于 `advanced` 模式的发布清单流程。生产存储启动时为空。按 CloudFormation 的 `InputLocation` 输出，由数据接入角色向 S3 写入逐快照文件。输入使用无表头的 UTF-8 CSV，按列顺序写入，值中避免逗号和换行。已发布快照通过新增对象和快照 ID 更新，保留已发布的文件版本。表名和数据库可通过对应栈输出与 Glue 控制台确认。
 
 | 栈后缀 | 输入用途 | CSV 列顺序 |
 | --- | --- | --- |
@@ -60,6 +86,31 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 2. 编辑者导入生产 OWL，配置 R2RML 与已登记的库存、资质来源，再送审。R2RML 使用应用的[补货与资质词汇](../extensions/rdf4j/qualification-shapes.ttl)。审核者批准后封存项目版本。质量负责人用已接入的资质快照运行 RDF4J 校验。
 3. 编辑者准备首个候选，核对 Ontop 与 Cube 对账结果。由独立审核者批准具体候选，再由发布者切换生效指针。正式问答与 BI 从该时点起共享同一份发布清单。
 4. 分别用企业授权身份检查 `GET /v1/me`、`POST /v1/ask` 与 `POST /v1/domains/replenishment/metrics/query`。问答和 BI 应返回同一业务快照与生效版本，未授权身份应被拒绝。检查 Workbench 的两个 ALB 目标健康、AgentCore `WEB` 端点为 READY，并把工作台健康告警接入运维通知。
+
+## 接入自有 Glue Catalog
+
+部署完成后，演示业务域 `replenishment` 已配置为扫描 Data 栈的演示数据库。接入客户数据时，在配置中增加业务域、授权和 `semantic.domains`，重新执行 `npm run deploy`。部署会为 Workbench 任务角色授予所列数据库的 Glue 读取权限、Lake Formation `DESCRIBE` 与表级 `SELECT`，并创建带扫描上限的 `<namespace>-sage-semantic` Athena 工作组。CloudFormation 执行角色需为 Lake Formation 管理员，以便创建这些授权。
+
+1. 编辑者在工作台「语义模型」页选择数据库并发起扫描。服务读取 Glue 表结构，用 Athena 对每张表最多抽样 10,000 行统计非空数、近似去重数，并对低基数且非敏感命名的列取样例值。
+2. 配置模型后，服务把表结构、统计值和允许的样例值发送给模型，生成概念、关系、指标、已验证查询和业务描述。可在扫描时关闭“向模型发送样例值”。按组织的数据出境规则确认模型端点与发送内容。模型输出逐项校验，无效内容会被丢弃并记入扫描报告。
+3. 扫描结果成为草稿。来源标记为 `scan` 或 `llm` 的内容需人工确认；编辑者修改或确认的内容标记为 `human`，后续重新扫描不会覆盖。
+4. 编辑者提交草稿，由另一名审核者批准。批准前服务用 Athena `EXPLAIN` 编译每条已验证查询，任一失败即拒绝批准并列出原因。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，图 IRI 为 `<vocbenchBaseIri>/<domainId>/semantic/<revision>`，并立即成为该业务域 MCP 工具与 Playground 使用的上下文。切回旧修订时，由编辑者采用旧修订为草稿并重新走审批。
+
+## 按用户组的数据权限
+
+配置 `accessGroups` 后，`execute_sql` 与 Playground 的查询以调用者所属访问组的 IAM 角色执行，会话的 `SourceIdentity` 为用户的 OIDC subject（不符合 STS 字符规则时为其摘要），CloudTrail 与 Athena 记录可追溯到具体用户。每个组的查询结果写入独立的工作组和 S3 前缀，组之间无法读取彼此的结果。
+
+批准语义模型修订时，Workbench 在标记批准前同步 Lake Formation：为每个组和每张带行级范围的表创建 `sage_<组>_<表>` 数据单元格过滤器，例如 `plant_id IN ('EAST')`，并排除标记为 `restricted` 的列；把过滤器或表的 `SELECT` 授予组角色，撤销不再需要的授权和过滤器。同步失败时修订不会被批准，响应列出失败项。Workbench 同时保留基于 `EXPLAIN` 的范围检查，便于 Agent 获得可修正的错误。
+
+前提与约束：
+
+- 表的 S3 数据位置必须已在 Lake Formation 注册，Athena 才会使用 Lake Formation 下发的凭据读取数据。未注册时组角色会因缺少 S3 权限而失败。
+- 部署角色需要能把语义数据库的 `DESCRIBE` 与表的 `SELECT`、`DESCRIBE` 连同授权选项授予 Workbench 任务角色。
+- 一个 Glue 数据库只能属于一个业务域。同步按数据库管理组角色的授权。
+- `IAMAllowedPrincipals`、LF-Tag 授权以及不以 `sage_` 开头的过滤器不受 SAGE 管理，可能放宽访问，应由数据湖管理员清理。
+- 分区列不能做列级排除。行级范围列应为字符串列。
+- 用户同时属于对同一业务域有 `ask` 权限的多个访问组时，查询以 `ACCESS_AMBIGUOUS` 拒绝。按 subject 配置的 `oidc.roles` 用户仍使用 Workbench 任务角色，只受 Workbench 的范围检查约束，生产环境建议全部改为访问组。
+- 从配置中删除访问组前，先把它的授权改为空并批准一次修订，以撤销其 Lake Formation 授权。
 
 ## Playground 与 MCP 接入
 

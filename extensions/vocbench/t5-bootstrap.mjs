@@ -1,10 +1,10 @@
 import { existsSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const source = new URL('../../runtime/domains/t5-vocbench-client.mjs', import.meta.url);
+const source = new URL('../../runtime/workbench/ontology/vocbench-client.mjs', import.meta.url);
 const { accountPassword, checkProject, createSession, fail, hasProject, iri, owl, projectAccess, readVocbenchConfig,
   repositoryReference, validateAccount } = await import(existsSync(source) ? source :
-  new URL('../../t5-vocbench-client.mjs', import.meta.url));
+  new URL('../../ontology/vocbench-client.mjs', import.meta.url));
 
 const versionSettings = 'it.uniroma2.art.semanticturkey.settings.version.VersionDumpSettingsManager';
 const nativeConfiguration = 'it.uniroma2.art.semanticturkey.extension.impl.repositoryimplconfigurer.predefined.RDF4JNativeSailConfiguration';
