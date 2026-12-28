@@ -39,8 +39,9 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 | `SQL_TIMEOUT`、`SQL_SCAN_LIMIT` | 超过时间或扫描上限 | — |
 | `SQL_FAILED` | 执行失败 | `detail`（仅 Athena 错误类型） |
 | `NO_SEMANTIC_MODEL`、`RELEASE_STALE`、`FORBIDDEN` | 尚无批准的模型、模型已更新或无权访问 | — |
+| `ACCESS_AMBIGUOUS`、`ACCESS_UNAVAILABLE` | 用户属于多个访问组，或无法取得组角色凭据 | `groups` |
 
-行级范围当前由 Workbench 按 OIDC 授权校验。各用户组映射到独立的 Lake Formation 角色、由 Lake Formation 强制执行行列过滤属于后续权限集成，完成后 `execute_sql` 将以调用者所属组的角色执行。
+配置访问组后，`execute_sql` 以调用者所属组的 IAM 角色执行，会话带有用户的 `SourceIdentity`，Lake Formation 按该组的数据单元格过滤器强制行列权限，即使语句未加范围条件也只返回该组可见的行。`list_domains` 与 `search_context` 显示的 `allowedScopeValues` 与执行时生效的范围一致。用户属于多个对该域有权限的访问组时返回 `ACCESS_AMBIGUOUS`。权限配置见[生产部署手册](production.md#按用户组的数据权限)。
 
 ## Playground 问答
 

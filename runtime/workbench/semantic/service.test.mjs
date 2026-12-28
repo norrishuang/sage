@@ -198,3 +198,26 @@ test('approval compiles verified queries first', async () => {
   assert.equal(graphs.length, 0);
   assert.equal((await call(semantic, 'semantic.state', editor)).review.revision, draft.revision);
 });
+
+test('approval syncs Lake Formation access and fails closed on sync errors', async () => {
+  const reports = [{ created: ['f'], updated: [], deleted: [], granted: ['g1', 'g2'], revoked: [], unchanged: [], errors: [] },
+    { created: [], updated: [], deleted: [], granted: [], revoked: [], unchanged: [],
+      errors: [{ operation: 'BatchGrantPermissions', entry: 'east SELECT sage_demo.t', error: 'AccessDeniedException' }] }];
+  const synced = [];
+  const run = async report => {
+    const { semantic, graphs } = fixture({ syncAccess: async model => { synced.push(model.domain.id); return report; } });
+    const { draft, version } = await call(semantic, 'semantic.draft', editor, { operationId: 'e', expectedVersion: 0, model: demo() });
+    await call(semantic, 'semantic.submit', editor, { operationId: 's', expectedVersion: version });
+    return { result: call(semantic, 'semantic.review', reviewer, { operationId: 'r', revision: draft.revision, decision: 'approve' }),
+      graphs, semantic };
+  };
+  const ok = await run(reports[0]);
+  const approved = await ok.result;
+  assert.deepEqual([approved.approved.access.created, approved.approved.access.granted], [1, 2]);
+  const bad = await run(reports[1]);
+  await assert.rejects(bad.result, error => error.code === 'ACCESS_SYNC_FAILED'
+    && error.details[0] === 'BatchGrantPermissions east SELECT sage_demo.t: AccessDeniedException');
+  assert.equal(bad.graphs.length, 0);
+  assert.equal((await call(bad.semantic, 'semantic.state', editor)).approved, null);
+  assert.deepEqual(synced, ['replenishment', 'replenishment']);
+});

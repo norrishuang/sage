@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { configureIdentity, permits } from './authz/identity.mjs';
+import { createDataAccess } from './authz/data-access.mjs';
+import { configureIdentity, permits, readAccessGroups } from './authz/identity.mjs';
 import { fixtureMetadata, loadRegistry, queryFixture } from './release/registry.mjs';
 import { fail, SageError } from './errors.mjs';
 import { configureSources } from './sources/service.mjs';
@@ -48,6 +49,7 @@ const messages = {
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   SCAN_BUSY: [409, '该业务域已有扫描正在运行，请稍后查询。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
+  ACCESS_SYNC_FAILED: [409, 'Lake Formation 权限同步未完成，修订未批准。请按 details 处理后重新批准。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
   IDENTITY_UNAVAILABLE: [503, '当前无法验证登录身份，请稍后重试。'],
@@ -235,11 +237,17 @@ function resultMatchesManifest(result, manifest) {
       && manifest.tools.some(tool => tool.id === item.toolId && tool.kind === item.toolKind && tool.revision === item.revision));
 }
 
+// Tool errors about the caller's access. They end a semantic turn with an explanation instead of a 503.
+const accessErrors = ['ACCESS_AMBIGUOUS', 'ACCESS_UNAVAILABLE', 'FORBIDDEN'];
+
 // Checks an AgentCore semantic turn against the approved revision and returns only the documented fields.
 function semanticResult({ context, result }, revision, useModel) {
   const failed = result?.status === 'failed';
   const text = (value, limit) => typeof value === 'string' && value.length <= limit;
-  if (context?.protocol !== 'mcp' || context.revision !== revision || result?.revision !== revision
+  // search_context can refuse the caller before it returns a revision.
+  const refused = failed && context?.attempts === 0 && accessErrors.includes(context.errorCode)
+    && context.revision === null && result.revision === null;
+  if (context?.protocol !== 'mcp' || (!refused && (context.revision !== revision || result?.revision !== revision))
     || !['answered', 'no_records', 'failed'].includes(result.status)
     || !text(result.answer, 32_000) || !result.answer.trim()
     || !(context.sqlProvider === 'verified-query' || (useModel && context.sqlProvider === 'deepseek'))
@@ -263,7 +271,7 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
   registry = loadRegistry({ production: env.SAGE_PRODUCTION === 'true', domains: env.SAGE_DOMAINS_JSON }), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
-  t8Dependencies, t9Dependencies, semanticDependencies } = {}) {
+  t8Dependencies, t9Dependencies, semanticDependencies, accessDependencies } = {}) {
   const t9Mode = env.SAGE_T9_MODE;
   if (t9Mode !== undefined && !['candidate', 'active'].includes(t9Mode)) throw new Error('Invalid T9 mode');
   const agent = t9Mode && (t9Dependencies?.agent ?? configureAgentCore(env));
@@ -286,7 +294,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   t8 = configureRelease(env, registry, preparation, t8Dependencies);
   const semanticAdapters = semanticDependencies ?? semanticDefaults(env);
   const semantic = configureSemantic(env, catalog, semanticAdapters);
-  const semanticTools = semantic && semanticAdapters.retrieval && createSemanticTools({ semantic, catalog,
+  const groups = readAccessGroups(env, catalog);
+  const dataAccess = groups.length ? createDataAccess({ groups, region: env.AWS_REGION, ...accessDependencies }) : undefined;
+  const semanticTools = semantic && semanticAdapters.retrieval && createSemanticTools({ semantic, catalog, dataAccess,
     retrieval: semanticAdapters.retrieval,
     executor: semanticAdapters.executor, audit: event => audit({ event: 'sage.context.tool', ...event }) });
   // Semantic turns reach the tools through Context MCP, so the legacy flow stays in place without it.
@@ -316,7 +326,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       status = errorStatus;
       trace.errorCode = code;
       if (status === 403) trace.policyDecision = 'denied';
-      body = { error: { code, message, ...(code === 'SEMANTIC_MODEL_INVALID' && Array.isArray(error.details)
+      body = { error: { code, message, ...(['SEMANTIC_MODEL_INVALID', 'ACCESS_SYNC_FAILED'].includes(code) && Array.isArray(error.details)
         ? { details: error.details } : {}) } };
       if (status === 401) res.setHeader('www-authenticate', 'Bearer');
       if (status === 413) res.setHeader('connection', 'close');
@@ -337,7 +347,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       trace.identityDecision = auth.status;
       if (auth.status === 'unavailable') reject('IDENTITY_UNAVAILABLE');
       if (auth.status !== 'authenticated') reject('UNAUTHENTICATED');
-      const { issuer, subject, grants } = auth.identity;
+      const { issuer, subject, grants, accessGroups } = auth.identity;
       trace.actor = { issuer, subject };
       if (url.search) reject('BAD_REQUEST');
       const semanticRelayAction = /^\/internal\/model\/semantic-(sql|answer)$/.exec(pathname)?.[1];
@@ -363,7 +373,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         const context = configureContext({ pin, authorize, t8, querySql: contextSql,
           audit: event => audit({ ...trace, ...event }),
-          extend: server => semanticTools?.register(server, { grants, requestId }) });
+          extend: server => semanticTools?.register(server, { grants, identity: auth.identity, requestId }) });
         trace.action = pathname === '/mcp' ? 'mcp' : 'model.sql';
         if (pathname === '/mcp') {
           const origin = req.headersDistinct.origin;
@@ -386,7 +396,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
       if (pathname === '/v1/me' && req.method === 'GET') {
         trace.action = 'me';
-        return { issuer, subject, roles: [...new Set(grants.map(grant => grant.role))], domains: displayScopes(grants, catalog) };
+        return { issuer, subject, roles: [...new Set(grants.map(grant => grant.role))], accessGroups,
+          domains: displayScopes(grants, catalog) };
       }
       if (pathname === '/v1/domains' && req.method === 'GET') {
         trace.action = 'domains.list';
@@ -638,7 +649,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const { sqlProvider, attempts, errorCode } = response.context;
       trace.agent = { backend: 'agentcore', invocationRequestId: response.invocationRequestId, protocol: 'mcp', revision,
         sqlProvider, attempts, queryExecutionId: result.queryExecutionId,
-        ...(/^SQL_[A-Z_]{1,40}$/.test(errorCode) ? { errorCode } : {}) };
+        ...(/^SQL_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}) };
       trace.resolution = result.status;
       return { body: { ...result, mode: 'semantic', domainId: domain.id, plant, approvedAt,
         context: { protocol: 'mcp', revision, sqlProvider, attempts }, view: 'published' } };

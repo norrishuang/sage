@@ -1534,3 +1534,99 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   error(await ask('华东可用库存', 'planner-east', { useModel: true }), 403, 'FORBIDDEN');
   assert.equal(invocations.length, 1);
 });
+
+test('IdP groups run agent SQL with the group data role through MCP and the Playground', async t => {
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const revision = 'c'.repeat(64);
+  const store = {
+    load: async () => ({ etag: '1', state: { sequence: 0, version: 0, draft: null, review: null, scans: [], history: [], operations: {},
+      approved: { revision, approvedBy: { issuer, subject: 'reviewer-east' }, approvedAt: '2026-12-28T01:00:00.000Z', graphIri: null } } }),
+    getArtifact: async () => JSON.stringify(model)
+  };
+  const executions = [];
+  const executor = { async execute(sql, options) {
+    executions.push(options);
+    return { columns: [{ name: 'n', type: 'bigint' }], rows: [{ n: 1 }], truncated: false,
+      queryExecutionId: '20000000-0000-4000-8000-000000000001', bytesScanned: 10, executionMs: 5,
+      check: { tables: ['sage_demo.inventory_snapshot'], scopes: { 'sage_demo.inventory_snapshot': { plant: ['EAST'] } } } };
+  } };
+  const chat = { model: 'deepseek-test', completeJson: async () => ({ value: { sql: 'SELECT 1', explanation: '' }, usage: {}, model: 'deepseek-test' }) };
+  const accessGroup = id => ({ id, idpGroups: ['idp-' + id], grants: [{ role: 'planner', domainId: 'replenishment', plants: ['EAST'] }],
+    roleArn: 'arn:aws-cn:iam::123456789012:role/sage-data-' + id, workgroup: 'sage-sql-' + id });
+  const assumed = [];
+  let stsError;
+  const sts = { async send({ input }) {
+    assumed.push(input);
+    if (stsError) throw stsError;
+    return { Credentials: { AccessKeyId: 'key', SecretAccessKey: 'session-secret', SessionToken: 'session-token',
+      Expiration: new Date(Date.now() + 900_000) } };
+  } };
+  let origin;
+  let tamper = () => {};
+  const agent = async (input, authorization) => {
+    const turn = await runSemanticAgent(input, authorization, { url: new URL('https://sage.test/mcp'),
+      fetchImpl: (target, options) => fetch(origin + new URL(target).pathname, options) });
+    tamper(turn);
+    return { ...turn, invocationRequestId: 'agent' };
+  };
+  const instance = await service(t, {
+    env: { ...env, SAGE_T9_MODE: 'active', SAGE_CONTEXT_MCP_ORIGIN: 'https://sage.test', SAGE_CONTEXT_ATHENA_WORKGROUP: 'test',
+      SAGE_ACCESS_GROUPS_JSON: JSON.stringify([accessGroup('planners'), accessGroup('buyers')]) },
+    t9Dependencies: { agent }, semanticDependencies: { store, retrieval, executor, chat },
+    accessDependencies: { sts, clientFor: credentials => ({ credentials }) }
+  });
+  ({ origin } = instance);
+  const { request, traces } = instance;
+  const execute = async bearer => {
+    const response = await fetch(origin + '/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + bearer,
+      'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'execute_sql', arguments: { domainId: 'replenishment', revision, sql: 'SELECT 1' } } }) });
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    return JSON.parse(text.startsWith('{') ? text : /^data: (.+)$/m.exec(text)[1]).result.structuredContent;
+  };
+
+  const member = await token('grace', { groups: ['idp-planners', 'unknown'] });
+  const me = (await request('/v1/me', { bearer: member })).data;
+  assert.deepEqual([me.accessGroups, me.roles, me.domains.map(({ id }) => id)], [['planners'], ['planner'], ['replenishment']]);
+  assert.deepEqual((await request('/v1/me', { subject: 'planner-east' })).data.accessGroups, []);
+
+  assert.deepEqual((await execute(member)).dataAccess, { mode: 'group', groupId: 'planners' });
+  assert.equal(executions[0].workgroup, 'sage-sql-planners');
+  assert.equal(executions[0].athena.credentials.accessKeyId, 'key');
+  assert.deepEqual(executions[0].grants, { plant: ['EAST'] });
+  assert.equal(assumed[0].SourceIdentity, 'grace');
+  assert.equal(assumed[0].RoleArn, 'arn:aws-cn:iam::123456789012:role/sage-data-planners');
+
+  const answer = await request('/v1/ask', { bearer: member, body: { question: '华东可用库存是多少？' } });
+  assert.equal(answer.data.status, 'answered');
+  assert.equal(executions[1].athena, executions[0].athena);
+  assert.equal(assumed.length, 1);
+
+  assert.deepEqual((await execute(await token('planner-east'))).dataAccess, { mode: 'service', groupId: null });
+  assert.equal(executions[2].athena, undefined);
+
+  const both = await execute(await token('grace', { groups: 'idp-planners idp-buyers' }));
+  assert.deepEqual([both.error.code, both.error.groups], ['ACCESS_AMBIGUOUS', ['buyers', 'planners']]);
+  stsError = new Error('not authorized: arn:aws-cn:iam::123456789012:role/sage-data-buyers');
+  const denied = await execute(await token('heidi', { groups: ['idp-buyers'] }));
+  assert.equal(denied.error.code, 'ACCESS_UNAVAILABLE');
+
+  // The Playground explains access errors instead of answering 503.
+  for (const [groups, code, text] of [[['idp-planners', 'idp-buyers'], 'ACCESS_AMBIGUOUS', /多个访问组/], [['idp-buyers'], 'ACCESS_UNAVAILABLE', /稍后重试/]]) {
+    const { status, data } = await request('/v1/ask', { bearer: await token('heidi', { groups }), body: { question: '华东可用库存是多少？' } });
+    assert.equal(status, 200);
+    assert.deepEqual([data.status, data.revision, data.queryExecutionId, data.rows], ['failed', revision, null, []]);
+    assert.match(data.answer, text);
+    assert.equal(traces.find(trace => trace.requestId === data.requestId).agent.errorCode, code);
+  }
+  tamper = turn => { turn.context.revision = turn.result.revision = null; };
+  error(await request('/v1/ask', { bearer: member, body: { question: '华东可用库存是多少？' } }), 503, 'TOOL_UNAVAILABLE');
+  tamper = () => {};
+  executions.pop();
+  error(await request('/mcp', { bearer: await token('heidi', { groups: ['unknown'] }), body: {} }), 403, 'FORBIDDEN');
+  assert.equal(executions.length, 3);
+  assert.equal(traces.filter(trace => trace.action === 'mcp.execute_sql' && trace.dataAccess?.mode === 'group').length, 5);
+  assert.doesNotMatch(JSON.stringify([denied, traces]), /arn:aws-cn|session-secret|session-token/);
+});

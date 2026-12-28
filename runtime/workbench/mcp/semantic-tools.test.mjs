@@ -12,10 +12,10 @@ const model = JSON.parse(readFileSync(new URL('../../../fixtures/demo/replenishm
 const revision = 'b'.repeat(64);
 const catalog = { domains: [{ id: 'replenishment', name: '补货', aliases: ['补货'] }, { id: 'quality', name: '质量', aliases: [] }] };
 
-async function connect({ grants, approved = { revision, model, approvedAt: '2026-12-28T00:00:00.000Z' }, executor } = {}) {
+async function connect({ grants, approved = { revision, model, approvedAt: '2026-12-28T00:00:00.000Z' }, executor, dataAccess, identity } = {}) {
   const calls = [];
   const audits = [];
-  const tools = createSemanticTools({ catalog, retrieval, audit: event => audits.push(event),
+  const tools = createSemanticTools({ catalog, retrieval, dataAccess, audit: event => audits.push(event),
     semantic: { approved: async domainId => domainId === 'replenishment' ? approved : null },
     executor: executor ?? { execute: async (sql, options) => {
       calls.push({ sql, options });
@@ -23,7 +23,7 @@ async function connect({ grants, approved = { revision, model, approvedAt: '2026
         queryExecutionId: '00000000-0000-0000-0000-000000000001', bytesScanned: 10, check: { tables: ['sage_demo.inventory_snapshot'] } };
     } } });
   const server = new McpServer({ name: 'test', version: '1' });
-  tools.register(server, { grants: grants ?? [{ role: 'planner', domainId: 'replenishment', plants: ['EAST'] }], requestId: 'r' });
+  tools.register(server, { grants: grants ?? [{ role: 'planner', domainId: 'replenishment', plants: ['EAST'] }], identity, requestId: 'r' });
   const [left, right] = InMemoryTransport.createLinkedPair();
   await server.connect(left);
   const client = new Client({ name: 'client', version: '1' });
@@ -84,4 +84,50 @@ test('domains without an ask grant or an approved model are refused', async () =
     'NO_SEMANTIC_MODEL');
   assert.equal((await other.call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error.code,
     'FORBIDDEN');
+});
+
+test('execute_sql uses the data role and plants of the access group', async () => {
+  const identity = { issuer: 'i', subject: 'alice' };
+  const grants = [{ role: 'planner', domainId: 'replenishment', plants: ['EAST', 'SOUTH'] }];
+  const athena = {};
+  const resolved = { mode: 'group', groupId: 'planners', workgroup: 'sage-sql-planners', roleArn: 'arn:aws-cn:iam::123456789012:role/r', plants: ['EAST'] };
+  const { call, calls, audits } = await connect({ grants, identity, dataAccess: {
+    resolve: (...args) => { assert.deepEqual(args, [identity, 'replenishment']); return resolved; },
+    athenaFor: async (...args) => { assert.deepEqual(args, [identity, resolved]); return athena; }
+  } });
+  const { domains } = (await call('list_domains', {})).structuredContent;
+  assert.deepEqual(domains[0].scopes[0].allowedValues, ['EAST']);
+  assert.ok(!('accessError' in domains[0]));
+  const context = (await call('search_context', { domainId: 'replenishment', question: '缺多少' })).structuredContent;
+  assert.deepEqual(context.allowedScopeValues, { plant: ['EAST'] });
+  const result = await call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' });
+  assert.deepEqual(result.structuredContent.dataAccess, { mode: 'group', groupId: 'planners' });
+  assert.equal(calls[0].options.athena, athena);
+  assert.equal(calls[0].options.workgroup, 'sage-sql-planners');
+  assert.deepEqual(calls[0].options.grants, { plant: ['EAST'] });
+  assert.deepEqual(audits.at(-1).dataAccess, { mode: 'group', groupId: 'planners' });
+  assert.doesNotMatch(JSON.stringify([result, audits]), /arn:aws-cn/);
+});
+
+test('the service identity keeps the executor defaults, and access errors never run SQL', async () => {
+  const service = await connect({ dataAccess: { resolve: () => ({ mode: 'service' }) } });
+  const result = await service.call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' });
+  assert.deepEqual(result.structuredContent.dataAccess, { mode: 'service', groupId: null });
+  assert.ok(!('athena' in service.calls[0].options) && !('workgroup' in service.calls[0].options));
+
+  const ambiguous = await connect({ dataAccess: { resolve: () => {
+    throw Object.assign(new SageError('ACCESS_AMBIGUOUS'), { groups: ['a', 'b'] });
+  } } });
+  const { error } = (await ambiguous.call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' })).structuredContent;
+  assert.deepEqual([error.code, error.groups], ['ACCESS_AMBIGUOUS', ['a', 'b']]);
+  const search = await ambiguous.call('search_context', { domainId: 'replenishment', question: '缺多少' });
+  assert.equal(search.isError, true);
+  assert.deepEqual(search.structuredContent.error, error);
+  const [domain] = (await ambiguous.call('list_domains', {})).structuredContent.domains;
+  assert.deepEqual([domain.domainId, domain.accessError, domain.scopes[0].allowedValues], ['replenishment', error, []]);
+  const unavailable = await connect({ dataAccess: { resolve: () => ({ mode: 'group', groupId: 'a', plants: ['EAST'] }),
+    athenaFor: async () => { throw new SageError('ACCESS_UNAVAILABLE'); } } });
+  assert.equal((await unavailable.call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error.code, 'ACCESS_UNAVAILABLE');
+  assert.equal(unavailable.audits.at(-1).dataAccess.groupId, 'a');
+  assert.equal(ambiguous.calls.length + unavailable.calls.length, 0);
 });

@@ -167,6 +167,34 @@ test('empty aggregates, unanswerable questions and dependency errors stay distin
     { message: 'MCP_CONFIGURATION' });
 });
 
+test('access errors end the turn with an explanation and without a repair', async t => {
+  for (const [code, text] of [['ACCESS_AMBIGUOUS', /多个访问组.*联系管理员/], ['ACCESS_UNAVAILABLE', /稍后重试/], ['FORBIDDEN', /没有查询该业务范围数据的权限/]]) {
+    const executing = await runtime(t, { executions: [failure(code)], sql: [written('1'), written('2')] });
+    const { context: turn, result } = await executing.run();
+    assert.deepEqual(turn, { protocol: 'mcp', revision, sqlProvider: 'deepseek', attempts: 1, errorCode: code });
+    assert.equal(result.status, 'failed');
+    assert.match(result.answer, text);
+    assert.deepEqual([executing.calls.execute.length, executing.calls.sql.length], [1, 1]);
+
+    const searching = await runtime(t, { search: failure(code) });
+    const refused = await searching.run();
+    assert.deepEqual(refused.context, { protocol: 'mcp', revision: null, sqlProvider: 'deepseek', attempts: 0, errorCode: code });
+    assert.equal(refused.result.status, 'failed');
+    assert.match(refused.result.answer, text);
+    assert.equal(searching.calls.sql.length, 0);
+  }
+  const other = await runtime(t, { search: failure('TOOL_UNAVAILABLE') });
+  await assert.rejects(other.run(), { message: 'MCP_CONTEXT' });
+});
+
+test('a selected scope outside the effective scope values is refused before SQL is written', async t => {
+  const { calls, run } = await runtime(t, { search: { ...context, allowedScopeValues: { plant: ['EAST'] } }, executions: [done()], sql: [written('1')] });
+  const { context: turn, result } = await run({ focus: { plant: ['SOUTH'] } });
+  assert.deepEqual([turn.revision, turn.errorCode, turn.attempts, result.status], [revision, 'FORBIDDEN', 0, 'failed']);
+  assert.equal(calls.sql.length, 0);
+  assert.equal((await run()).result.status, 'answered');
+});
+
 test('deterministic answers cap rows, columns and truncated results', () => {
   const columns = Array.from({ length: 10 }, (_, index) => ({ name: 'c' + index }));
   const row = Object.fromEntries(columns.map(({ name }) => [name, 1]));

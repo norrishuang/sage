@@ -58,13 +58,14 @@ function uniqueNames(names) {
 
 const cells = row => (row.Data ?? []).map(cell => cell.VarCharValue);
 
-export function createSqlExecutor({ athena = new AthenaClient({ maxAttempts: 2 }), workgroup, catalog = 'AwsDataCatalog',
+export function createSqlExecutor({ athena: defaultAthena = new AthenaClient({ maxAttempts: 2 }), workgroup: defaultWorkgroup, catalog = 'AwsDataCatalog',
   maxRows = 1000, deadlineMs = 30_000, explainDeadlineMs = 10_000, pollMs = 300 } = {}) {
-  if (!workgroup) throw new Error('A governed Athena workgroup is required for agent SQL.');
+  if (!defaultWorkgroup) throw new Error('A governed Athena workgroup is required for agent SQL.');
   if (!Number.isInteger(maxRows) || maxRows < 1) throw new Error('maxRows must be a positive integer.');
 
+  // athena and workgroup default to the service identity. A caller can replace both for one statement.
   // Runs one statement and passes a page reader and the finished execution to read().
-  async function run(sql, { database, signal: caller, timeoutMs, failure }, read) {
+  async function run(sql, { database, signal: caller, timeoutMs, failure, athena = defaultAthena, workgroup = defaultWorkgroup }, read) {
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
     const options = { abortSignal: signal };
@@ -112,9 +113,9 @@ export function createSqlExecutor({ athena = new AthenaClient({ maxAttempts: 2 }
     }
   }
 
-  function explain(sql, { database, signal } = {}) {
+  function explain(sql, { database, signal, athena, workgroup } = {}) {
     return run('EXPLAIN (TYPE IO, FORMAT JSON) ' + sql, {
-      database, signal, timeoutMs: explainDeadlineMs,
+      database, signal, athena, workgroup, timeoutMs: explainDeadlineMs,
       // EXPLAIN reads no rows, so its message can only describe the SQL and the catalog.
       failure: (state, reason) => error(state === 'FAILED' ? 'SQL_INVALID' : 'SQL_FAILED', { detail: sanitize(reason) })
     }, async page => {
@@ -133,16 +134,16 @@ export function createSqlExecutor({ athena = new AthenaClient({ maxAttempts: 2 }
     });
   }
 
-  async function validate(sql, { database, allowedTables, grants, signal }) {
+  async function validate(sql, { database, allowedTables, grants, signal, athena, workgroup }) {
     const checked = lexicalCheck(sql);
-    const plan = parseIoPlan(await explain(checked, { database, signal }));
+    const plan = parseIoPlan(await explain(checked, { database, signal, athena, workgroup }));
     return { sql: checked, plan, check: checkPlan(plan, { allowedTables, grants }) };
   }
 
-  async function execute(sql, { database, allowedTables, grants, signal }) {
-    const { sql: checked, check } = await validate(sql, { database, allowedTables, grants, signal });
+  async function execute(sql, { database, allowedTables, grants, signal, athena, workgroup }) {
+    const { sql: checked, check } = await validate(sql, { database, allowedTables, grants, signal, athena, workgroup });
     return run(checked, {
-      database, signal, timeoutMs: deadlineMs,
+      database, signal, athena, workgroup, timeoutMs: deadlineMs,
       failure: (state, reason) => error('SQL_FAILED', {
         detail: state === 'CANCELLED' ? 'The query was cancelled.' : runtimeDetail(reason)
       })

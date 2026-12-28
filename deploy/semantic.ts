@@ -18,6 +18,8 @@ export interface SemanticServiceProps {
   model?: { model: string; baseUrl?: string };
   // Allows the Playground to send query result rows to the model to phrase answers.
   answerWithModel?: boolean;
+  // With access groups, the Workbench grants group roles row and column access, so it needs grant options.
+  grantable?: boolean;
 }
 
 const statePrefix = 'semantic/';
@@ -27,7 +29,7 @@ const sqlResultPrefix = 'context-sql-results/';
 // Grants the Workbench task read access to the configured Glue databases for scanning and profiling.
 export function semanticServiceConfig(scope: Construct, props: SemanticServiceProps) {
   const stack = cdk.Stack.of(scope);
-  const { taskRole, bucketName, domains, scanLimitBytes, baseIri, graphUrl, dataLocations = [], model, answerWithModel } = props;
+  const { taskRole, bucketName, domains, scanLimitBytes, baseIri, graphUrl, dataLocations = [], model, answerWithModel, grantable } = props;
   const databases = [...new Set(domains.flatMap(domain => domain.databases))];
   const bucketArn = stack.formatArn({ service: 's3', region: '', account: '', resource: bucketName });
   const workgroupName = freshName(scope, 'sage-semantic');
@@ -99,11 +101,11 @@ export function semanticServiceConfig(scope: Construct, props: SemanticServicePr
   const permissions = databases.flatMap((name, index) => [
     new lake.CfnPrincipalPermissions(scope, 'SemanticDatabaseDescribe' + index, {
       principal, resource: { database: { catalogId: stack.account, name } },
-      permissions: ['DESCRIBE'], permissionsWithGrantOption: [],
+      permissions: ['DESCRIBE'], permissionsWithGrantOption: grantable ? ['DESCRIBE'] : [],
     }),
     new lake.CfnPrincipalPermissions(scope, 'SemanticTableRead' + index, {
       principal, resource: { table: { catalogId: stack.account, databaseName: name, tableWildcard: {} } },
-      permissions: ['DESCRIBE', 'SELECT'], permissionsWithGrantOption: [],
+      permissions: ['DESCRIBE', 'SELECT'], permissionsWithGrantOption: grantable ? ['DESCRIBE', 'SELECT'] : [],
     }),
   ]);
 

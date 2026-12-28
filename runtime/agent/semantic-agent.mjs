@@ -10,6 +10,7 @@ const maxResultBytes = 192 * 1024;
 const maxCellChars = 1000;
 const answerRows = 100;
 const answerRowBytes = 24 * 1024;
+const accessErrors = ['ACCESS_AMBIGUOUS', 'ACCESS_UNAVAILABLE', 'FORBIDDEN'];
 const costErrors = ['SQL_TIMEOUT', 'SQL_SCAN_LIMIT'];
 // The Workbench stops waiting for AgentCore after 105 seconds, so a turn ends before that with a result.
 const turnMs = 90_000;
@@ -20,6 +21,9 @@ const failures = {
   SQL_TIMEOUT: '查询超过了时间限制。请缩小时间或业务范围后重试。',
   SQL_SCAN_LIMIT: '查询超过了数据扫描上限。请缩小时间或业务范围后重试。',
   SQL_SCOPE_REQUIRED: '未能生成只读取所选范围的查询。请换一种问法后重试。',
+  ACCESS_AMBIGUOUS: '您同时属于多个访问组，无法确定数据权限，请联系管理员。',
+  ACCESS_UNAVAILABLE: '暂时无法获取您的数据访问权限，请稍后重试。如果问题持续，请联系管理员。',
+  FORBIDDEN: '您没有查询该业务范围数据的权限，请联系管理员。',
   NO_QUERY: '没有与该问题匹配的已审核查询。请换一种问法，或启用模型后重试。'
 };
 const failureText = code => failures[code] ?? '未能生成可执行的查询。请补充业务对象、指标或时间范围后重试。';
@@ -67,6 +71,13 @@ function outsideFocus(check, focus) {
   return null;
 }
 
+// A turn without a result. The revision is null when search_context refused the caller.
+function failedTurn(turn, { errorCode, explanation, sql = null, model = null, evidence = { tables: [], sections: [], metrics: [] } }) {
+  return { context: { ...turn, ...(errorCode ? { errorCode } : {}) }, result: { status: 'failed',
+    answer: explanation || failureText(errorCode), revision: turn.revision, sql, queryExecutionId: null, columns: [], rows: [],
+    truncated: false, evidence, model } };
+}
+
 function checkRequest({ domainId, question, focus = {}, useModel }) {
   verify(typeof domainId === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(domainId)
     && typeof question === 'string' && question.trim() && question.length <= 2000
@@ -105,17 +116,23 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     await client.connect(transport, { timeout: within(15_000) });
     const found = await client.callTool({ name: 'search_context', arguments: { domainId, question } }, undefined, { timeout: within(20_000) });
     const context = found.structuredContent;
+    const refuse = (errorCode, revision) => failedTurn({ protocol: 'mcp', revision,
+      sqlProvider: useModel ? 'deepseek' : 'verified-query', attempts: 0 }, { errorCode });
+    if (found.isError && accessErrors.includes(context?.error?.code)) return refuse(context.error.code, null);
     verify(!found.isError && context?.domainId === domainId && /^[a-f0-9]{64}$/.test(context.revision), 'MCP_CONTEXT');
     const { revision } = context;
+    // The selected scope can come from a grant that the caller's data role does not cover.
+    if (Object.entries(focus).some(([scope, values]) => Object.hasOwn(context.allowedScopeValues ?? {}, scope)
+      && !values.every(value => context.allowedScopeValues[scope].includes(value)))) return refuse('FORBIDDEN', revision);
 
-    // Returns { result } or { error } for errors the model can repair. Everything else ends the turn.
+    // Returns { result } or { error } for errors the model can repair or the user must see. Everything else throws.
     async function execute(sql) {
       const response = await client.callTool({ name: 'execute_sql', arguments: { domainId, sql, revision } }, undefined,
         { timeout: within(45_000) });
       const value = response.structuredContent;
       if (response.isError) {
         const error = value?.error;
-        verify(/^SQL_[A-Z_]{1,40}$/.test(error?.code), error?.code === 'RELEASE_STALE' ? 'MCP_RELEASE' : 'MCP_QUERY');
+        verify(/^SQL_[A-Z_]{1,40}$/.test(error?.code) || accessErrors.includes(error?.code), error?.code === 'RELEASE_STALE' ? 'MCP_RELEASE' : 'MCP_QUERY');
         return { error };
       }
       verify(value?.domainId === domainId && value.revision === revision && Array.isArray(value.columns) && Array.isArray(value.rows)
@@ -167,7 +184,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
       const outcome = await execute(sql);
       ({ result } = outcome);
       errorCode = outcome.error?.code;
-      if (result || sqlProvider === 'verified-query') break;
+      if (result || sqlProvider === 'verified-query' || accessErrors.includes(errorCode)) break;
       previousAttempts.push({ sql, error: outcome.error });
       if (previousAttempts.filter(({ error }) => costErrors.includes(error.code)).length > 1
         || (attempts < maxAttempts && deadline - now() < retryReserveMs)) break;
@@ -182,11 +199,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
       ...(verifiedQuery ? { verifiedQuery: { id: verifiedQuery.id, question: verifiedQuery.question } } : {})
     };
     const turn = { protocol: 'mcp', revision, sqlProvider, attempts };
-    if (!result) {
-      return { context: { ...turn, ...(errorCode ? { errorCode } : {}) }, result: { status: 'failed',
-        answer: explanation || failureText(errorCode), revision, sql, queryExecutionId: null, columns: [], rows: [],
-        truncated: false, evidence, model } };
-    }
+    if (!result) return failedTurn(turn, { errorCode, explanation, sql, model, evidence });
 
     const { columns, queryExecutionId } = result;
     // An aggregate over no rows returns one row of nulls.

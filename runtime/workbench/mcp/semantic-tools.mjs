@@ -21,11 +21,13 @@ const agentErrors = {
   SQL_PLAN_INVALID: 'The statement could not be checked. Simplify it and retry.',
   SQL_TIMEOUT: 'The query exceeded the time limit. Narrow the filters or aggregate.',
   SQL_SCAN_LIMIT: 'The query exceeded the scan limit. Filter partitions or aggregate.',
-  SQL_FAILED: 'Athena could not run the statement. Fix it using detail.'
+  SQL_FAILED: 'Athena could not run the statement. Fix it using detail.',
+  ACCESS_AMBIGUOUS: 'More than one access group of this identity covers the domain. An administrator must leave one.',
+  ACCESS_UNAVAILABLE: 'The data role of this identity is unavailable. Retry later.'
 };
-const errorFields = ['reason', 'detail', 'tables', 'table', 'column', 'allowed'];
+const errorFields = ['reason', 'detail', 'tables', 'table', 'column', 'allowed', 'groups'];
 
-export function createSemanticTools({ semantic, retrieval, executor, catalog, audit = () => {} }) {
+export function createSemanticTools({ semantic, retrieval, executor, catalog, dataAccess, audit = () => {} }) {
   const indexes = new Map();
 
   function allowedScopes(grants, domain) {
@@ -47,6 +49,15 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, au
       if (indexes.size > 32) indexes.delete(indexes.keys().next().value);
     }
     return { ...current, index };
+  }
+
+  // The scope values execute_sql enforces. In group mode only the plants of the resolved group count.
+  function effectiveAccess(identity, grants, domain) {
+    const values = allowedScopes(grants, domain);
+    if (!dataAccess) return { values };
+    const resolved = dataAccess.resolve(identity, domain);
+    return { resolved, access: { mode: resolved.mode, groupId: resolved.groupId ?? null },
+      values: resolved.mode === 'group' ? values.filter(value => resolved.plants.includes(value)) : values };
   }
 
   // Every model scope uses the caller's scope values for the domain (for example plants).
@@ -78,21 +89,29 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, au
     };
   }
 
-  function register(server, { grants, requestId }) {
+  function register(server, { grants, identity, requestId }) {
     server.registerTool('list_domains', {
       description: 'List the business domains this identity may query, with the approved semantic model revision, '
-        + 'row scopes and the scope values the identity may read.',
+        + 'row scopes and the scope values the identity may read. A domain with accessError cannot be queried.',
       inputSchema: {}, annotations: readOnly
     }, wrap('mcp.list_domains', requestId, async () => {
       const domains = [];
       for (const domain of catalog.domains) {
-        const values = allowedScopes(grants, domain.id);
-        if (!values.length) continue;
+        if (!allowedScopes(grants, domain.id).length) continue;
+        let values = [];
+        let accessError;
+        try {
+          ({ values } = effectiveAccess(identity, grants, domain.id));
+        } catch (error) {
+          if (!(error instanceof SageError) || !Object.hasOwn(agentErrors, error.code)) throw error;
+          accessError = { code: error.code, message: agentErrors[error.code], ...(error.groups ? { groups: error.groups } : {}) };
+        }
         const current = await semantic.approved(domain.id).catch(() => null);
         domains.push({ domainId: domain.id, name: domain.name, aliases: domain.aliases.slice(0, 10),
           revision: current?.revision ?? null, approvedAt: current?.approvedAt ?? null,
           scopes: (current?.model.scopes ?? []).map(({ id, label }) => ({ id, label, allowedValues: values })),
-          tables: current?.model.sources.length ?? 0, metrics: current?.model.metrics?.length ?? 0 });
+          tables: current?.model.sources.length ?? 0, metrics: current?.model.metrics?.length ?? 0,
+          ...(accessError ? { accessError } : {}) });
       }
       return { domains };
     }));
@@ -104,9 +123,10 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, au
       inputSchema: { domainId, question: z.string().min(1).max(2000) }, annotations: readOnly
     }, wrap('mcp.search_context', requestId, async ({ domainId: domain, question }, event) => {
       const current = await approved(domain, grants);
-      const values = allowedScopes(grants, domain);
-      const context = retrieval.searchContext(current.index, question);
       event.revision = current.revision;
+      const { values, access } = effectiveAccess(identity, grants, domain);
+      if (access) event.dataAccess = access;
+      const context = retrieval.searchContext(current.index, question);
       event.matched = context.matched?.length ?? 0;
       return { domainId: domain, revision: current.revision, approvedAt: current.approvedAt,
         sqlDialect: 'Amazon Athena engine version 3 (Trino SQL)',
@@ -140,13 +160,16 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, au
     }, wrap('mcp.execute_sql', requestId, async ({ domainId: domain, sql, revision: expected }, event) => {
       if (!executor) throw new SageError('TOOL_UNAVAILABLE');
       const current = await approved(domain, grants, expected);
-      const values = allowedScopes(grants, domain);
       event.revision = current.revision;
+      const { values, access, resolved } = effectiveAccess(identity, grants, domain);
+      if (access) event.dataAccess = access;
+      const connection = resolved?.mode === 'group'
+        ? { athena: await dataAccess.athenaFor(identity, resolved), workgroup: resolved.workgroup } : {};
       const result = await executor.execute(sql, { database: current.model.sources[0].database,
-        allowedTables: allowedTables(current.model), grants: scopeGrants(current.model, values) });
+        allowedTables: allowedTables(current.model), grants: scopeGrants(current.model, values), ...connection });
       Object.assign(event, { queryExecutionId: result.queryExecutionId, bytesScanned: result.bytesScanned,
         rows: result.rows.length, tables: result.check?.tables });
-      return { domainId: domain, revision: current.revision, ...result };
+      return { domainId: domain, revision: current.revision, ...result, ...(access ? { dataAccess: access } : {}) };
     }));
   }
 

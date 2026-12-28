@@ -147,3 +147,17 @@ test('runtime failures map to stable codes without quoting row values', async ()
   await assert.rejects(executor(fake({ query: { resultError: new Error('read s3://b/k failed') } })).execute(sql, scope),
     { code: 'SQL_FAILED', detail: 'read [redacted-url] failed' });
 });
+
+test('a call can replace the Athena client and workgroup for every request', async () => {
+  const service = fake();
+  const caller = fake();
+  const running = fake({ query: { states: ['RUNNING'] } });
+  const { execute, validate } = executor(service, { deadlineMs: 20 });
+  const identity = { athena: caller, workgroup: 'group' };
+  assert.equal((await execute(sql, { ...scope, ...identity })).rows.length, 1);
+  await validate(sql, { ...scope, ...identity });
+  await assert.rejects(execute(sql, { ...scope, athena: running, workgroup: 'group' }), { code: 'SQL_TIMEOUT' });
+  assert.equal(service.calls.length, 0);
+  assert.deepEqual(caller.of('StartQueryExecution').map(({ WorkGroup }) => WorkGroup), ['group', 'group', 'group']);
+  assert.equal(running.of('StopQueryExecution').length, 1);
+});

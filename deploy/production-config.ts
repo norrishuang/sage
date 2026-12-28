@@ -118,6 +118,9 @@ function semanticConfig(value: unknown, catalog: Map<string, string[]>) {
     }) };
   });
   if (new Set(list.map(({ id }) => id)).size !== list.length) throw new Error('semantic.domains must be unique.');
+  // Lake Formation sync owns the grants of group roles per database, so a database belongs to one domain.
+  const databases = list.flatMap(domain => domain.databases);
+  if (new Set(databases).size !== databases.length) throw new Error('A Glue database can belong to only one semantic domain.');
   const dataLocations = (semantic.dataLocations ?? []) as unknown[];
   if (!Array.isArray(dataLocations) || !dataLocations.every(location => typeof location === 'string'
     && /^arn:aws-cn:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](\/[A-Za-z0-9!_.*'()\/-]*)?$/.test(location) && !location.includes('*'))) {
@@ -132,6 +135,40 @@ function semanticConfig(value: unknown, catalog: Map<string, string[]>) {
     model: model && { model: string(model.model, 'semantic.model.model', /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/),
       baseUrl: model.baseUrl === undefined ? undefined : https(model.baseUrl, 'semantic.model.baseUrl') },
   };
+}
+
+// IdP groups mapped to SAGE roles per domain. Each access group gets its own data role (deploy/access.ts).
+function accessGroupConfig(value: unknown, catalog: Map<string, string[]>) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 50) throw new Error('accessGroups must list up to 50 groups.');
+  const groups = value.map(entry => {
+    const group = record(entry, 'accessGroups');
+    const id = string(group.id, 'accessGroups.id', /^[a-z][a-z0-9-]{0,31}$/);
+    const idpGroups = group.idpGroups;
+    if (!Array.isArray(idpGroups) || !idpGroups.length || idpGroups.length > 20
+      || !idpGroups.every(name => typeof name === 'string' && name.length > 0 && name.length <= 256 && name === name.trim())) {
+      throw new Error('accessGroups.idpGroups must list 1 to 20 IdP group names.');
+    }
+    const grants = group.grants;
+    if (!Array.isArray(grants) || !grants.length) throw new Error('accessGroups.grants must not be empty.');
+    return { id, idpGroups: idpGroups as string[], grants: grants.map(item => {
+      const grant = record(item, 'accessGroups.grants');
+      const role = string(grant.role, 'accessGroups.grants.role');
+      const domainId = string(grant.domainId, 'accessGroups.grants.domainId');
+      const scope = catalog.get(domainId);
+      const plants = grant.scopes;
+      if (!roles.has(role) || !scope || !Array.isArray(plants) || !plants.length
+        || !plants.every(plant => typeof plant === 'string' && scope.includes(plant))) {
+        throw new Error('accessGroups grants must name a valid role, a configured domain and its scope values.');
+      }
+      return { role, domainId, plants: [...new Set(plants as string[])] };
+    }) };
+  });
+  if (new Set(groups.map(({ id }) => id)).size !== groups.length
+    || new Set(groups.flatMap(({ idpGroups }) => idpGroups)).size !== groups.flatMap(({ idpGroups }) => idpGroups).length) {
+    throw new Error('accessGroups ids and idpGroups must be unique.');
+  }
+  return groups;
 }
 
 export function readProductionConfig(filename: string | undefined) {
@@ -212,9 +249,13 @@ export function readProductionConfig(filename: string | undefined) {
   };
 
   const semantic = semanticConfig(value.semantic, catalog);
+  const groupsClaim = identity.groupsClaim === undefined ? 'groups'
+    : string(identity.groupsClaim, 'oidc.groupsClaim', /^[A-Za-z_][A-Za-z0-9_:./-]{0,63}$/);
+  const accessGroups = accessGroupConfig(value.accessGroups, catalog);
 
   return {
     account, namespace, vpcCidr, scanLimit,
+    accessGroups, groupsClaim,
     domains: extraDomains.length || scopeValues.length
       ? JSON.stringify({ plants: scopeValues, domains: extraDomains }) : undefined,
     semantic,

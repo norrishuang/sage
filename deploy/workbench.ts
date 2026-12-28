@@ -46,6 +46,8 @@ interface DomainServiceProps {
   semantic?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy; permissions: CfnResource[] };
   // Deployment-defined business domains and scope values, as read by extendCatalog in the Workbench.
   catalogDomains?: string;
+  // Access groups: per-group data roles and Lake Formation management. See deploy/access.ts.
+  access?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
 }
 
 export class WorkbenchService extends Construct {
@@ -75,6 +77,7 @@ export class WorkbenchService extends Construct {
       ...props.ask?.taskEnvironment,
       ...props.semantic?.taskEnvironment,
       ...(props.catalogDomains ? { SAGE_DOMAINS_JSON: props.catalogDomains } : {}),
+      ...props.access?.taskEnvironment,
       ...(props.semantic && props.quality?.taskEnvironment.SAGE_T6_RDF4J_URL
         ? { SAGE_SEMANTIC_GRAPH_URL: props.quality.taskEnvironment.SAGE_T6_RDF4J_URL } : {}),
       ...(contextMcp ? { SAGE_CONTEXT_MCP_ORIGIN: contextMcp.origin,
@@ -233,6 +236,7 @@ export class WorkbenchService extends Construct {
     if (props.release) this.service.node.addDependency(props.release.policy);
     if (props.ask) this.service.node.addDependency(props.ask.policy);
     if (props.semantic) this.service.node.addDependency(props.semantic.policy, ...props.semantic.permissions);
+    if (props.access) this.service.node.addDependency(props.access.policy);
     if (deepSeekPolicy) this.service.node.addDependency(deepSeekPolicy);
     this.host = `api.${namespace.namespaceName}`;
   }

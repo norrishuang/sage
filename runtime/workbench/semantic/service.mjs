@@ -101,7 +101,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     if (!catalog.domains.some(domain => domain.id === domainId)) throw new Error('Semantic domain is not in the catalog');
   }
   const store = dependencies.store ?? createS3Store({ bucket, prefix: 'semantic', initialState });
-  const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri, verifyQuery,
+  const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri, verifyQuery, syncAccess,
     now = () => new Date(), schedule = task => { task().catch(() => {}); } } = dependencies;
 
   const read = async domainId => (await store.load(domainScope(domainId))).state;
@@ -237,6 +237,26 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     if (errors.length) throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'), { details: errors });
   }
 
+  async function applyAccessSync(domainId, revision) {
+    const model = await getModel(domainId, revision);
+    const { approved } = await read(domainId);
+    const previous = approved && approved.revision !== revision ? await getModel(domainId, approved.revision) : null;
+    let report;
+    try {
+      report = await syncAccess(model, previous);
+    } catch (error) {
+      throw Object.assign(new SageError('ACCESS_SYNC_FAILED'),
+        { details: [error instanceof SageError ? error.code : 'ACCESS_SYNC_FAILED'] });
+    }
+    if (report.errors.length) {
+      throw Object.assign(new SageError('ACCESS_SYNC_FAILED'),
+        { details: report.errors.slice(0, 50).map(({ operation, entry, error }) => `${operation} ${entry}: ${error}`) });
+    }
+    const count = key => report[key].length;
+    return { syncedAt: now().toISOString(), created: count('created'), updated: count('updated'), deleted: count('deleted'),
+      granted: count('granted'), revoked: count('revoked'), unchanged: count('unchanged') };
+  }
+
   async function approveGraph(domainId, revision) {
     if (!graphStore) return null;
     const model = await getModel(domainId, revision);
@@ -331,12 +351,15 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       const first = check(await read(domainId));
       if (first.previous) return first.previous;
       if (decision === 'approve') await verifyQueries(domainId, revision);
+      // Lake Formation must enforce the new revision's tables and scopes before agents can use it.
+      const access = decision === 'approve' && syncAccess ? await applyAccessSync(domainId, revision) : null;
       const graph = decision === 'approve' ? await approveGraph(domainId, revision) : null;
       return update(domainId, state => {
         const { previous } = check(state);
         if (previous) return previous;
         const at = now().toISOString();
-        if (decision === 'approve') state.approved = { revision, approvedBy: actor, approvedAt: at, graphIri: graph };
+        if (decision === 'approve') state.approved = { revision, approvedBy: actor, approvedAt: at, graphIri: graph,
+          ...(access ? { access } : {}) };
         state.history.push({ event: 'review.' + decision, revision, actor, at, ...(reason ? { reason } : {}) });
         state.review = null;
         const result = { decision, revision, approved: state.approved };

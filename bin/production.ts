@@ -4,6 +4,7 @@ import { WorkbenchService } from '../deploy/workbench.js';
 import { SageExtensions } from '../deploy/extensions.js';
 import { freshDns, freshName } from '../deploy/fresh-config.js';
 import { productionRegion, readProductionConfig } from '../deploy/production-config.js';
+import { accessGroupConfig } from '../deploy/access.js';
 import { semanticServiceConfig } from '../deploy/semantic.js';
 import { SageData, SageRuntime } from '../deploy/stacks.js';
 import { SourcesStack, sourcesServiceConfig } from '../deploy/sources.js';
@@ -72,12 +73,18 @@ for (const dependency of [sources, credentials, quality, supply, metrics, releas
 }
 const t4 = sourcesServiceConfig(workbench, true, true, true);
 // Without a semantic section the bundled demo tables in the Data stack are scanned.
+const semanticDomains = config.semantic?.domains ?? [{ id: 'replenishment', databases: [data.databaseName],
+  scopes: [{ id: 'plant', label: '工厂', column: 'plant_id' }] }];
 const semantic = semanticServiceConfig(workbench, {
   taskRole: t4.taskRole, bucketName: t4.taskEnvironment.SAGE_T4_BUCKET, scanLimitBytes: config.scanLimit,
   baseIri: config.vocbenchBaseIri, dataLocations: config.semantic?.dataLocations, model: config.semantic?.model, answerWithModel: config.semantic?.answerWithModel,
-  domains: config.semantic?.domains ?? [{ id: 'replenishment', databases: [data.databaseName],
-    scopes: [{ id: 'plant', label: '工厂', column: 'plant_id' }] }],
+  domains: semanticDomains, grantable: config.accessGroups.length > 0,
 });
+const access = config.accessGroups.length ? accessGroupConfig(workbench, {
+  groups: config.accessGroups, taskRole: t4.taskRole, bucketName: t4.taskEnvironment.SAGE_T4_BUCKET,
+  databases: [...new Set(semanticDomains.flatMap(domain => domain.databases))], scanLimitBytes: config.scanLimit,
+  groupsClaim: config.groupsClaim,
+}) : undefined;
 const service = new WorkbenchService(workbench, 'Domains', {
   cluster: runtime.cluster, subnets: { subnets: runtime.vpc.privateSubnets },
   namespace: new discovery.PrivateDnsNamespace(workbench, 'Namespace', {
@@ -94,7 +101,7 @@ const service = new WorkbenchService(workbench, 'Domains', {
     cubeSecurityGroupId: cdk.Fn.importValue(freshName(workbench, metricsSecurityExport)) },
   release: releaseServiceConfig(workbench, t4.taskRole, 'stock'),
   ask: askServiceConfig(workbench, t4.taskRole, runtime.contextAgent!.arn, 'WEB', 'active'),
-  semantic, catalogDomains: config.domains,
+  semantic, catalogDomains: config.domains, access,
 });
 new cdk.CfnOutput(workbench, 'HttpsLoadBalancer', { value: service.loadBalancer!.loadBalancerDnsName });
 new cdk.CfnOutput(workbench, 'ServiceName', { value: service.service.serviceName });
