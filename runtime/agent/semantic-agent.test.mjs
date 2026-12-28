@@ -73,7 +73,7 @@ test('model SQL is repaired with the structured error and answered without sendi
   assert.deepEqual(calls.sql[1].previousAttempts, [{ sql: 'SELECT bad', error: failure('SQL_INVALID').error }]);
   assert.equal(calls.answer.length, 0);
   assert.equal(result.status, 'answered');
-  assert.equal(result.answer, '查询返回 1 条记录。\nplant_id：EAST，units：80');
+  assert.equal(result.answer, 'plant_id EAST：库存 80 件。\n依据：《SOP》3.1。');
   assert.equal(result.sql, 'SELECT good');
   assert.equal(result.queryExecutionId, queryExecutionId);
   assert.equal(result.model, 'test-model');
@@ -147,7 +147,7 @@ test('the model writes the answer when allowed, with a deterministic fallback', 
   assert.equal(result.rows.length, 50);
   assert.equal(result.truncated, true);
   const broken = await runtime(t, { executions: [done(rows)], sql: [allowed], answer: 503 });
-  assert.match((await broken.run()).result.answer, /^查询返回 120 条记录。前 5 条：\n/);
+  assert.match((await broken.run()).result.answer, /^共 120 条结果，以下为前 5 条：\n· /);
 });
 
 test('empty aggregates, unanswerable questions and dependency errors stay distinct', async t => {
@@ -224,9 +224,9 @@ test('deterministic answers cap rows, columns and truncated results', () => {
   const columns = Array.from({ length: 10 }, (_, index) => ({ name: 'c' + index }));
   const row = Object.fromEntries(columns.map(({ name }) => [name, 1]));
   const text = renderRows({ columns, rows: Array(1000).fill(row), truncated: true });
-  assert.match(text, /^结果超过返回上限，已返回前 1000 条记录。前 5 条：/);
-  assert.match(text, /其余 2 列见结果表/);
-  assert.equal(text.split('\n').length, 6);
+  assert.match(text, /^结果超过返回上限，以下为前 1000 条中的 5 条：/);
+  assert.match(text, /其余 4 列和其余记录见结果表/);
+  assert.equal(text.split('\n').length, 7);
 });
 
 test('the runtime accepts a full-length semantic question on the AgentCore route', async t => {
@@ -242,4 +242,23 @@ test('the runtime accepts a full-length semantic question on the AgentCore route
   })).json();
   assert.equal((await invoke('缺'.repeat(2000))).status, 502);
   assert.equal((await invoke('缺'.repeat(6000))).status, 413);
+});
+
+test('deterministic answers use business labels, units, plant names and SOP sections', () => {
+  const context = {
+    tables: [{ columns: [{ name: 'plant_id', role: 'dimension', description: '工厂编码。' },
+      { name: 'snapshot_at_utc', role: 'time', description: '库存快照的 UTC 时点。取最新快照时使用 MAX(snapshot_at_utc)。' },
+      { name: 'supplier_name', role: 'attribute', description: '供应商名称。' },
+      { name: 'unit_price_cny', role: 'measure', unit: '元', description: '含税单价，人民币元。' }] }],
+    scopes: [{ id: 'plant', label: '工厂', columns: { 'demo.stock': 'plant_id' } }],
+    metrics: [{ id: 'shortageUnits', label: '缺口件数', unit: '件' }, { id: 'shortComponentCount', label: '短缺组件数', unit: '种' }],
+    sections: [{ title: '加急补货 SOP', sectionId: '3.1', sectionTitle: '判定短缺' }]
+  };
+  const one = renderRows({ columns: ['plant_id', 'snapshot_at_utc', 'shortage_units', 'short_component_count'].map(name => ({ name })),
+    rows: [{ plant_id: 'EAST', snapshot_at_utc: '2026-06-15 01:00:00.000', shortage_units: 40, short_component_count: 1 }] },
+  undefined, { context, scopeNames: { EAST: '华东工厂' } });
+  assert.equal(one, '华东工厂，库存快照的 UTC 时点 2026-06-15 01:00：缺口件数 40 件，短缺组件数 1 种。\n依据：《加急补货 SOP》3.1 判定短缺。');
+  const many = renderRows({ columns: [{ name: 'supplier_name' }, { name: 'unit_price_cny' }],
+    rows: [{ supplier_name: '供应商甲', unit_price_cny: 350 }, { supplier_name: '供应商乙', unit_price_cny: 1234.5 }] }, undefined, { context });
+  assert.equal(many, '共 2 条结果：\n· 供应商名称 供应商甲：含税单价 350 元\n· 供应商名称 供应商乙：含税单价 1,234.5 元\n依据：《加急补货 SOP》3.1 判定短缺。');
 });

@@ -677,7 +677,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       let response;
       let result;
       try {
-        response = await agent({ action: 'semantic-turn', domainId: domain.id, focus, question,
+        // Plant names let the agent phrase answers without sending result rows to a model.
+        const scopeNames = Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50));
+        response = await agent({ action: 'semantic-turn', domainId: domain.id, focus, question, scopeNames,
           ...(previous ? { previous } : {}), useModel, requestId }, bearer);
         result = semanticResult(response, revision, useModel);
       } catch {

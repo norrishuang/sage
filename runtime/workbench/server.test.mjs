@@ -1504,7 +1504,7 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   assert.deepEqual(data.evidence.tables, ['sage_demo.inventory_snapshot']);
   assert.ok(data.evidence.sections.length);
   assert.deepEqual(invocations[0], { action: 'semantic-turn', domainId: 'replenishment', focus: { plant: ['EAST'] },
-    question: '华东可用库存是多少?', useModel: true, requestId: data.requestId });
+    question: '华东可用库存是多少?', scopeNames: { EAST: '华东工厂', SOUTH: '华南工厂' }, useModel: true, requestId: data.requestId });
   assert.deepEqual(executions[0].grants, { plant: ['EAST'] });
   assert.match(JSON.parse(prompts[1]).previousAttempts[0].error.detail, /column missing/);
   const turn = traces.find(trace => trace.requestId === data.requestId);

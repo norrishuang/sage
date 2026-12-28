@@ -26,7 +26,11 @@ const sqlSystem = [
   '1. Write exactly one SELECT statement (WITH is allowed). No comments, Markdown, placeholders or trailing semicolon.',
   '2. Use only the tables and columns in context.tables, and write every table as "database"."table".',
   '3. Join only on the column pairs in context.joins, using every pair. Aggregate before a join that repeats rows.',
-  '4. Use the expression and filters of a matching metric exactly as given. Adapt a verified query when it fits.',
+  '4. Use the expression and filters of a matching metric exactly as given. When a verified query answers the same '
+    + 'question, start from its SQL and keep all of its joins and filters; change only what the question changes.',
+  '4a. Apply every business rule stated in context.sections (SOP clauses) and in column and concept descriptions, for '
+    + 'example validity periods, status conditions and inclusive date ranges. When a rule refers to the business date, use '
+    + 'the date of the data snapshot being analysed (for example CAST(snapshot_at_utc AS DATE)), never current_date.',
   '5. In every table scan, including subqueries and both sides of a self join, filter each column in rowScopes with '
     + 'literal values from requiredScopeValues for that scope, for example WHERE plant_id IN (\'EAST\'). '
     + 'Do not wrap the column in a function and do not use other scope values.',
