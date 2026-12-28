@@ -87,6 +87,8 @@ const errors = {
   VALIDATION_REQUIRED: ['缺少校验报告', '请先运行校验。'],
   VALIDATION_STALE: ['校验已失效', '候选或校验输入已变化，请重新运行校验。'],
   VALIDATION_FAILED: ['当前校验未通过', '请检查报告并在修复后重新校验。'],
+  SCAN_BUSY: ['已有扫描正在运行', '请等待当前扫描完成后再次尝试。'],
+  SEMANTIC_MODEL_INVALID: ['语义模型未通过校验', '请按下列提示修改后重新保存。'],
   NOT_IMPLEMENTED: ['此功能尚未接入', '请联系业务管理员确认部署状态。']
 };
 

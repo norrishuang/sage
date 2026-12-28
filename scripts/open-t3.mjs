@@ -16,11 +16,12 @@ const remoteHost = freshNamespace ? `api.domains.${freshNamespace}.sage.internal
 const region = 'cn-northwest-1';
 const subjects = ['planner-east', 'planner-south', 'editor-east', 'reviewer-east', 'publisher-east', 'data-owner-east', 'quality-owner-east', 'quality-owner-south', 'metric-owner-east', 'admin', 'anonymous'];
 const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, t5Timeout: 90_000, t6Timeout: 120_000, queryTimeout: 120_000, t8Timeout: 240_000, startupTimeout: 60_000, bodyBytes: 8_192,
-  sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024 };
+  sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024, semanticBodyBytes: 1024 * 1024 };
 const t4WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/(sources|sops|sources\/[a-z0-9][a-z0-9.-]{0,63}\/scan)$/;
 const t4WriteDomains = new Map([['data-owner-east', ['replenishment']], ['admin', ['replenishment', 'quality']]]);
 const t5Path = /^\/v1\/domains\/([a-z0-9-]+)\/ontologies\/workspaces(?:\/([A-Z][A-Z0-9_-]{0,31})(?:\/(import|edit|editor|mapping|submit|review|export|diff|history|artifacts\/[a-f0-9]{64}))?)?$/;
 
+const semanticWritePath = /^\/v1\/domains\/([a-z0-9-]+)\/semantic\/(scans|draft|draft\/adopt|draft\/submit|reviews)$/;
 const t6WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/candidates\/([a-z0-9][a-z0-9.-]{0,127})\/validation$/;
 const t7QueryPath = /^\/v1\/domains\/[a-z0-9-]+\/metrics\/query$/;
 const t7DraftPath = /^\/v1\/domains\/([a-z0-9-]+)\/metrics\/draft\/query$/;
@@ -52,6 +53,14 @@ function allowOntologyWrite(match, method, subject) {
   return allowedRole && (method === 'PUT' ? action === 'mapping' :
     method === 'POST' && ['import', 'edit', 'editor', 'submit', 'review', 'export'].includes(action));
 }
+
+function allowSemanticWrite(match, method, subject) {
+  const [, domain, action] = match ?? [];
+  if (!action || method !== (action === 'draft' ? 'PUT' : 'POST')) return false;
+  if (subject === 'admin') return ['replenishment', 'quality'].includes(domain);
+  return domain === 'replenishment' && subject === (action === 'reviews' ? 'reviewer-east' : 'editor-east');
+}
+
 const responseHeaders = new Set([
   'allow', 'content-type', 'content-encoding', 'content-length', 'content-security-policy',
   'referrer-policy', 'x-content-type-options', 'x-request-id',
@@ -107,6 +116,8 @@ export function proxy(upstreamPort, identity, subject) {
     const t4Write = t4Domain && t4WriteDomains.get(subject)?.includes(t4Domain);
     const t5 = t5Path.exec(path);
     const t5Write = path === req.url && allowOntologyWrite(t5, req.method, subject);
+    const semantic = semanticWritePath.exec(req.url);
+    const semanticWrite = allowSemanticWrite(semantic, req.method, subject);
     const t6 = post && path === req.url && t6WritePath.exec(path);
     const t6Write = t6 && t6RunDomains.get(subject)?.includes(t6[1]);
     const t8Write = post && allowReleaseWrite(req.url, subject);
@@ -117,7 +128,7 @@ export function proxy(upstreamPort, identity, subject) {
       return errorResponse(res, 403, 'FORBIDDEN', '请在同一工作台页面发起操作。');
     }
     if (!(req.method === 'GET' || (!api && req.method === 'HEAD') ||
-        t4Write || t5Write || t6Write || t7Query || t8Write || question)) {
+        t4Write || t5Write || semanticWrite || t6Write || t7Query || t8Write || question)) {
       return errorResponse(res, 405, 'METHOD_NOT_ALLOWED', '此工作台入口禁止执行该写入操作。');
     }
     const size = Number(req.headers['content-length'] ?? 0);
@@ -125,6 +136,7 @@ export function proxy(upstreamPort, identity, subject) {
       return errorResponse(res, 400, 'BAD_REQUEST', '请求正文格式无效。');
     }
     const largeBodyLimit = t5Write ? { import: limits.ontologyBodyBytes, mapping: limits.mappingBodyBytes }[t5[3]] :
+      semanticWrite && semantic[2] === 'draft' ? limits.semanticBodyBytes :
       t4Write && path.endsWith('/sops') ? limits.sopBodyBytes : null;
     const bodyLimit = largeBodyLimit || limits.bodyBytes;
     if (size > bodyLimit) {
@@ -164,7 +176,7 @@ export function proxy(upstreamPort, identity, subject) {
       reply.pipe(res);
     });
     const timeout = t8Write ? limits.t8Timeout : t7Query || question ? limits.queryTimeout
-      : t6Write ? limits.t6Timeout : t5 ? limits.t5Timeout : t4Write ? limits.t4Timeout : limits.upstreamTimeout;
+      : t6Write ? limits.t6Timeout : t5 || semanticWrite ? limits.t5Timeout : t4Write ? limits.t4Timeout : limits.upstreamTimeout;
     upstream.setTimeout(timeout, () => upstream.destroy());
     upstream.on('error', () => {
       if (res.headersSent) res.destroy();

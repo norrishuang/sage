@@ -2,13 +2,14 @@ export const modules = {
   playground: { label: 'Playground', icon: 'chat', roles: ['planner', 'editor', 'admin'] },
   sources: { label: '数据源', icon: 'database', roles: ['data_owner', 'editor', 'quality_owner', 'admin'] },
   ontologies: { label: '本体', icon: 'network', roles: ['editor', 'reviewer', 'quality_owner', 'admin'] },
+  semantic: { label: '语义模型', icon: 'spark', roles: ['editor', 'reviewer', 'quality_owner', 'admin'] },
   metrics: { label: '指标', icon: 'chart', roles: ['planner', 'editor', 'metric_owner', 'admin'] },
   validation: { label: '校验', icon: 'check', roles: ['editor', 'reviewer', 'publisher', 'quality_owner', 'admin'] },
   releases: { label: '发布', icon: 'layers', roles: ['editor', 'reviewer', 'publisher', 'quality_owner', 'admin'] },
   preview: { label: '草稿预览', roles: ['editor', 'admin'] }
 };
 
-const moduleRoute = /^\/(playground|sources|ontologies|metrics|validation|releases)\/?$/;
+const moduleRoute = /^\/(playground|sources|ontologies|semantic|metrics|validation|releases)\/?$/;
 const detailRoute = /^\/(sources|ontologies|validation|releases)\/([a-z0-9.-]{1,128})\/?$/;
 const metricRoute = /^\/metrics\/([a-z0-9][a-z0-9._-]{0,127})\/?$/;
 const managedRoute = /^\/sources\/(glue|sop)\/([a-z0-9][a-z0-9.-]{0,63})(?:\/revisions\/([1-9]\d{0,15}))?\/?$/;
@@ -69,4 +70,8 @@ export function managedPath(kind, id, domain, revision) {
 export function ontologyPath(domain, plant, view = '') {
   return '/ontologies/workspaces/' + encodeURIComponent(plant) + (view ? '/' + view : '') +
     '?' + new URLSearchParams({ domain });
+}
+
+export function semanticPath(domain, revision) {
+  return '/semantic?' + new URLSearchParams({ domain, ...(revision ? { revision } : {}) });
 }

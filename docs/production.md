@@ -30,6 +30,9 @@ npm run deploy -- .sage-local/production.json
 | `vocbenchBaseIri` | 本环境 VocBench 项目的 HTTPS 基础 IRI。 |
 | `oidc` | 企业 JWT 的固定 issuer、audience、HTTPS JWKS URL 与主体角色表。内部 CA 签发的 JWKS 服务可通过 `jwksCaPem` 指定信任证书，其作用范围仅为 JWKS 请求。VocBench 当前每个环境绑定一名编辑者和一名审核者，必须使用不同 subject。还应为数据负责人、质量负责人、发布者及问答和 BI 验收账号配置角色。 |
 | `inventorySnapshots`、`qualificationSnapshots` | 已计划的业务快照 ID 和毫秒精度 UTC ISO 8601 时点。每组第一条为默认快照。发布库存与供应数据使用相同的库存快照 ID 和时点。 |
+| `scopeValues`、`domains` | 可选。客户自有业务域及其行级范围取值，例如区域 `NORTH`。`domains[].scopes` 只能引用 `scopeValues` 中的取值，`replenishment` 与 `EAST` 由演示数据保留。 |
+| `oidc.roles` 授权对象 | 角色名字符串授予演示域 `replenishment / EAST`。授予自有业务域时写成 `{ "role": "editor", "domainId": "sales", "scopes": ["NORTH"] }`。 |
+| `semantic` | 可选。`domains[]` 为每个业务域列出要扫描的 Glue 数据库（`databases`）和行级范围列（`scopes`，例如 `{ "id": "region", "label": "区域", "column": "region_code" }`）。未在 Lake Formation 注册的表数据位置写入 `dataLocations`（S3 桶或前缀 ARN）。`model` 可指定兼容 OpenAI 接口的模型和 `baseUrl`，省略时沿用 `deepSeek`。省略整个 `semantic` 时扫描演示数据库。 |
 
 `npm run deploy` 核对 AWS 调用账号，生成一次 cloud assembly，从同一产物执行 diff 与部署。终端会打印产物目录，保留对应源版本、配置和镜像摘要用于追踪和回退。也可用 `npm run diff -- .sage-local/production.json` 单独审查变更。所有业务栈使用 CloudFormation 删除保护，初始化参数和主体映射是部署配置，VocBench 密码在 ECS 任务内解析。
 
@@ -60,6 +63,15 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 2. 编辑者导入生产 OWL，配置 R2RML 与已登记的库存、资质来源，再送审。R2RML 使用应用的[补货与资质词汇](../extensions/rdf4j/qualification-shapes.ttl)。审核者批准后封存项目版本。质量负责人用已接入的资质快照运行 RDF4J 校验。
 3. 编辑者准备首个候选，核对 Ontop 与 Cube 对账结果。由独立审核者批准具体候选，再由发布者切换生效指针。正式问答与 BI 从该时点起共享同一份发布清单。
 4. 分别用企业授权身份检查 `GET /v1/me`、`POST /v1/ask` 与 `POST /v1/domains/replenishment/metrics/query`。问答和 BI 应返回同一业务快照与生效版本，未授权身份应被拒绝。检查 Workbench 的两个 ALB 目标健康、AgentCore `WEB` 端点为 READY，并把工作台健康告警接入运维通知。
+
+## 接入自有 Glue Catalog
+
+部署完成后，演示业务域 `replenishment` 已配置为扫描 Data 栈的演示数据库。接入客户数据时，在配置中增加业务域、授权和 `semantic.domains`，重新执行 `npm run deploy`。部署会为 Workbench 任务角色授予所列数据库的 Glue 读取权限、Lake Formation `DESCRIBE` 与表级 `SELECT`，并创建带扫描上限的 `<namespace>-sage-semantic` Athena 工作组。CloudFormation 执行角色需为 Lake Formation 管理员，以便创建这些授权。
+
+1. 编辑者在工作台「语义模型」页选择数据库并发起扫描。服务读取 Glue 表结构，用 Athena 对每张表最多抽样 10,000 行统计非空数、近似去重数，并对低基数且非敏感命名的列取样例值。
+2. 配置模型后，服务把表结构、统计值和允许的样例值发送给模型，生成概念、关系、指标、已验证查询和业务描述。可在扫描时关闭“向模型发送样例值”。按组织的数据出境规则确认模型端点与发送内容。模型输出逐项校验，无效内容会被丢弃并记入扫描报告。
+3. 扫描结果成为草稿。来源标记为 `scan` 或 `llm` 的内容需人工确认；编辑者修改或确认的内容标记为 `human`，后续重新扫描不会覆盖。
+4. 编辑者提交草稿，由另一名审核者批准。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，图 IRI 为 `<vocbenchBaseIri>/<domainId>/semantic/<revision>`。发布对语义修订的引用随 P2 的 MCP 改造接入。
 
 ## Playground 与 MCP 接入
 

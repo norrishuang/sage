@@ -58,6 +58,79 @@ function snapshots(entries: unknown, field: string, limit: number) {
   return list;
 }
 
+const slug = /^[a-z][a-z0-9-]{0,63}$/;
+const scopeId = /^[A-Z][A-Z0-9-]{0,31}$/;
+const glueName = /^[a-z_][a-z0-9_]{0,127}$/;
+
+function labels(value: unknown, field: string) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 64) throw new Error(field + ' must be a list of up to 64 names.');
+  return value.map(item => string(item, field));
+}
+
+// Business domains beyond the bundled demo, and the row-scope values (for example plants or regions) they use.
+function businessDomains(value: Record<string, unknown>) {
+  const scopeValues = (value.scopeValues === undefined ? [] : value.scopeValues) as unknown[];
+  const domains = (value.domains === undefined ? [] : value.domains) as unknown[];
+  if (!Array.isArray(scopeValues) || !Array.isArray(domains)) throw new Error('domains and scopeValues must be lists.');
+  const scopes = scopeValues.map(entry => {
+    const item = record(entry, 'scopeValues');
+    return { id: string(item.id, 'scopeValues.id', scopeId), name: string(item.name, 'scopeValues.name'),
+      aliases: labels(item.aliases, 'scopeValues.aliases') };
+  });
+  const scopeIds = new Set(['EAST', ...scopes.map(({ id }) => id)]);
+  if (scopeIds.size !== scopes.length + 1) throw new Error('scopeValues must be unique and not reuse EAST.');
+  const list = domains.map(entry => {
+    const item = record(entry, 'domains');
+    const plants = item.scopes;
+    if (!Array.isArray(plants) || !plants.length || !plants.every(plant => typeof plant === 'string' && scopeIds.has(plant))) {
+      throw new Error('Each domain must list scopes from scopeValues.');
+    }
+    return { id: string(item.id, 'domains.id', slug), name: string(item.name, 'domains.name'),
+      aliases: labels(item.aliases, 'domains.aliases'), plants: plants as string[],
+      exampleQuestions: labels(item.exampleQuestions, 'domains.exampleQuestions') };
+  });
+  const catalog = new Map<string, string[]>([['replenishment', ['EAST']], ...list.map(({ id, plants }) => [id, plants] as [string, string[]])]);
+  if (catalog.size !== list.length + 1) throw new Error('Domain IDs must be unique and not reuse replenishment.');
+  return { domains: list, scopeValues: scopes, catalog };
+}
+
+function semanticConfig(value: unknown, catalog: Map<string, string[]>) {
+  if (value === undefined) return undefined;
+  const semantic = record(value, 'semantic');
+  const domains = semantic.domains;
+  if (!Array.isArray(domains) || !domains.length) throw new Error('semantic.domains must list at least one domain.');
+  const list = domains.map(entry => {
+    const item = record(entry, 'semantic.domains');
+    const id = string(item.id, 'semantic.domains.id', slug);
+    if (!catalog.has(id)) throw new Error('semantic.domains.id must name a configured domain.');
+    const databases = item.databases;
+    if (!Array.isArray(databases) || !databases.length || databases.length > 20
+      || !databases.every(name => typeof name === 'string' && glueName.test(name))) {
+      throw new Error('semantic.domains.databases must list 1 to 20 Glue database names.');
+    }
+    const scopes = (item.scopes ?? []) as unknown[];
+    if (!Array.isArray(scopes)) throw new Error('semantic.domains.scopes must be a list.');
+    return { id, databases: [...new Set(databases as string[])], scopes: scopes.map(scope => {
+      const binding = record(scope, 'semantic.domains.scopes');
+      return { id: string(binding.id, 'semantic scope id', /^[a-z][A-Za-z0-9]{0,63}$/),
+        label: string(binding.label, 'semantic scope label'), column: string(binding.column, 'semantic scope column', glueName) };
+    }) };
+  });
+  if (new Set(list.map(({ id }) => id)).size !== list.length) throw new Error('semantic.domains must be unique.');
+  const dataLocations = (semantic.dataLocations ?? []) as unknown[];
+  if (!Array.isArray(dataLocations) || !dataLocations.every(location => typeof location === 'string'
+    && /^arn:aws-cn:s3:::[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](\/[A-Za-z0-9!_.*'()\/-]*)?$/.test(location) && !location.includes('*'))) {
+    throw new Error('semantic.dataLocations must be S3 bucket or prefix ARNs without wildcards.');
+  }
+  const model = semantic.model === undefined ? undefined : record(semantic.model, 'semantic.model');
+  return {
+    domains: list, dataLocations: dataLocations as string[],
+    model: model && { model: string(model.model, 'semantic.model.model', /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/),
+      baseUrl: model.baseUrl === undefined ? undefined : https(model.baseUrl, 'semantic.model.baseUrl') },
+  };
+}
+
 export function readProductionConfig(filename: string | undefined) {
   if (!filename) throw new Error('Set SAGE_DEPLOY_CONFIG to your deployment JSON file.');
   const value = record(JSON.parse(readFileSync(filename, 'utf8')), 'Deployment config');
@@ -86,26 +159,40 @@ export function readProductionConfig(filename: string | undefined) {
   const jwksUrl = https(identity.jwksUrl, 'oidc.jwksUrl');
   const jwksCaPem = certificate(identity.jwksCaPem, 'oidc.jwksCaPem');
   const audience = string(identity.audience, 'oidc.audience');
+  const { domains: extraDomains, scopeValues, catalog } = businessDomains(value);
   const assignments = record(identity.roles, 'oidc.roles');
+  // A role name applies to the bundled replenishment demo (plant EAST). Objects bind a role to any configured domain.
   const entries = Object.entries(assignments).map(([subject, assigned]) => {
     string(subject, 'OIDC subject');
-    if (!Array.isArray(assigned) || !assigned.length || new Set(assigned).size !== assigned.length
-      || !assigned.every(role => typeof role === 'string' && roles.has(role))) {
-      throw new Error('Each OIDC subject must have a list of valid, unique roles.');
+    if (!Array.isArray(assigned) || !assigned.length) throw new Error('Each OIDC subject must have a list of roles.');
+    const grants = assigned.map(entry => {
+      if (typeof entry === 'string') return { role: entry, domainId: 'replenishment', plants: ['EAST'] };
+      const grant = record(entry, 'oidc.roles grant');
+      const domainId = string(grant.domainId, 'oidc.roles domainId');
+      const scope = catalog.get(domainId);
+      const plants = grant.scopes;
+      if (!scope || !Array.isArray(plants) || !plants.length
+        || !plants.every(plant => typeof plant === 'string' && scope.includes(plant))) {
+        throw new Error('OIDC grants must name a configured domain and its scope values.');
+      }
+      return { role: string(grant.role, 'oidc.roles role'), domainId, plants: [...new Set(plants as string[])] };
+    });
+    if (!grants.every(grant => roles.has(grant.role))
+      || new Set(grants.map(grant => grant.role + ':' + grant.domainId)).size !== grants.length) {
+      throw new Error('Each OIDC subject must have valid, unique roles per domain.');
     }
-    return [subject, assigned] as const;
+    return [subject, grants] as const;
   });
   const subjectFor = (role: string) => {
-    const subjects = entries.filter(([, assigned]) => assigned.includes(role)).map(([subject]) => subject);
+    const subjects = entries.filter(([, grants]) => grants.some(grant => grant.role === role
+      && grant.domainId === 'replenishment')).map(([subject]) => subject);
     if (subjects.length !== 1) throw new Error('Assign exactly one VocBench ' + role + ' subject.');
     return subjects[0];
   };
   const editor = subjectFor('editor');
   const reviewer = subjectFor('reviewer');
   if (editor === reviewer) throw new Error('Assign VocBench editor and reviewer to separate subjects.');
-  const bindings = JSON.stringify(Object.fromEntries(entries.map(([subject, assigned]) => [
-    subject, assigned.map(role => ({ role, domainId: 'replenishment', plants: ['EAST'] })),
-  ])));
+  const bindings = JSON.stringify(Object.fromEntries(entries));
 
   const mcp = record(value.contextMcp, 'contextMcp');
   const mcpUrl = new URL(https(mcp.url, 'contextMcp.url'));
@@ -121,8 +208,13 @@ export function readProductionConfig(filename: string | undefined) {
       : string(deepSeek.secretJsonKey, 'deepSeek.secretJsonKey', /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/),
   };
 
+  const semantic = semanticConfig(value.semantic, catalog);
+
   return {
     account, namespace, vpcCidr, scanLimit,
+    domains: extraDomains.length || scopeValues.length
+      ? JSON.stringify({ plants: scopeValues, domains: extraDomains }) : undefined,
+    semantic,
     vocbenchBaseIri: https(value.vocbenchBaseIri, 'vocbenchBaseIri'),
     ingress: { ingressCidr, certificateArn },
     contextMcp: { url: mcpUrl.href, origin: mcpUrl.origin, caPem: certificate(mcp.caPem, 'contextMcp.caPem') },

@@ -15,6 +15,8 @@ import { configureContext, contextFor } from './mcp/context.mjs';
 import { configureSql } from './mcp/sql.mjs';
 import { configureSqlModel } from './ask/sql-model.mjs';
 import { clarificationOptions, conversationStore, resolveAskScope, runAskTurn, scopeKey } from './ask/turn.mjs';
+import { configureSemantic, semanticFields } from './semantic/service.mjs';
+import { semanticDefaults } from './semantic/defaults.mjs';
 import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
@@ -42,6 +44,8 @@ const messages = {
   RELEASE_STALE: [409, '候选制品、数据或证据已变化，请重新准备并提交审核。'],
   RECONCILIATION_FAILED: [409, 'Cube 汇总与 Ontop 明细未能在同一快照对账。'],
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
+  SCAN_BUSY: [409, '该业务域已有扫描正在运行，请稍后查询。'],
+  SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
   IDENTITY_UNAVAILABLE: [503, '当前无法验证登录身份，请稍后重试。'],
@@ -78,6 +82,17 @@ const t5Routes = [
   route('POST', workspacePath + '/:plant/review', 'candidates.review', 'review')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':plant', '([A-Z][A-Z0-9_-]{0,31})')
   .replace(':digest', '([a-f0-9]{64})') + '$') }));
+const semanticRoutes = [
+  route('GET', 'semantic', 'ontologies.read', 'semantic.state'),
+  route('GET', 'semantic/revisions/:revision', 'ontologies.read', 'semantic.revision'),
+  route('GET', 'semantic/scans/:scan', 'ontologies.read', 'semantic.scan.detail'),
+  route('POST', 'semantic/scans', 'ontologies.write', 'semantic.scan'),
+  route('PUT', 'semantic/draft', 'ontologies.write', 'semantic.draft'),
+  route('POST', 'semantic/draft/adopt', 'ontologies.write', 'semantic.adopt'),
+  route('POST', 'semantic/draft/submit', 'candidates.submit', 'semantic.submit'),
+  route('POST', 'semantic/reviews', 'candidates.review', 'semantic.review')
+].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
+  .replace(':scan', '([a-f0-9-]{36})') + '$') }));
 const maintenance = [
   route('POST', 'preview', 'preview'),
   route('GET', 'manifest', 'manifest'),
@@ -225,8 +240,8 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 }
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
-  registry = loadRegistry({ production: env.SAGE_PRODUCTION === 'true' }), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
-  t8Dependencies, t9Dependencies } = {}) {
+  registry = loadRegistry({ production: env.SAGE_PRODUCTION === 'true', domains: env.SAGE_DOMAINS_JSON }), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
+  t8Dependencies, t9Dependencies, semanticDependencies } = {}) {
   const t9Mode = env.SAGE_T9_MODE;
   if (t9Mode !== undefined && !['candidate', 'active'].includes(t9Mode)) throw new Error('Invalid T9 mode');
   const agent = t9Mode && (t9Dependencies?.agent ?? configureAgentCore(env));
@@ -247,6 +262,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   const preparation = t8Dependencies?.adapter
     ?? (env.SAGE_T8_BUCKET ? configureReleasePreparation(env, { registry, t4, t5, t6, t7 }, t8Dependencies?.preparation) : null);
   t8 = configureRelease(env, registry, preparation, t8Dependencies);
+  const semantic = configureSemantic(env, catalog, semanticDependencies ?? semanticDefaults(env));
   const plantName = id => catalog.plants.find(plant => plant.id === id).name;
   const pin = domain => t8?.enabled(domain.id) ? t8.pin(domain.id) : getManifest(domain.activeReleaseId);
 
@@ -270,7 +286,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       status = errorStatus;
       trace.errorCode = code;
       if (status === 403) trace.policyDecision = 'denied';
-      body = { error: { code, message } };
+      body = { error: { code, message, ...(code === 'SEMANTIC_MODEL_INVALID' && Array.isArray(error.details)
+        ? { details: error.details } : {}) } };
       if (status === 401) res.setHeader('www-authenticate', 'Bearer');
       if (status === 413) res.setHeader('connection', 'close');
     }
@@ -347,6 +364,25 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
 
       const path = /^\/v1\/domains\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
+      const semanticEndpoint = path && semanticRoutes.find(entry => entry.method === req.method && entry.path.test(path[2]));
+      if (semanticEndpoint) {
+        const [, domainId, tail] = path;
+        const [, resourceId] = semanticEndpoint.path.exec(tail);
+        const { action, permission } = semanticEndpoint;
+        trace.action = action;
+        trace.domainId = domainId;
+        if (!plantAccess(grants, domainId, permission).length) reject('FORBIDDEN');
+        if (!semantic) reject('NOT_IMPLEMENTED');
+        trace.policyDecision = 'allowed';
+        const fields = semanticFields[action];
+        const payload = fields ? await readBody(req, fields, action === 'semantic.draft' ? 1024 * 1024 : MAX_BODY) : undefined;
+        trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
+          ? payload.operationId : undefined;
+        const result = await semantic.handle({ action, domainId, resourceId, actor: { issuer, subject }, payload });
+        trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision,
+          scanId: result.scan?.id, version: result.version };
+        return { domainId, ...result };
+      }
       const ontologyEndpoint = path && t5Routes.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (ontologyEndpoint) {
         const [, domainId, tail] = path;

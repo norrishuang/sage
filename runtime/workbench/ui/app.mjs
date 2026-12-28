@@ -3,6 +3,7 @@ import { answerView, detailView, domainPicker, domainSection, el, facts, heading
   plantName, problem, recordsFor, roleNames, state } from './views.mjs';
 import { managedSection, managedDetail } from './sources.mjs';
 import { ontologySection, ontologyWorkspace } from './ontologies.mjs';
+import { semanticPage } from './semantic.mjs';
 import { releaseValidation, validationDetail, validationSection } from './validation.mjs';
 import { metricDetail, metricSection } from './metrics.mjs';
 import { releaseCandidateView, releasePath, releaseSection, retainedReleaseView } from './releases.mjs';
@@ -16,11 +17,12 @@ let identity;
 let navigation;
 
 class RequestError extends Error {
-  constructor(code, requestId, status) {
+  constructor(code, requestId, status, details) {
     super(code);
     this.code = code;
     this.requestId = requestId;
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -33,7 +35,7 @@ async function api(path, signal, body, method = 'POST') {
   const data = await response.json().catch(() => null);
   if (response.ok && data && typeof data === 'object') return data;
   const code = data?.error?.code ?? ({ 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 404: 'NOT_FOUND' })[response.status];
-  throw new RequestError(code, response.headers.get('x-request-id'), response.status);
+  throw new RequestError(code, response.headers.get('x-request-id'), response.status, data?.error?.details);
 }
 
 const domainApi = (domain, path) => '/v1/domains/' + encodeURIComponent(domain.id) + '/' + path;
@@ -114,6 +116,7 @@ async function readScope(module, domains, signal) {
 const metadataDescription = {
   sources: '查看 Glue 表的扫描结果和 SOP 的历史条款。',
   ontologies: '维护工作中的 OWL 本体与 R2RML 映射，查阅生效制品。',
+  semantic: '扫描数据目录生成语义模型，修订草稿并完成独立审核。',
   metrics: '查看业务指标口径，按获准的范围查询快照及组件明细。',
   validation: '查看候选的 RDF4J 校验批次、覆盖范围及发布门槛。',
   releases: '查看生效清单、候选修订与审批证据。'
@@ -489,6 +492,11 @@ async function show({ focus = false, notice } = {}) {
         content = questionPage(route, filtered, signal);
       } else if (route.module === 'validation') {
         content = await validationPage(route, domains, filtered, signal, selected);
+      } else if (route.module === 'semantic') {
+        content = [heading(modules.semantic.label, metadataDescription.semantic),
+          domainPicker('semantic', domains, selected ?? undefined),
+          await semanticPage(filtered, identity, domain => domainActions(route, domain, signal),
+            new URLSearchParams(location.search).get('revision'))];
       } else if (route.module === 'preview') {
         content = await previewPage(route, filtered, signal);
       } else if (route.plant) {

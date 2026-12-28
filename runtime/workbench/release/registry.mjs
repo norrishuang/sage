@@ -90,13 +90,51 @@ export function fixtureMetadata(manifest, module) {
   };
 }
 
-export function loadRegistry({ production = false } = {}) {
-  const catalog = readJson('../catalog.json');
+const scopeValue = /^[A-Z][A-Z0-9-]{0,31}$/;
+const domainId = /^[a-z][a-z0-9-]{0,63}$/;
+const label = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 100;
+const aliases = value => Array.isArray(value) && value.length <= 64 && value.every(label);
+
+// Adds deployment-defined business domains and scope values (for example plants or regions) to the catalog.
+export function extendCatalog(catalog, json) {
+  if (!json) return catalog;
+  let extension;
+  try { extension = JSON.parse(json); } catch { throw new Error('Domain configuration is invalid'); }
+  const plants = extension?.plants ?? [];
+  const domains = extension?.domains ?? [];
+  if (!Array.isArray(plants) || !Array.isArray(domains)
+    || !plants.every(item => scopeValue.test(item?.id) && label(item.name) && aliases(item.aliases ?? []))
+    || !domains.every(item => domainId.test(item?.id) && label(item.name) && aliases(item.aliases ?? [])
+      && Array.isArray(item.plants) && item.plants.length > 0 && item.plants.every(plant => scopeValue.test(plant))
+      && (item.exampleQuestions ?? []).every(question => typeof question === 'string' && question.length <= 200))) {
+    throw new Error('Domain configuration is invalid');
+  }
+  const plantIds = new Set(catalog.plants.map(({ id }) => id));
+  const domainIds = new Set(catalog.domains.map(({ id }) => id));
+  for (const plant of plants) {
+    if (plantIds.has(plant.id)) throw new Error('Domain configuration repeats scope ' + plant.id);
+    plantIds.add(plant.id);
+  }
+  for (const domain of domains) {
+    if (domainIds.has(domain.id)) throw new Error('Domain configuration repeats domain ' + domain.id);
+    if (!domain.plants.every(plant => plantIds.has(plant))) throw new Error('Domain configuration uses an unknown scope');
+    domainIds.add(domain.id);
+  }
+  return {
+    plants: [...catalog.plants, ...plants.map(({ id, name, aliases: names = [] }) => ({ id, name, aliases: names }))],
+    domains: [...catalog.domains, ...domains.map(({ id, name, aliases: names = [], plants: scope, exampleQuestions = [] }) => ({
+      id, name, plants: scope, aliases: [name, ...names], activeReleaseId: null, candidates: [], exampleQuestions }))]
+  };
+}
+
+export function loadRegistry({ production = false, domains } = {}) {
+  let catalog = readJson('../catalog.json');
   if (production) {
     catalog.plants = catalog.plants.filter(({ id }) => id === 'EAST');
     catalog.domains = catalog.domains.filter(({ id }) => id === 'replenishment')
       .map(domain => ({ ...domain, plants: ['EAST'], activeReleaseId: null, candidates: [], exampleQuestions: [] }));
   }
+  catalog = extendCatalog(catalog, domains);
   freeze(catalog);
   const manifests = new Map();
   for (const domain of catalog.domains) {

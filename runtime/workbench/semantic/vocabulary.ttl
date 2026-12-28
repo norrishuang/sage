@@ -1,0 +1,236 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sage: <urn:sage:vocab#> .
+
+# Concepts are owl:Class, concept properties owl:DatatypeProperty and relationships owl:ObjectProperty.
+# Labels use rdfs:label, descriptions rdfs:comment and synonyms skos:altLabel.
+# Properties without rdfs:domain apply to several classes.
+<urn:sage:vocab> a owl:Ontology ;
+  rdfs:label "SAGE semantic model vocabulary" .
+
+sage:Domain a owl:Class ;
+  rdfs:label "Business domain" ;
+  rdfs:comment "A business domain with its own semantic model." .
+
+sage:Scope a owl:Class ;
+  rdfs:label "Row scope" ;
+  rdfs:comment "Row-level dimension that authorization binds, for example plant or region." .
+
+sage:Table a owl:Class ;
+  rdfs:label "Table" ;
+  rdfs:comment "A Glue table registered as a source." .
+
+sage:Column a owl:Class ;
+  rdfs:label "Column" ;
+  rdfs:comment "A column of a registered table." .
+
+sage:Metric a owl:Class ;
+  rdfs:label "Metric" ;
+  rdfs:comment "A governed aggregate over one table." .
+
+sage:VerifiedQuery a owl:Class ;
+  rdfs:label "Verified query" ;
+  rdfs:comment "A business question with reviewed SQL." .
+
+sage:Document a owl:Class ;
+  rdfs:label "Document" ;
+  rdfs:comment "A governed document such as an SOP, glossary or policy." .
+
+sage:DocumentSection a owl:Class ;
+  rdfs:label "Document section" ;
+  rdfs:comment "A citable section of a document." .
+
+sage:Join a owl:Class ;
+  rdfs:label "Join" ;
+  rdfs:comment "One pair of columns that joins the two tables of a relationship." .
+
+sage:inDomain a owl:ObjectProperty ;
+  rdfs:label "in domain" ;
+  rdfs:comment "Domain that owns the element." ;
+  rdfs:range sage:Domain .
+
+sage:mappedTo a owl:ObjectProperty ;
+  rdfs:label "mapped to" ;
+  rdfs:comment "Table that holds the instances of a concept." ;
+  rdfs:domain owl:Class ;
+  rdfs:range sage:Table .
+
+sage:column a owl:ObjectProperty ;
+  rdfs:label "column" ;
+  rdfs:comment "Column of a table, or column that holds the values of a concept property." ;
+  rdfs:range sage:Column .
+
+sage:keyColumn a owl:ObjectProperty ;
+  rdfs:label "key column" ;
+  rdfs:comment "Column that identifies an instance of a concept." ;
+  rdfs:domain owl:Class ;
+  rdfs:range sage:Column .
+
+sage:labelColumn a owl:ObjectProperty ;
+  rdfs:label "label column" ;
+  rdfs:comment "Column with the display name of an instance." ;
+  rdfs:domain owl:Class ;
+  rdfs:range sage:Column .
+
+sage:rowScope a owl:ObjectProperty ;
+  rdfs:label "row scope" ;
+  rdfs:comment "Authorization scope that the column carries in its table." ;
+  rdfs:domain sage:Column ;
+  rdfs:range sage:Scope .
+
+sage:join a owl:ObjectProperty ;
+  rdfs:label "join" ;
+  rdfs:comment "Join pair of a relationship. All pairs apply together." ;
+  rdfs:domain owl:ObjectProperty ;
+  rdfs:range sage:Join .
+
+sage:fromColumn a owl:ObjectProperty ;
+  rdfs:label "from column" ;
+  rdfs:comment "Column on the domain side of the relationship." ;
+  rdfs:domain sage:Join ;
+  rdfs:range sage:Column .
+
+sage:toColumn a owl:ObjectProperty ;
+  rdfs:label "to column" ;
+  rdfs:comment "Column on the range side of the relationship." ;
+  rdfs:domain sage:Join ;
+  rdfs:range sage:Column .
+
+sage:dimension a owl:ObjectProperty ;
+  rdfs:label "dimension" ;
+  rdfs:comment "Column by which the metric may be grouped or filtered." ;
+  rdfs:domain sage:Metric ;
+  rdfs:range sage:Column .
+
+sage:usesTable a owl:ObjectProperty ;
+  rdfs:label "uses table" ;
+  rdfs:comment "Table that a metric or verified query reads." ;
+  rdfs:range sage:Table .
+
+sage:usesMetric a owl:ObjectProperty ;
+  rdfs:label "uses metric" ;
+  rdfs:comment "Metric that a verified query computes." ;
+  rdfs:domain sage:VerifiedQuery ;
+  rdfs:range sage:Metric .
+
+sage:section a owl:ObjectProperty ;
+  rdfs:label "section" ;
+  rdfs:comment "Section of a document." ;
+  rdfs:domain sage:Document ;
+  rdfs:range sage:DocumentSection .
+
+sage:about a owl:ObjectProperty ;
+  rdfs:label "about" ;
+  rdfs:comment "Concept that a document governs." ;
+  rdfs:domain sage:Document ;
+  rdfs:range owl:Class .
+
+sage:id a owl:DatatypeProperty ;
+  rdfs:label "identifier" ;
+  rdfs:comment "Identifier of the element in the SAGE semantic model." .
+
+sage:schemaVersion a owl:DatatypeProperty ;
+  rdfs:label "schema version" ;
+  rdfs:comment "Version of the semantic model format." ;
+  rdfs:domain sage:Domain .
+
+sage:listOrder a owl:DatatypeProperty ;
+  rdfs:label "list order" ;
+  rdfs:comment "JSON object that maps a model field to its ordered values or child identifiers. It orders the triples and adds no facts." .
+
+sage:kind a owl:DatatypeProperty ;
+  rdfs:label "kind" ;
+  rdfs:comment "Kind of source or document." .
+
+sage:catalogId a owl:DatatypeProperty ;
+  rdfs:label "catalog ID" ;
+  rdfs:comment "AWS account ID of the Glue Data Catalog." ;
+  rdfs:domain sage:Table .
+
+sage:database a owl:DatatypeProperty ;
+  rdfs:label "database" ;
+  rdfs:comment "Glue database name." ;
+  rdfs:domain sage:Table .
+
+sage:table a owl:DatatypeProperty ;
+  rdfs:label "table name" ;
+  rdfs:comment "Glue table name." ;
+  rdfs:domain sage:Table .
+
+sage:grain a owl:DatatypeProperty ;
+  rdfs:label "grain" ;
+  rdfs:comment "What one row of the table represents." ;
+  rdfs:domain sage:Table .
+
+sage:dataType a owl:DatatypeProperty ;
+  rdfs:label "data type" ;
+  rdfs:comment "Glue data type of the column." ;
+  rdfs:domain sage:Column .
+
+sage:role a owl:DatatypeProperty ;
+  rdfs:label "role" ;
+  rdfs:comment "Analytical role: identifier, dimension, measure, time or attribute." ;
+  rdfs:domain sage:Column .
+
+sage:partitionKey a owl:DatatypeProperty ;
+  rdfs:label "partition key" ;
+  rdfs:comment "Whether the column is a partition key." ;
+  rdfs:domain sage:Column .
+
+sage:sampleValue a owl:DatatypeProperty ;
+  rdfs:label "sample value" ;
+  rdfs:comment "Example value of the column." ;
+  rdfs:domain sage:Column .
+
+sage:sensitivity a owl:DatatypeProperty ;
+  rdfs:label "sensitivity" ;
+  rdfs:comment "Data classification: public, internal, confidential or restricted." ;
+  rdfs:domain sage:Column .
+
+sage:unit a owl:DatatypeProperty ;
+  rdfs:label "unit" ;
+  rdfs:comment "Unit of measure of a column or metric." .
+
+sage:cardinality a owl:DatatypeProperty ;
+  rdfs:label "cardinality" ;
+  rdfs:comment "Cardinality of a relationship, for example one-to-many." ;
+  rdfs:domain owl:ObjectProperty .
+
+sage:expression a owl:DatatypeProperty ;
+  rdfs:label "expression" ;
+  rdfs:comment "Athena aggregate expression of the metric." ;
+  rdfs:domain sage:Metric .
+
+sage:filter a owl:DatatypeProperty ;
+  rdfs:label "filter" ;
+  rdfs:comment "Athena predicate that always applies to the metric." ;
+  rdfs:domain sage:Metric .
+
+sage:question a owl:DatatypeProperty ;
+  rdfs:label "question" ;
+  rdfs:comment "Business question that the verified query answers." ;
+  rdfs:domain sage:VerifiedQuery .
+
+sage:sql a owl:DatatypeProperty ;
+  rdfs:label "SQL" ;
+  rdfs:comment "Reviewed Athena SELECT statement." ;
+  rdfs:domain sage:VerifiedQuery .
+
+sage:version a owl:DatatypeProperty ;
+  rdfs:label "version" ;
+  rdfs:comment "Version of the document." ;
+  rdfs:domain sage:Document .
+
+sage:uri a owl:DatatypeProperty ;
+  rdfs:label "URI" ;
+  rdfs:comment "Location of the document text." ;
+  rdfs:domain sage:Document .
+
+sage:summary a owl:DatatypeProperty ;
+  rdfs:label "summary" ;
+  rdfs:comment "Summary of the document section." ;
+  rdfs:domain sage:DocumentSection .
+
+sage:origin a owl:DatatypeProperty ;
+  rdfs:label "origin" ;
+  rdfs:comment "Who produced the element: scan, llm or human." .

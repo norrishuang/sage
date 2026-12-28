@@ -1,5 +1,5 @@
 import {
-  Duration, IgnoreMode,
+  CfnResource, Duration, IgnoreMode,
   aws_cloudwatch as cloudwatch, aws_elasticloadbalancingv2 as elb,
   aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets,
   aws_iam as iam, aws_logs as logs, aws_servicediscovery as discovery,
@@ -42,6 +42,10 @@ interface DomainServiceProps {
     deepSeek?: { model: string; secretArn: string; secretJsonKey?: string };
   };
   ask?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
+  // Semantic model scans of the configured Glue databases. See deploy/semantic.ts.
+  semantic?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy; permissions: CfnResource[] };
+  // Deployment-defined business domains and scope values, as read by extendCatalog in the Workbench.
+  catalogDomains?: string;
 }
 
 export class WorkbenchService extends Construct {
@@ -69,6 +73,10 @@ export class WorkbenchService extends Construct {
       ...props.metrics?.taskEnvironment,
       ...props.release?.taskEnvironment,
       ...props.ask?.taskEnvironment,
+      ...props.semantic?.taskEnvironment,
+      ...(props.catalogDomains ? { SAGE_DOMAINS_JSON: props.catalogDomains } : {}),
+      ...(props.semantic && props.quality?.taskEnvironment.SAGE_T6_RDF4J_URL
+        ? { SAGE_SEMANTIC_GRAPH_URL: props.quality.taskEnvironment.SAGE_T6_RDF4J_URL } : {}),
       ...(contextMcp ? { SAGE_CONTEXT_MCP_ORIGIN: contextMcp.origin,
         SAGE_CONTEXT_ATHENA_WORKGROUP: props.release!.ontopEnvironment.SAGE_T8_ONTOP_WORKGROUP } : {}),
       ...(deepSeek ? { SAGE_CONTEXT_DEEPSEEK_MODEL: deepSeek.model, SAGE_CONTEXT_DEEPSEEK_SECRET_ARN: deepSeek.secretArn,
@@ -219,6 +227,7 @@ export class WorkbenchService extends Construct {
     if (props.ontology) this.service.node.addDependency(props.ontology.policy);
     if (props.release) this.service.node.addDependency(props.release.policy);
     if (props.ask) this.service.node.addDependency(props.ask.policy);
+    if (props.semantic) this.service.node.addDependency(props.semantic.policy, ...props.semantic.permissions);
     if (deepSeekPolicy) this.service.node.addDependency(deepSeekPolicy);
     this.host = `api.${namespace.namespaceName}`;
   }

@@ -91,6 +91,16 @@ export function checkSemanticModel(model) {
   }
   for (const document of model.documents ?? []) {
     for (const concept of document.concepts ?? []) if (!concepts.has(concept)) errors.push(`document ${document.id} references unknown concept ${concept}`);
+    const sections = new Set();
+    for (const section of document.sections ?? []) {
+      if (sections.has(section.id)) errors.push(`document ${document.id} repeats section ${section.id}`);
+      sections.add(section.id);
+    }
+  }
+  const iris = new Map();
+  for (const item of [model.domain, ...model.concepts].filter(entry => entry.iri)) {
+    if (iris.has(item.iri)) errors.push(`${iris.get(item.iri)} and ${item.id} share IRI ${item.iri}`);
+    iris.set(item.iri, item.id);
   }
   return errors;
 }

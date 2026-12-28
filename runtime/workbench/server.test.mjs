@@ -1347,3 +1347,67 @@ test('T9 formal turns reauthorize clarification, keep product data pinned, and d
   assert.deepEqual(traces.find(trace => trace.requestId === zero.data.requestId).agent.invocations,
     [{ phase: 'plan', requestId: 'agent-plan' }, { phase: 'render', requestId: 'agent-render' }]);
 });
+
+test('semantic model routes enforce roles, bodies and independent review', async t => {
+  const states = new Map();
+  const artifacts = new Map();
+  let etag = 0;
+  const store = {
+    async load(scope) {
+      const key = scope.domainId;
+      if (!states.has(key)) states.set(key, { value: JSON.stringify({ sequence: 0, version: 0, draft: null, review: null,
+        approved: null, scans: [], history: [], operations: {} }), etag: String(++etag) });
+      return { state: JSON.parse(states.get(key).value), etag: states.get(key).etag };
+    },
+    async save(scope, tag, state) {
+      if (states.get(scope.domainId).etag !== tag) return false;
+      states.set(scope.domainId, { value: JSON.stringify(state), etag: String(++etag) });
+      return true;
+    },
+    async putArtifact(scope, kind, id, value) { artifacts.set(id, value); return value; },
+    async getArtifact(scope, kind, id) { return artifacts.get(id) ?? null; }
+  };
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const { request, traces } = await service(t, {
+    env: { ...env, SAGE_SEMANTIC_DOMAINS_JSON: JSON.stringify({ replenishment: { databases: ['sage_demo'] } }) },
+    semanticDependencies: { store }
+  });
+  const base = '/v1/domains/replenishment/semantic';
+
+  assert.equal((await request(base, { subject: 'planner-east' })).status, 403);
+  const empty = await request(base, { subject: 'editor-east' });
+  assert.equal(empty.status, 200);
+  assert.deepEqual(empty.data.databases, ['sage_demo']);
+  assert.equal(empty.data.draft, null);
+
+  const scan = await request(base + '/scans', { subject: 'editor-east', body: { operationId: 'scan-1' } });
+  assert.equal(scan.status, 501);
+  assert.equal((await request(base + '/draft', { subject: 'reviewer-east', method: 'PUT',
+    body: { operationId: 'e', expectedVersion: 0, model } })).status, 403);
+  assert.equal((await request(base + '/draft', { subject: 'editor-east', method: 'PUT',
+    body: { operationId: 'e', expectedVersion: 0, model, plant: 'EAST' } })).status, 403);
+
+  const broken = structuredClone(model);
+  broken.metrics[0].source = 'missing';
+  const invalid = await request(base + '/draft', { subject: 'editor-east', method: 'PUT',
+    body: { operationId: 'bad', expectedVersion: 0, model: broken } });
+  assert.equal(invalid.status, 422);
+  assert.ok(invalid.data.error.details.some(detail => /unknown source missing/.test(detail)));
+
+  const draft = await request(base + '/draft', { subject: 'editor-east', method: 'PUT',
+    body: { operationId: 'edit', expectedVersion: 0, model } });
+  assert.equal(draft.status, 200);
+  const { revision } = draft.data.draft;
+  assert.equal((await request(base + '/revisions/' + revision, { subject: 'reviewer-east' })).data.model.domain.id,
+    'replenishment');
+  assert.equal((await request(base + '/draft/submit', { subject: 'editor-east',
+    body: { operationId: 'submit', expectedVersion: 1 } })).status, 200);
+  assert.equal((await request(base + '/reviews', { subject: 'editor-east',
+    body: { operationId: 'self', revision, decision: 'approve' } })).status, 403);
+  const approved = await request(base + '/reviews', { subject: 'reviewer-east',
+    body: { operationId: 'review', revision, decision: 'approve', reason: '口径已核对' } });
+  assert.equal(approved.status, 200);
+  assert.equal(approved.data.approved.revision, revision);
+  assert.equal(approved.data.approved.graphIri, null);
+  assert.ok(traces.some(trace => trace.action === 'semantic.review' && trace.semantic?.revision === revision));
+});

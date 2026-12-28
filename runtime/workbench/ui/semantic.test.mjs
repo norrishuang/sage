@@ -1,0 +1,386 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { proxy } from '../../../scripts/open-t3.mjs';
+import { allowedDomains, parseRoute, semanticPath } from './routes.mjs';
+import { semanticAccess, semanticDiff, semanticPage } from './semantic.mjs';
+import { serveUi } from './static.mjs';
+import { problem } from './views.mjs';
+
+const base = '/v1/domains/replenishment/semantic';
+const hashes = { draft: 'a'.repeat(64), review: 'b'.repeat(64), approved: 'c'.repeat(64), scan: 'd'.repeat(64) };
+const demo = () => JSON.parse(readFileSync(new URL('../../../fixtures/demo/replenishment/semantic-model.json', import.meta.url)));
+
+// The page only needs this small part of the DOM. Text stays in text nodes, as in a browser.
+class Text {
+  constructor(value) { this.value = String(value); }
+  get textContent() { return this.value; }
+}
+class Element {
+  constructor(tag) {
+    Object.assign(this, { tag, attributes: {}, childNodes: [], listeners: {}, hidden: false, disabled: false, value: '' });
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+    if (['hidden', 'checked', 'open'].includes(name)) this[name] = true;
+    if (name === 'value') this.value = String(value);
+  }
+  getAttribute(name) { return this.attributes[name] ?? null; }
+  addEventListener(name, listener) { this.listeners[name] = listener; }
+  append(...nodes) {
+    for (const node of nodes) {
+      const child = node instanceof Element || node instanceof Text ? node : new Text(node);
+      child.parent = this;
+      this.childNodes.push(child);
+    }
+  }
+  replaceChildren(...nodes) { this.childNodes = []; this.append(...nodes); }
+  replaceWith(node) {
+    node.parent = this.parent;
+    this.parent.childNodes[this.parent.childNodes.indexOf(this)] = node;
+  }
+  get textContent() { return this.childNodes.map(node => node.textContent).join(''); }
+  set textContent(value) { this.replaceChildren(...(value === '' ? [] : [value])); }
+  all(match) {
+    return this.childNodes.filter(node => node instanceof Element).flatMap(node => [...(match(node) ? [node] : []), ...node.all(match)]);
+  }
+  querySelector(selector) { return this.all(node => selector.split(', ').includes(node.tag))[0] ?? null; }
+  focus() {}
+  fire(name, event = {}) { return this.listeners[name]({ preventDefault() {}, ...event }); }
+}
+globalThis.document = { createElement: tag => new Element(tag) };
+
+const action = (page, name) => page.all(node => node.attributes['data-action'] === name && !node.hidden);
+const click = node => node.fire('click');
+const named = (page, name) => page.all(node => node.attributes.name === name)[0];
+
+async function until(check) {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    if (check()) return;
+    await delay(10);
+  }
+  assert.fail('The page did not reach the expected state');
+}
+
+async function listen(t, server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  return server.address().port;
+}
+
+function state(overrides = {}) {
+  const at = '2026-12-28T01:00:00.000Z';
+  return { configured: true, databases: ['sage_demo', 'sage_ops'], version: 3,
+    draft: { revision: hashes.draft, version: 3, updatedBy: { issuer: 'idp', subject: 'editor-east' }, updatedAt: at, via: 'edit' },
+    review: null, approved: null, scans: [], history: [], ...overrides };
+}
+
+const review = { revision: hashes.review, submittedBy: { issuer: 'idp', subject: 'editor-east' }, submittedAt: '2026-12-28T02:00:00.000Z' };
+const approved = { revision: hashes.approved, approvedBy: { issuer: 'idp', subject: 'reviewer-east' }, approvedAt: '2026-12-27T02:00:00.000Z',
+  graphIri: 'https://data.example.com/g' };
+
+// Opens the page as one launcher identity. Every request crosses the real login proxy.
+async function openPage(t, { subject = 'editor-east', role = 'editor', data = state(), models = {}, respond = () => null, revision = null } = {}) {
+  const calls = [];
+  const upstream = await listen(t, createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const call = { method: req.method, path: req.url.slice(base.length + 1), body: body ? JSON.parse(body) : undefined };
+    calls.push(call);
+    const id = call.path.split('/')[1];
+    const [status, reply] = respond(call, calls) ?? (call.path === '' ? [200, data]
+      : call.path.startsWith('revisions/') && models[id] ? [200, { revision: id, model: models[id] }]
+        : [404, { error: { code: 'NOT_FOUND' } }]);
+    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
+  }));
+  const origin = 'http://127.0.0.1:' + await listen(t, proxy(upstream, undefined, subject));
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const events = [];
+  async function api(path, body, method = 'POST') {
+    const response = await fetch(origin + '/v1/domains/replenishment/' + path, { signal: controller.signal,
+      headers: { 'sec-fetch-site': 'same-origin', ...(body ? { origin, 'content-type': 'application/json' } : {}) },
+      ...(body ? { method, body: JSON.stringify(body) } : {}) });
+    const reply = await response.json();
+    if (response.ok) return reply;
+    throw Object.assign(new Error(reply.error.code), { ...reply.error, status: response.status });
+  }
+  const actions = { signal: controller.signal, read: path => api(path), write: api, error: problem,
+    refresh: notice => events.push(['refresh', notice]), open: href => events.push(['open', href]) };
+  const domain = { id: 'replenishment', name: '补货', grants: [{ role, plants: ['EAST'] }] };
+  const page = new Element('main');
+  page.append(...(await semanticPage([domain], { issuer: 'idp', subject }, () => actions, revision, { pollMs: 20 })).flat(Infinity));
+  return { page, calls, events, controller, writes: () => calls.filter(call => call.method !== 'GET') };
+}
+
+test('semantic model route is served and limited to the roles that read ontologies', () => {
+  assert.deepEqual(parseRoute('/semantic'), { module: 'semantic' });
+  assert.equal(parseRoute('/semantic/other'), null);
+  const url = new URL(semanticPath('replenishment', hashes.scan), 'http://localhost');
+  assert.equal(url.pathname, '/semantic');
+  assert.deepEqual(Object.fromEntries(url.searchParams), { domain: 'replenishment', revision: hashes.scan });
+  for (const [role, visible, access] of [
+    ['editor', 1, { edit: true, review: false }], ['reviewer', 1, { edit: false, review: true }],
+    ['quality_owner', 1, { edit: false, review: false }], ['admin', 1, { edit: true, review: true }],
+    ['planner', 0, { edit: false, review: false }], ['publisher', 0, { edit: false, review: false }]
+  ]) {
+    const domain = { id: 'replenishment', grants: [{ role, plants: ['EAST'] }] };
+    assert.equal(allowedDomains([domain], 'semantic').length, visible);
+    assert.deepEqual(semanticAccess(domain), access);
+  }
+  for (const path of ['/semantic', '/sage-ui/semantic.mjs']) {
+    let status;
+    assert.equal(serveUi({ method: 'GET' }, { writeHead: value => { status = value; }, end() {} }, path), true);
+    assert.equal(status, 200);
+  }
+});
+
+test('the page shows state, history and the model with catalog text kept inert', async t => {
+  const attack = '<img src=x onerror=alert(1)><script>alert(2)</script>';
+  const model = demo();
+  Object.assign(model.concepts[0], { description: attack, origin: 'llm' });
+  model.sources[0].columns[1].sampleValues = [attack, 7];
+  const { page } = await openPage(t, { models: { [hashes.draft]: model }, data: state({ approved,
+    history: [{ event: 'review.reject', revision: hashes.draft, actor: { subject: 'reviewer-east' }, at: approved.approvedAt, reason: attack }] }) });
+  assert.match(page.textContent, /sage_demo、sage_ops/);
+  assert.ok(page.textContent.includes(hashes.approved.slice(0, 12)));
+  assert.match(page.textContent, /组件库存头寸 —用于成品→ 物料清单条目 （一对多，plant_id = plant_id，component_id = component_id）/);
+  assert.match(page.textContent, /LLM 生成的 1 项内容待人工确认/);
+  assert.equal(page.all(node => node.attributes.class === 'badge origin-llm').length, 1);
+  assert.match(page.textContent, /退回/);
+  for (const key of ['sources', 'metrics', 'verifiedQueries', 'documents']) {
+    click(page.all(node => node.attributes['data-tab'] === key)[0]);
+  }
+  for (const expected of ['SUM(GREATEST(', '备选供应商及报价', '加急补货 SOP']) {
+    assert.ok(page.textContent.includes(expected), expected);
+  }
+  // Only the first table is built until another one is opened.
+  assert.ok(page.textContent.includes('available_units'));
+  assert.ok(!page.textContent.includes('unit_price_cnydecimal'));
+  assert.ok(page.textContent.split(attack).length - 1 >= 3);
+  assert.equal(page.all(node => ['img', 'script'].includes(node.tag)).length, 0);
+  assert.ok(!readFileSync(new URL('semantic.mjs', import.meta.url), 'utf8').includes('innerHTML'));
+});
+
+test('a scan sends the chosen options, polls to completion and can be adopted', async t => {
+  const scan = { id: '0b8e7b1c-6c0f-4b52-9d0e-0a4f2f6f0001', status: 'running', startedAt: new Date().toISOString(),
+    startedBy: { subject: 'editor-east' }, databases: ['sage_demo'] };
+  const complete = { ...scan, status: 'succeeded', revision: hashes.scan, finishedAt: new Date().toISOString(), truncated: true,
+    skipped: [{ database: 'sage_demo', table: 'old_view', reason: 'view' }], profiled: [{ sourceId: 'stock', errorCode: 'PROFILE_FAILED' }],
+    induction: { model: 'fake', accepted: { concepts: 4 }, dropped: 2 }, counts: { sources: 5, concepts: 4, relationships: 3, metrics: 2 } };
+  let failed = false;
+  const { page, calls, events, writes } = await openPage(t, { models: { [hashes.draft]: demo() }, respond: (call, all) => {
+    if (call.path === 'scans') {
+      if (failed) return [200, { scan }];
+      failed = true;
+      return [503, { error: { code: 'TOOL_UNAVAILABLE' } }];
+    }
+    if (call.path === 'scans/' + scan.id) {
+      return [200, { scan: all.filter(item => item.path === call.path).length < 3 ? scan : complete }];
+    }
+    if (call.path === 'draft/adopt') return [200, { version: 4 }];
+  } });
+  page.all(node => node.attributes.type === 'checkbox')[1].checked = false;
+  named(page, 'include').value = 'fact_*, dim_*';
+  named(page, 'exclude').value = 'bad-name';
+  await click(action(page, 'start-scan')[0]);
+  assert.equal(writes().length, 0);
+  named(page, 'exclude').value = '';
+  await click(action(page, 'start-scan')[0]);
+  await click(page.all(node => node.tag === 'button' && node.textContent === '重试')[0]);
+  const [first, second] = writes();
+  assert.deepEqual(second.body, first.body);
+  const { operationId, ...options } = first.body;
+  assert.match(operationId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(options, { databases: ['sage_demo'], include: ['fact_*', 'dim_*'], profile: true, induce: true, shareSampleValues: true });
+  assert.match(page.textContent, /已用时 0 分 \d+ 秒/);
+  assert.equal(action(page, 'start-scan').length, 0);
+  await until(() => action(page, 'adopt-scan').length);
+  assert.match(page.textContent, /数据表 5，概念 4，关系 3，指标 2/);
+  assert.match(page.textContent, /sage_demo\.old_view · 视图/);
+  assert.match(page.textContent, /表数量超过单次扫描上限/);
+  assert.match(page.textContent, /采纳 概念 4；丢弃 2/);
+  const polls = calls.filter(call => call.path === 'scans/' + scan.id).length;
+  assert.equal(polls, 3);
+  await delay(60);
+  assert.equal(calls.filter(call => call.path === 'scans/' + scan.id).length, polls);
+  await click(action(page, 'adopt-scan')[0]);
+  const adopted = writes().at(-1);
+  assert.equal(adopted.path, 'draft/adopt');
+  assert.equal(adopted.body.revision, hashes.scan);
+  assert.equal(adopted.body.expectedVersion, 3);
+  assert.notEqual(adopted.body.operationId, operationId);
+  assert.deepEqual(events, [['refresh', '已采用扫描结果。']]);
+});
+
+test('polling stops when the page is left, and an adopted scan does not discard unsaved edits', async t => {
+  const scan = { id: 'running', status: 'running', startedAt: new Date().toISOString(), databases: ['sage_demo'] };
+  const running = await openPage(t, { data: state({ draft: null, scans: [scan] }), respond: call =>
+    call.path === 'scans/running' ? [200, { scan }] : null });
+  await until(() => running.calls.length > 2);
+  running.controller.abort();
+  await delay(50);
+  const count = running.calls.length;
+  await delay(80);
+  assert.equal(running.calls.length, count);
+
+  let finished = false;
+  const editing = await openPage(t, { data: state({ scans: [scan] }), models: { [hashes.draft]: demo() }, respond: call =>
+    call.path === 'scans/running' ? [200, { scan: finished ? { ...scan, status: 'succeeded', adopted: true, revision: hashes.scan } : scan }] : null });
+  const json = named(editing.page, 'model');
+  json.value += ' ';
+  json.fire('input');
+  finished = true;
+  await until(() => editing.page.textContent.includes('结果已成为新草稿'));
+  assert.deepEqual(editing.events, []);
+});
+
+test('draft edits are confirmed by a person, and validation details and conflicts keep the edit', async t => {
+  const model = demo();
+  model.concepts[1].origin = 'llm';
+  const replies = [[422, { error: { code: 'SEMANTIC_MODEL_INVALID', details: ['concept X <b>', 'metric Y'] } }],
+    [409, { error: { code: 'REVISION_CONFLICT' } }], [200, { version: 4, draft: {} }]];
+  const { page, events, writes } = await openPage(t, { models: { [hashes.draft]: model },
+    respond: call => call.path === 'draft' ? replies.shift() : null });
+  click(action(page, 'edit-item')[0]);
+  await click(action(page, 'save-draft')[0]);
+  assert.equal(writes().length, 0);
+  assert.match(page.textContent, /请先应用或取消正在编辑的内容/);
+  const form = page.all(node => node.attributes.class === 'semantic-form')[0];
+  named(form, 'label').value = '库存头寸';
+  named(form, 'synonyms').value = '库存, 现货\n缺料\n库存, 现货';
+  form.fire('submit');
+  assert.match(page.textContent, /库存头寸 —用于成品→/);
+  const confirm = action(page, 'confirm-item');
+  assert.equal(confirm.length, 1);
+  click(confirm[0]);
+  assert.equal(page.all(node => node.attributes.class === 'badge origin-llm').length, 0);
+
+  await click(action(page, 'submit-draft')[0]);
+  assert.equal(writes().length, 0);
+  await click(action(page, 'save-draft')[0]);
+  assert.match(page.textContent, /语义模型未通过校验/);
+  assert.match(page.textContent, /concept X <b>/);
+  await click(action(page, 'save-draft')[0]);
+  assert.match(page.textContent, /加载最新状态会放弃未保存的修改/);
+  assert.equal(action(page, 'reload-semantic').length, 1);
+  assert.deepEqual(events, []);
+
+  const json = named(page, 'model');
+  json.value = '{';
+  json.fire('input');
+  click(action(page, 'edit-item')[0]);
+  page.all(node => node.attributes.class === 'semantic-form')[0].fire('submit');
+  assert.match(page.textContent, /JSON 中有尚未预览的修改/);
+  click(action(page, 'cancel-edit')[0]);
+  await click(action(page, 'save-draft')[0]);
+  assert.match(page.textContent, /JSON 格式有误/);
+  assert.equal(writes().length, 2);
+  json.value = JSON.stringify({ ...writes()[1].body.model, documents: [] });
+  json.fire('input');
+  await click(action(page, 'save-draft')[0]);
+  const [first, second, third] = writes().map(call => ({ ...call }));
+  assert.equal(first.method, 'PUT');
+  assert.equal(first.body.expectedVersion, 3);
+  assert.equal(first.body.operationId, second.body.operationId);
+  assert.notEqual(third.body.operationId, first.body.operationId);
+  assert.equal(first.body.model.concepts[0].label, '库存头寸');
+  assert.deepEqual(first.body.model.concepts[0].synonyms, ['库存, 现货', '缺料']);
+  assert.equal(first.body.model.concepts[1].origin, 'human');
+  assert.deepEqual(third.body.model.documents, []);
+  assert.deepEqual(events, [['refresh', '草稿已保存。']]);
+});
+
+test('submission and review follow the role, the submitter and the approved comparison', async t => {
+  const next = demo();
+  next.concepts[0].label = '新名称';
+  next.metrics.pop();
+  const models = { [hashes.draft]: demo(), [hashes.review]: next, [hashes.approved]: demo() };
+  const pending = state({ review, approved });
+  const respond = call => call.path === 'reviews' ? [403, { error: { code: 'FORBIDDEN' } }]
+    : call.path === 'draft/submit' ? [200, { version: 3 }] : null;
+  const editor = await openPage(t, { data: pending, models, respond });
+  assert.equal(action(editor.page, 'approve-model').length, 0);
+  await click(action(editor.page, 'submit-draft')[0]);
+  assert.equal(editor.writes()[0].path, 'draft/submit');
+  assert.deepEqual(editor.events, [['refresh', '草稿已提交审核。']]);
+
+  const reviewer = await openPage(t, { subject: 'reviewer-east', role: 'reviewer', data: pending, models, respond });
+  for (const name of ['start-scan', 'save-draft', 'submit-draft', 'edit-item', 'confirm-item']) {
+    assert.equal(action(reviewer.page, name).length, 0, name);
+  }
+  const diff = kind => reviewer.page.all(node => node.attributes['data-diff'] === kind)[0]?.textContent;
+  assert.match(diff('concepts'), /变更（1）新名称 InventoryPosition 变更字段 label/);
+  assert.match(diff('metrics'), /移除（1）短缺组件数 shortComponentCount/);
+  assert.equal(diff('relationships'), undefined);
+  named(reviewer.page, 'reason').value = ' 请核对名称 ';
+  await click(action(reviewer.page, 'reject-model')[0]);
+  const [{ body }] = reviewer.writes();
+  assert.equal(body.revision, hashes.review);
+  assert.equal(body.decision, 'reject');
+  assert.equal(body.reason, '请核对名称');
+  assert.match(reviewer.page.textContent, /当前身份无权访问/);
+
+  const own = await openPage(t, { subject: 'admin', role: 'admin', models,
+    data: state({ approved, review: { ...review, submittedBy: { issuer: 'idp', subject: 'admin' } } }) });
+  assert.equal(action(own.page, 'approve-model').length, 0);
+  assert.match(own.page.textContent, /提交人不能审核自己的提交/);
+  const quality = await openPage(t, { subject: 'quality-owner-east', role: 'quality_owner', data: pending, models });
+  assert.equal(quality.page.all(node => node.attributes['data-action']).length, 0);
+  const readonly = await openPage(t, { data: pending, models, revision: hashes.approved });
+  assert.equal(action(readonly.page, 'save-draft').length, 0);
+  assert.match(readonly.page.textContent, /组件库存头寸 —用于成品→/);
+});
+
+test('semantic comparison ignores key order and treats a missing baseline as added', () => {
+  const model = demo();
+  const reordered = { ...model, concepts: model.concepts.map(item => Object.fromEntries(Object.entries(item).reverse())) };
+  assert.ok(semanticDiff(reordered, model).every(item => !item.added.length && !item.removed.length && !item.changed.length));
+  const added = Object.fromEntries(semanticDiff(model, undefined).map(item => [item.kind, item.added.length]));
+  assert.equal(added.concepts, 4);
+  assert.equal(added.verifiedQueries, 2);
+});
+
+test('launcher forwards semantic writes only for the scoped identity, method, origin and size', async t => {
+  const forwarded = [];
+  const upstream = await listen(t, createServer(async (req, res) => {
+    for await (const _ of req) { /* Drain the JSON body. */ }
+    forwarded.push(req.method + ' ' + req.url);
+    res.writeHead(204).end();
+  }));
+  const [editor, reviewer, planner, admin] = await Promise.all(['editor-east', 'reviewer-east', 'planner-east', 'admin']
+    .map(subject => listen(t, proxy(upstream, undefined, subject))));
+  async function write(port, method, path, { body = '{}', headers } = {}) {
+    const origin = 'http://127.0.0.1:' + port;
+    const response = await fetch(origin + path, { method, body,
+      headers: { origin, 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...headers } });
+    await response.arrayBuffer();
+    return response.status;
+  }
+  const routes = [['POST', '/scans', editor], ['PUT', '/draft', editor], ['POST', '/draft/adopt', editor],
+    ['POST', '/draft/submit', editor], ['POST', '/reviews', reviewer]];
+  for (const [method, suffix, owner] of routes) {
+    for (const port of [editor, reviewer, planner, admin]) {
+      assert.equal(await write(port, method, base + suffix), port === owner || port === admin ? 204 : 405, suffix);
+    }
+    assert.equal(await write(owner, method === 'PUT' ? 'POST' : 'PUT', base + suffix), 405);
+    assert.equal(await write(owner, method, base.replace('replenishment', 'quality') + suffix), 405);
+    assert.equal(await write(owner, method, base + suffix + '?role=admin'), 405);
+  }
+  assert.equal(await write(admin, 'POST', base.replace('replenishment', 'other') + '/scans'), 405);
+  const count = forwarded.length;
+  assert.equal(await write(editor, 'PUT', base + '/draft', { headers: { origin: 'http://localhost:5000' } }), 403);
+  assert.equal(await write(editor, 'PUT', base + '/draft', { headers: { 'sec-fetch-site': 'cross-site' } }), 403);
+  assert.equal(await write(editor, 'PUT', base + '/draft', { headers: { 'content-type': 'text/plain' } }), 415);
+  assert.equal(await write(editor, 'POST', base + '/scans', { body: 'x'.repeat(8193) }), 413);
+  assert.equal(await write(editor, 'PUT', base + '/draft', { body: 'x'.repeat(1024 * 1024 + 1) }), 413);
+  assert.equal(forwarded.length, count);
+  assert.equal(await write(editor, 'PUT', base + '/draft', { body: 'x'.repeat(1024 * 1024) }), 204);
+});

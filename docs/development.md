@@ -36,7 +36,8 @@ npm run check   # tsc、镜像布局检查、Agent 与 Workbench 单元测试
 | `ontop/` | Workbench 任务内的 Ontop 边车 | `t8-ontop-server.mjs`、`t8-ontop.Dockerfile` |
 | `ask/` | Playground 问答范围、AgentCore 调用、模型 SQL 生成 | `t9-turn.mjs`、`t9-agentcore.mjs`、`t9-deepseek.mjs`、`t9-result.mjs` |
 | `mcp/` | Context MCP 工具与受控 Athena 查询 | `t9-context-mcp.mjs`、`t9-sql.mjs` |
-| `semantic/` | 语义模型 Schema 与引用校验 | 新增 |
+| `scan/` | Glue 表结构扫描、Athena 抽样画像与列角色推断 | 新增 |
+| `semantic/` | 语义模型 Schema 与引用校验、初稿生成与 LLM 本体推导、RDF 映射与 RDF4J 图存储、扫描到审批的状态机（`service.mjs`） | 新增 |
 
 | CDK 文件 | 栈或构造 | 原文件 |
 | --- | --- | --- |
@@ -47,5 +48,6 @@ npm run check   # tsc、镜像布局检查、Agent 与 Workbench 单元测试
 | `deploy/release.ts` | `ReleaseStack` | `t8-release.ts` |
 | `deploy/supply.ts` | `SupplyStack` | `t9-data.ts` |
 | `deploy/workbench.ts` | `WorkbenchService` | `domains.ts` |
+| `deploy/semantic.ts` | 语义扫描的 Athena 工作组、Glue 与 Lake Formation 授权 | 新增 |
 
 `bin/` 下除 `production.ts` 外的入口和 `scripts/` 下的阶段脚本用于复现早期验收，后续随新架构替换。复现早期架构、阶段部署和验收时，从[开发归档索引](archive/README.md)查找原始命令和记录。
