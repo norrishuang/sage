@@ -89,7 +89,7 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 
 ## 接入自有 Glue Catalog
 
-部署完成后，演示业务域 `replenishment` 已配置为扫描 Data 栈的演示数据库。接入客户数据时，在配置中增加业务域、授权和 `semantic.domains`，重新执行 `npm run deploy`。部署会为 Workbench 任务角色授予所列数据库的 Glue 读取权限、Lake Formation `DESCRIBE` 与表级 `SELECT`，并创建带扫描上限的 `<namespace>-sage-semantic` Athena 工作组。CloudFormation 执行角色需为 Lake Formation 管理员，以便创建这些授权。
+部署完成后，演示业务域 `replenishment` 已配置为扫描 Data 栈的演示数据库。接入客户数据时，在配置中增加业务域、授权和 `semantic.domains`，重新执行 `npm run deploy`。部署会为 Workbench 任务角色授予所列数据库的 Glue 读取权限、Lake Formation `DESCRIBE` 与表级 `SELECT`，并创建带扫描上限的 `<namespace>-sage-semantic` Athena 工作组。CloudFormation 执行角色（`cdk-hnb659fds-cfn-exec-role-<账号>-cn-northwest-1`）需为 Lake Formation 管理员，或在每个所列数据库上拥有“所有表”（表通配符）的 `DESCRIBE` 与 `SELECT` 授权选项；仅对单张表有授权选项时，部署会以 `Resource does not exist or requester is not authorized` 失败。
 
 1. 编辑者在工作台「语义模型」页选择数据库并发起扫描。服务读取 Glue 表结构，用 Athena 对每张表最多抽样 10,000 行统计非空数、近似去重数，并对低基数且非敏感命名的列取样例值。
 2. 配置模型后，服务把表结构、统计值和允许的样例值发送给模型，生成概念、关系、指标、已验证查询和业务描述。可在扫描时关闭“向模型发送样例值”。按组织的数据出境规则确认模型端点与发送内容。模型输出逐项校验，无效内容会被丢弃并记入扫描报告。
