@@ -1,12 +1,12 @@
 # 路线 C 云上扩展
 
-> 这里记录可选 `SageExtensions` 的早期部署与验收。现行部署见[生产部署手册](../docs/production.md)。
+> 这里记录可选 `SageExtensions` 的早期部署与验收。现行部署见[生产部署手册](../production.md)。
 
 `SageExtensions` 是 SAGE CDK 应用中的可选堆栈。它复用 `SageRuntime` 的 VPC、带 NAT 的私有子网及 Session Manager 连接器。VocBench、RDF4J Server/Workbench 和 Cube Core 各由 ECS Fargate 服务运行，镜像随 CDK 资产发布到 ECR。Cloud Map 提供私网服务名称。VocBench 项目和 RDF4J 仓库分别使用独立的 EFS 访问点，服务更新时复用各自的数据目录。
 
 ## 部署
 
-先完成 [SAGE 宁夏运行手册](../docs/archive/ningxia.md)中的基础环境部署和样例数据装载。准备可构建 Linux AMD64 镜像的 Docker BuildKit，以及已完成引导的 AWS 中国区账号。以下命令适用于启用了 DeepSeek 和 AgentCore 的部署。沿用当前基础栈的部署参数，以免改变现有问答路径。
+先完成 [SAGE 宁夏运行手册](ningxia.md)中的基础环境部署和样例数据装载。准备可构建 Linux AMD64 镜像的 Docker BuildKit，以及已完成引导的 AWS 中国区账号。以下命令适用于启用了 DeepSeek 和 AgentCore 的部署。沿用当前基础栈的部署参数，以免改变现有问答路径。
 
 ```bash
 export AWS_PROFILE=cn

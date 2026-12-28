@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { proxy } from '../../../scripts/open-t3.mjs';
+import { proxy } from '../test-support/workbench-proxy.mjs';
 import { allowedDomains, parseRoute, semanticPath } from './routes.mjs';
 import { semanticAccess, semanticDiff, semanticPage } from './semantic.mjs';
 import { serveUi } from './static.mjs';

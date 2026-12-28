@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createQueryRuntime } from '../../context/runtime.mjs';
+import { createQueryRuntime } from './query-runtime.mjs';
 import { supplyMapping, supplyOperation, supplyOwl, supplyQuery } from '../release/supply.mjs';
 import { inventoryQuery } from '../release/inventory.mjs';
 import { configDigest, ontopVersion } from '../release/ontop.mjs';

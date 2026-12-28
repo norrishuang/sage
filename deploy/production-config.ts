@@ -303,6 +303,6 @@ export function readProductionConfig(filename: string | undefined) {
     ingress: { ingressCidr, certificateArn },
     contextMcp: { url: mcpUrl.href, origin: mcpUrl.origin, caPem: certificate(mcp.caPem, 'contextMcp.caPem') },
     deepSeek: model,
-    oidc: { mode: 'enterprise' as const, issuer, audience, jwksUrl, bindings, jwksCaPem },
+    oidc: { issuer, audience, jwksUrl, bindings, jwksCaPem },
   };
 }

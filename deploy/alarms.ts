@@ -15,7 +15,6 @@ interface WorkbenchAlarmProps {
 
 export function workbenchAlarms(scope: Construct, props: WorkbenchAlarmProps) {
   const { workbench: { service, targets, unhealthyAlarm }, conversations, sqlWorkgroupName, topicArn } = props;
-  if (!targets || !unhealthyAlarm) throw new Error('Workbench alarms require the HTTPS load balancer.');
   const period = Duration.minutes(5);
   const operations = [dynamodb.Operation.GET_ITEM, dynamodb.Operation.PUT_ITEM, dynamodb.Operation.UPDATE_ITEM,
     dynamodb.Operation.DELETE_ITEM, dynamodb.Operation.TRANSACT_WRITE_ITEMS];

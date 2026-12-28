@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { proxy } from '../../../scripts/open-t3.mjs';
+import { proxy } from '../test-support/workbench-proxy.mjs';
 import { canRelease, releaseChanges, releasePath, releasePayload, releaseRetryable } from './releases.mjs';
 import { allowedDomains, parseRoute } from './routes.mjs';
 

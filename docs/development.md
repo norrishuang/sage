@@ -50,4 +50,17 @@ npm run check   # tsc、镜像布局检查、Agent 与 Workbench 单元测试
 | `deploy/workbench.ts` | `WorkbenchService` | `domains.ts` |
 | `deploy/semantic.ts` | 语义扫描的 Athena 工作组、Glue 与 Lake Formation 授权 | 新增 |
 
-`bin/` 下除 `production.ts` 外的入口和 `scripts/` 下的阶段脚本用于复现早期验收，后续随新架构替换。复现早期架构、阶段部署和验收时，从[开发归档索引](archive/README.md)查找原始命令和记录。
+## 仓库布局
+
+| 位置 | 内容 |
+| --- | --- |
+| `bin/production.ts` | 唯一的 CDK 入口，按配置的 `mode` 部署轻量或完整拓扑。 |
+| `deploy/` | 各栈与构造，见上表；`fresh-config.ts` 按 `namespace` 生成资源名、私网 DNS 名和扫描上限，`production-config.ts` 校验部署配置。 |
+| `runtime/workbench/` | Workbench 服务、前端和 Ontop 边车（`ontop/`）。`test-support/` 只供单元测试使用，不进入镜像。 |
+| `runtime/agent/` | AgentCore Context agent 及完整拓扑中的 agent 任务镜像。 |
+| `runtime/ontop/`、`extensions/` | 完整拓扑的 Ontop SPARQL 服务，以及 RDF4J、VocBench 和 Cube 镜像。 |
+| `fixtures/demo/`、`fixtures/athena/fresh-core/`、`fixtures/identity/` | 演示语义模型与 SOP、Data 栈的演示表数据、Workbench 测试用的合成身份绑定。 |
+| `scripts/deploy.sh`、`scripts/semantic-scan.mjs` | 部署命令（`npm run synth`、`diff`、`deploy`、`deploy:initialize`）和离线语义扫描。 |
+| `test/` | 两种模式的离线合成检查与镜像布局检查。 |
+
+早期阶段的入口、脚本和文档见[开发归档索引](archive/README.md)。

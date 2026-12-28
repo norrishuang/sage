@@ -1,8 +1,8 @@
 import {
-  Stack, aws_glue as glue, aws_iam as iam, aws_lakeformation as lake, aws_logs as logs, aws_s3 as s3,
+  RemovalPolicy, Stack, aws_glue as glue, aws_iam as iam, aws_lakeformation as lake, aws_logs as logs, aws_s3 as s3,
   aws_s3_deployment as deployment,
 } from 'aws-cdk-lib';
-import { dataRemoval, demoSeeding, productionDeployment } from './fresh-config.js';
+import { demoSeeding } from './fresh-config.js';
 import { fileURLToPath } from 'node:url';
 
 const tables = {
@@ -24,17 +24,12 @@ const tables = {
 };
 
 export function defineFreshCoreFixtures(stack: Stack, database: glue.CfnDatabase, bucket: s3.Bucket) {
-  const production = productionDeployment(stack);
-  const upload = {
-    sources: [deployment.Source.asset(fileURLToPath(new URL('../fixtures/athena/fresh-core/', import.meta.url)))],
-    destinationBucket: bucket, destinationKeyPrefix: 'data', prune: false,
-  };
-  const seed = production ? undefined : new deployment.BucketDeployment(stack, 'CoreFixture', upload);
-  if (production && demoSeeding(stack)) {
+  if (demoSeeding(stack)) {
     const demo = new deployment.BucketDeployment(stack, 'DemoFixture', {
-      ...upload, retainOnDelete: true,
+      sources: [deployment.Source.asset(fileURLToPath(new URL('../fixtures/athena/fresh-core/', import.meta.url)))],
+      destinationBucket: bucket, destinationKeyPrefix: 'data', prune: false, retainOnDelete: true,
       logGroup: new logs.LogGroup(stack, 'DemoFixtureLogs', {
-        retention: logs.RetentionDays.ONE_YEAR, removalPolicy: dataRemoval(stack),
+        retention: logs.RetentionDays.ONE_YEAR, removalPolicy: RemovalPolicy.RETAIN,
       }),
     });
     // The upload adds the sample files only. It must never remove objects a customer added beside them.
@@ -55,7 +50,6 @@ export function defineFreshCoreFixtures(stack: Stack, database: glue.CfnDatabase
     useServiceLinkedRole: false, hybridAccessEnabled: false,
   });
   location.node.addDependency(role, database);
-  if (seed) location.node.addDependency(seed);
   for (const [name, columns] of Object.entries(tables)) {
     const table = new glue.CfnTable(stack, 'Fixture-' + name, {
       catalogId: stack.account, databaseName: database.ref,
@@ -74,6 +68,6 @@ export function defineFreshCoreFixtures(stack: Stack, database: glue.CfnDatabase
       },
     });
     table.addDependency(location);
-    if (production) table.applyRemovalPolicy(dataRemoval(stack));
+    table.applyRemovalPolicy(RemovalPolicy.RETAIN);
   }
 }

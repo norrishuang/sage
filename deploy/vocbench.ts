@@ -1,11 +1,11 @@
 import * as cdk from 'aws-cdk-lib';
 import {
-  aws_ec2 as ec2, aws_ecr_assets as assets, aws_ecr as ecr, aws_ecs as ecs, aws_efs as efs, aws_iam as iam,
+  aws_ec2 as ec2, aws_ecr_assets as assets, aws_ecs as ecs, aws_efs as efs, aws_iam as iam,
   aws_logs as logs, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
 import { fileURLToPath } from 'node:url';
 import { Construct } from 'constructs';
-import { dataRemoval, freshDns, freshNamespace, productionDeployment } from './fresh-config.js';
+import { freshDns } from './fresh-config.js';
 
 export const vocbenchHost = 'vocbench.t5.sage.internal';
 export const vocbenchPort = 1979;
@@ -15,7 +15,6 @@ interface T5VocBenchProps extends cdk.StackProps {
   zones: string[];
   subnetIds: string[];
   clusterName: string;
-  image?: string;
   domainsSecurityGroup: string;
   connectorSecurityGroup: string;
 }
@@ -27,10 +26,8 @@ export class VocBenchStack extends cdk.Stack {
     const vpc = ec2.Vpc.fromVpcAttributes(this, 'Vpc', {
       vpcId: props.vpcId, availabilityZones: props.zones, privateSubnetIds: props.subnetIds,
     });
-    if (freshNamespace(this)) {
-      for (const subnet of vpc.privateSubnets) cdk.Annotations.of(subnet).acknowledgeWarning(
-        '@aws-cdk/aws-ec2:noSubnetRouteTableId', 'The service uses imported subnet IDs without modifying their routes.');
-    }
+    for (const subnet of vpc.privateSubnets) cdk.Annotations.of(subnet).acknowledgeWarning(
+      '@aws-cdk/aws-ec2:noSubnetRouteTableId', 'The service uses imported subnet IDs without modifying their routes.');
     const cluster = ecs.Cluster.fromClusterAttributes(this, 'ExistingCluster', {
       clusterName: props.clusterName, vpc, securityGroups: [],
     });
@@ -47,7 +44,7 @@ export class VocBenchStack extends cdk.Stack {
     const storageSecurity = new ec2.SecurityGroup(this, 'StorageSecurity', { vpc, allowAllOutbound: false });
     const storage = new efs.FileSystem(this, 'Data', {
       vpc, vpcSubnets: subnets, encrypted: true, allowAnonymousAccess: false,
-      enableAutomaticBackups: productionDeployment(this) || !freshNamespace(this), removalPolicy: dataRemoval(this),
+      enableAutomaticBackups: true, removalPolicy: cdk.RemovalPolicy.RETAIN,
       securityGroup: storageSecurity,
     });
     const storageResource = storage.node.defaultChild as efs.CfnFileSystem;
@@ -78,21 +75,12 @@ export class VocBenchStack extends cdk.Stack {
       },
     });
     const logGroup = new logs.LogGroup(this, 'Logs', {
-      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: dataRemoval(this),
+      retention: logs.RetentionDays.ONE_MONTH, removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
-    const image = (() => {
-      if (!props.image && freshNamespace(this)) {
-        return ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../extensions/vocbench/', import.meta.url)), {
-          platform: assets.Platform.LINUX_AMD64,
-        });
-      }
-      const pinned = /^.+?\/(.+?)@((?:sha256:)[a-f\d]{64})$/.exec(props.image ?? '');
-      if (!pinned) throw new Error('Pin the VocBench image by ECR digest.');
-      const repository = ecr.Repository.fromRepositoryName(this, 'ImageRepository', pinned[1]);
-      return ecs.ContainerImage.fromEcrRepository(repository, pinned[2]);
-    })();
     const container = task.addContainer('VocBench', {
-      image,
+      image: ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../extensions/vocbench/', import.meta.url)), {
+        platform: assets.Platform.LINUX_AMD64,
+      }),
       environment: {
         JAVA_TOOL_OPTIONS: '-Xms256m -Xmx1536m -Dsemanticturkey.data.dir=/state/SemanticTurkeyData',
       },

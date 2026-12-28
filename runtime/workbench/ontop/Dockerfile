@@ -13,8 +13,7 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 # Mirror the repository layout so relative imports resolve the same way as in tests.
 WORKDIR /app
 COPY --from=node /app/runtime/workbench/node_modules ./runtime/workbench/node_modules
-COPY runtime/context/runtime.mjs ./runtime/context/runtime.mjs
-COPY runtime/workbench/ontop/server.mjs ./runtime/workbench/ontop/server.mjs
+COPY runtime/workbench/ontop/server.mjs runtime/workbench/ontop/query-runtime.mjs ./runtime/workbench/ontop/
 COPY runtime/workbench/release/inventory.mjs runtime/workbench/release/ontop.mjs runtime/workbench/release/supply.mjs ./runtime/workbench/release/
 COPY runtime/workbench/errors.mjs ./runtime/workbench/errors.mjs
 COPY runtime/workbench/validation/sample.mjs ./runtime/workbench/validation/sample.mjs

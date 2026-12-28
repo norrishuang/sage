@@ -4,7 +4,7 @@
 !runtime/workbench/**
 runtime/workbench/node_modules/
 runtime/workbench/**/*.test.mjs
-runtime/workbench/Dockerfile
+runtime/workbench/test-support/
 runtime/workbench/ontop/Dockerfile
 !deploy/
 !deploy/workbench-image/

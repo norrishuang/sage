@@ -77,7 +77,7 @@ bash scripts/open-ontop.sh
 
 ## 6. 部署本体治理与指标服务
 
-需要验证本体协作、SHACL 或共享指标时，按[云上扩展运行手册](../../extensions/README.md)部署可选堆栈 `SageExtensions`。该栈沿用本节的基础栈部署参数和 SSM 连接器，并为扩展应用提供私网容器、EFS 和独立的 Athena 指标工作组。
+需要验证本体协作、SHACL 或共享指标时，按[云上扩展运行手册](extensions.md)部署可选堆栈 `SageExtensions`。该栈沿用本节的基础栈部署参数和 SSM 连接器，并为扩展应用提供私网容器、EFS 和独立的 Athena 指标工作组。
 
 ## 7. 回收 POC
 

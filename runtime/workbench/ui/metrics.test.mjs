@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { proxy } from '../../../scripts/open-t3.mjs';
-import { queryBi } from '../../../scripts/t7-bi.mjs';
+import { proxy, queryBi } from '../test-support/workbench-proxy.mjs';
 import { compareTotals } from './metrics.mjs';
 import { allowedDomains, homeModule, parseRoute } from './routes.mjs';
 

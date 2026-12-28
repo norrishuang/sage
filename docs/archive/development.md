@@ -101,7 +101,7 @@ flowchart TB
 | `SageExtensions` | 用 `productionExtensions=true` 启用。复用 VPC 和 SSM 连接器，部署三个私网 Fargate 服务、加密 EFS 和指标工作组。部署后由表所有者授权 Cube 读取库存表。 |
 | `SageContext` | 用 `contextWorkbench=true` 启用。经 SSM 访问独立工作台，绑定 Glue 表，上传本体和映射，在 Playground 验证后发布版本。 [操作手册](context-workbench.md) |
 
-先按[宁夏运行手册](ningxia.md)完成基础部署和问答验收，再按[云上扩展运行手册](../../extensions/README.md)部署及验收扩展。浏览器入口均由 SSM 转发。运行下表命令后，保持相应终端会话开启。
+先按[宁夏运行手册](ningxia.md)完成基础部署和问答验收，再按[云上扩展运行手册](extensions.md)部署及验收扩展。浏览器入口均由 SSM 转发。运行下表命令后，保持相应终端会话开启。
 
 CDK 将容器镜像发布到 ECR，服务日志进入 CloudWatch。Fargate、Ontop Portal 和扩展服务使用私网入口。部署时给 Ontop 与 Cube 配置独立的任务角色和 Lake Formation 授权，分别使用各自的 Athena 工作组。
 
@@ -123,7 +123,7 @@ CDK 将容器镜像发布到 ECR，服务日志进入 CloudWatch。Fargate、Ont
 | [扩展 CDK 栈](../../deploy/extensions.ts) | VocBench、RDF4J 和 Cube 的私网部署。 |
 | [Ontop](../../runtime/ontop/) | OWL、R2RML、镜像及 Athena JDBC 启动。 |
 | [Agent](../../runtime/agent/) | 查询模板、SOP、浏览器 UI 及可选的 DeepSeek 意图识别。 |
-| [云上扩展](../../extensions/README.md) | 通过可选 CDK 栈部署 VocBench、RDF4J 和 Cube Core，并经 SSM 验收。 |
+| [云上扩展](extensions.md) | 通过可选 CDK 栈部署 VocBench、RDF4J 和 Cube Core，并经 SSM 验收。 |
 | [Context 工作台](context-workbench.md) | 通过可选 CDK 栈配置 Glue 数据源、上传本体和映射，并在 Playground 验证和发布版本。 |
 
 ## 本地检查

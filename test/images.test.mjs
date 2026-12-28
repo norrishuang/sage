@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const tracked = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: root, encoding: 'utf8' })
   .split('\n').filter(file => file && !file.includes('node_modules/'));
 const trackedSet = new Set(tracked);
-const excluded = file => /\.test\.mjs$/.test(file);
+const excluded = file => /\.test\.mjs$|\/test-support\//.test(file);
 const staticImport = /(?:^|\n)\s*(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\.{1,2}\/[^'"]+)['"]/g;
 
 function relativeImports(text) {

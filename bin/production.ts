@@ -22,10 +22,7 @@ import { SupplyStack, askServiceConfig } from '../deploy/supply.js';
 const config = readProductionConfig(process.env.SAGE_DEPLOY_CONFIG);
 const app = new cdk.App();
 for (const [key, value] of Object.entries({
-  sageFreshNamespace: config.namespace, sageProductionDeployment: true, sageProductionVpcCidr: config.vpcCidr,
-  sageProductionScanLimit: config.scanLimit,
-  sessionAccess: 'true', ontopPortal: 'false', agentCoreMode: 'active',
-  contextWorkbench: 'false', externalModel: 'disabled',
+  sageFreshNamespace: config.namespace, sageProductionVpcCidr: config.vpcCidr, sageProductionScanLimit: config.scanLimit,
   sageContextMcpUrl: config.contextMcp.url, sageContextMcpCaBase64: config.contextMcp.caPem ? Buffer.from(config.contextMcp.caPem).toString('base64') : '',
   sageContextDeepSeek: Boolean(config.deepSeek),
   sageLightweightDeployment: config.mode === 'lightweight', sageDemoSeeding: config.demo,
@@ -37,15 +34,15 @@ cdk.Tags.of(app).add('SageEnvironment', config.namespace);
 
 const data = new SageData(app, id('Data'), props);
 const runtime = new SageRuntime(app, id('Runtime'), props, data);
-const rdf4j = new SageExtensions(app, id('Rdf4j'), props, data, runtime);
+const rdf4j = new SageExtensions(app, id('Rdf4j'), props, runtime);
 
 const network = {
   vpcId: runtime.vpc.vpcId, availabilityZones: runtime.vpc.availabilityZones,
   privateSubnetIds: runtime.vpc.privateSubnets.map(subnet => subnet.subnetId),
-  clusterName: runtime.cluster.clusterName, domainsSecurityGroupId: runtime.workbenchSecurity!.securityGroupId,
-  connectorSecurityGroupId: runtime.sessionSecurity!.securityGroupId,
+  clusterName: runtime.cluster.clusterName, domainsSecurityGroupId: runtime.workbenchSecurity.securityGroupId,
+  connectorSecurityGroupId: runtime.sessionSecurity.securityGroupId,
 };
-const agentArn = runtime.contextAgent!.arn;
+const agentArn = runtime.contextAgent.arn;
 
 type WorkbenchProps = ConstructorParameters<typeof WorkbenchService>[2];
 type TopologyProps = Pick<WorkbenchProps, 'sources' | 'taskRole' | 'ontology' | 'quality' | 'metrics' | 'release' | 'ask'
@@ -92,7 +89,7 @@ function advancedTopology({ subjects, vocbenchBaseIri, qualification, metrics: s
   metrics.addDependency(sources);
   const release = new ReleaseStack(app, id('Release'), {
     ...props, privateSubnetIds: network.privateSubnetIds, clusterName: network.clusterName,
-    cubeTaskDefinitionArn: metrics.taskDefinitionArn, cubeNamespaceId: metrics.namespaceId, candidateCubeEnabled: true,
+    cubeTaskDefinitionArn: metrics.taskDefinitionArn, cubeNamespaceId: metrics.namespaceId,
   });
   release.addDependency(metrics);
 
@@ -100,7 +97,7 @@ function advancedTopology({ subjects, vocbenchBaseIri, qualification, metrics: s
   for (const dependency of [sources, credentials, quality, supply, metrics, release, initialization]) {
     workbench.addDependency(dependency);
   }
-  const t4 = sourcesServiceConfig(workbench, true, true, true);
+  const t4 = sourcesServiceConfig(workbench);
   return {
     workbench, taskRole: t4.taskRole, bucketName: t4.taskEnvironment.SAGE_T4_BUCKET,
     props: {
@@ -147,7 +144,7 @@ const service = new WorkbenchService(workbench, 'Domains', {
   }),
   oidc: config.oidc, https: config.ingress, connectorSecurityGroupId: network.connectorSecurityGroupId,
   workbenchSecurity: runtime.workbenchSecurity,
-  contextMcp: { origin: config.contextMcp.origin, agentSecurityGroupId: runtime.contextAgent!.security.securityGroupId,
+  contextMcp: { origin: config.contextMcp.origin, agentSecurityGroupId: runtime.contextAgent.security.securityGroupId,
     deepSeek: config.deepSeek },
   semantic, catalogDomains: config.domains, access, conversations,
   demo: config.demo && demoReadable ? { domainId: demoDomain.id, database: data.databaseName } : undefined,
@@ -156,7 +153,7 @@ workbenchAlarms(workbench, {
   workbench: service, conversations: conversations.table,
   sqlWorkgroupName: semantic.taskEnvironment.SAGE_CONTEXT_SQL_WORKGROUP, topicArn: config.alarmTopicArn,
 });
-new cdk.CfnOutput(workbench, 'HttpsLoadBalancer', { value: service.loadBalancer!.loadBalancerDnsName });
+new cdk.CfnOutput(workbench, 'HttpsLoadBalancer', { value: service.loadBalancer.loadBalancerDnsName });
 new cdk.CfnOutput(workbench, 'ServiceName', { value: service.service.serviceName });
 new cdk.CfnOutput(workbench, 'LogGroup', { value: service.logGroup.logGroupName });
 

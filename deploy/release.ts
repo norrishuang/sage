@@ -4,7 +4,7 @@ import {
   aws_s3 as s3, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { athenaScanLimit, bucketRemoval, freshDns, freshName, freshNamespace, freshTable, productionDeployment } from './fresh-config.js';
+import { athenaScanLimit, freshDns, freshName, freshTable } from './fresh-config.js';
 import { qualityTable } from './quality.js';
 import { cubePort, metricsSecurityExport, metricsTable } from './metrics.js';
 
@@ -18,7 +18,6 @@ interface T8Props extends cdk.StackProps {
   clusterName: string;
   cubeTaskDefinitionArn: string;
   cubeNamespaceId: string;
-  candidateCubeEnabled: boolean;
 }
 
 export class ReleaseStack extends cdk.Stack {
@@ -29,7 +28,7 @@ export class ReleaseStack extends cdk.Stack {
       encryption: s3.BucketEncryption.S3_MANAGED,
       enforceSSL: true,
       versioned: true,
-      ...bucketRemoval(this),
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
       lifecycleRules: [{
         prefix: resultPrefix, expiration: cdk.Duration.days(7), noncurrentVersionExpiration: cdk.Duration.days(7),
         abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
@@ -37,10 +36,10 @@ export class ReleaseStack extends cdk.Stack {
     });
     new athena.CfnWorkGroup(this, 'OntopQueries', {
       name: freshName(this, workgroupName),
-      ...(freshNamespace(this) ? { recursiveDeleteOption: true } : {}), description: 'SAGE T8 release reconciliation via Ontop',
+      recursiveDeleteOption: true, description: 'SAGE T8 release reconciliation via Ontop',
       workGroupConfiguration: {
         enforceWorkGroupConfiguration: true, publishCloudWatchMetricsEnabled: true,
-        bytesScannedCutoffPerQuery: athenaScanLimit(this, 10_000_000),
+        bytesScannedCutoffPerQuery: athenaScanLimit(this),
         engineVersion: { selectedEngineVersion: 'Athena engine version 3' },
         resultConfiguration: {
           outputLocation: bucket.s3UrlForObject(resultPrefix), encryptionConfiguration: { encryptionOption: 'SSE_S3' },
@@ -62,7 +61,7 @@ export class ReleaseStack extends cdk.Stack {
     });
     const cube = new ecs.CfnService(this, 'CandidateCube', {
       cluster: props.clusterName, taskDefinition: props.cubeTaskDefinitionArn, launchType: 'FARGATE',
-      desiredCount: props.candidateCubeEnabled ? 1 : 0,
+      desiredCount: 1,
       deploymentConfiguration: {
         minimumHealthyPercent: 100, maximumPercent: 200,
         deploymentCircuitBreaker: { enable: true, rollback: true },
@@ -78,9 +77,8 @@ export class ReleaseStack extends cdk.Stack {
   }
 }
 
-export function releaseServiceConfig(scope: Construct, role: iam.IRole, t9AvailableBasis?: string) {
+export function releaseServiceConfig(scope: Construct, role: iam.IRole, availableBasis: string) {
   const stack = cdk.Stack.of(scope);
-  const production = productionDeployment(scope);
   const bucket = s3.Bucket.fromBucketName(scope, 'T8ReleaseStore', cdk.Fn.importValue(freshName(scope, bucketExport)));
   const arn = (service: string, resource: string, resourceName?: string) => stack.formatArn({
     service, resource, resourceName, arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
@@ -129,8 +127,7 @@ export function releaseServiceConfig(scope: Construct, role: iam.IRole, t9Availa
       SAGE_T8_CUBE_URL: `http://candidate.${freshDns(scope, namespaceName)}:${cubePort}`,
       SAGE_T8_BINDINGS_JSON: JSON.stringify([{
         domainId: 'replenishment', plant: 'EAST', candidateId: 'ontology',
-        sopId: production ? 'expedited-replenishment' : t9AvailableBasis ? 't9-release-sop' : 't8-release-sop',
-        ...(t9AvailableBasis ? { supplySourceId: production ? 'supply-east' : 'supply-t9-east', availableBasis: t9AvailableBasis } : {}),
+        sopId: 'expedited-replenishment', supplySourceId: 'supply-east', availableBasis,
       }]),
     },
     ontopEnvironment: {

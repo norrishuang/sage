@@ -1,7 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import { aws_s3 as s3, aws_secretsmanager as sm, aws_iam as iam } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { bucketRemoval, dataRemoval, freshDns, freshName } from './fresh-config.js';
+import { freshDns, freshName } from './fresh-config.js';
 import { vocbenchHost, vocbenchPort } from './vocbench.js';
 
 export const vocbenchFixture = {
@@ -16,8 +16,8 @@ export const vocbenchUsers = {
 };
 type T5User = keyof typeof vocbenchUsers;
 const t5ApplicationUsers = ['editor', 'reviewer', 'sealer'] as const;
-const exportName = (name: string, scope?: Construct) => scope ? freshName(scope, 'SageT5Credentials:' + name) : 'SageT5Credentials:' + name;
-export const vocbenchSecretArn = (role: T5User, scope?: Construct) => cdk.Fn.importValue(exportName(role, scope));
+const exportName = (name: string, scope: Construct) => freshName(scope, 'SageT5Credentials:' + name);
+export const vocbenchSecretArn = (role: T5User, scope: Construct) => cdk.Fn.importValue(exportName(role, scope));
 
 export class VocBenchIdentitiesStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: cdk.StackProps) {
@@ -29,7 +29,7 @@ export class VocBenchIdentitiesStack extends cdk.Stack {
         generateSecretString: {
           secretStringTemplate: '{}', generateStringKey: 'password', passwordLength: 48, excludePunctuation: true,
         },
-        removalPolicy: dataRemoval(this),
+        removalPolicy: cdk.RemovalPolicy.RETAIN,
       });
       new cdk.CfnOutput(this, role + 'Arn', { value: secret.secretArn, exportName: exportName(role, this) });
     }
@@ -37,7 +37,7 @@ export class VocBenchIdentitiesStack extends cdk.Stack {
     const bucket = new s3.Bucket(this, 'Artifacts', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       enforceSSL: true, versioned: true, encryption: s3.BucketEncryption.S3_MANAGED,
-      ...bucketRemoval(this),
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
     new cdk.CfnOutput(this, 'ArtifactBucket', { value: bucket.bucketName, exportName: exportName('Bucket', this) });
   }
@@ -49,12 +49,11 @@ export interface VocBenchWorkspace {
   baseIri: string;
 }
 
-export function vocbenchUpstreamEnvironment(issuer: string, bootstrap = false, construct?: Construct,
-  workspace: VocBenchWorkspace = { editor: 'editor-east', reviewer: 'reviewer-east', baseIri: vocbenchFixture.baseIri }) {
+export function vocbenchUpstreamEnvironment(issuer: string, bootstrap: boolean, construct: Construct, workspace: VocBenchWorkspace) {
   const roles = bootstrap ? [...t5ApplicationUsers, 'bootstrap'] as const : t5ApplicationUsers;
   const { baseIri, ...scope } = vocbenchFixture;
   return {
-    SAGE_T5_ST_URL: `http://${construct ? freshDns(construct, vocbenchHost) : vocbenchHost}:${vocbenchPort}`,
+    SAGE_T5_ST_URL: `http://${freshDns(construct, vocbenchHost)}:${vocbenchPort}`,
     SAGE_T5_ST_PROJECTS_JSON: JSON.stringify([{ ...vocbenchFixture, baseIri: workspace.baseIri }]),
     SAGE_T5_ST_IDENTITIES_JSON: JSON.stringify([
       { issuer, subject: workspace.editor, role: 'editor', ...vocbenchUsers.editor },
@@ -69,7 +68,7 @@ export function vocbenchUpstreamEnvironment(issuer: string, bootstrap = false, c
   };
 }
 
-export function ontologyServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.IRole, workspace?: VocBenchWorkspace) {
+export function ontologyServiceConfig(stack: cdk.Stack, issuer: string, taskRole: iam.IRole, workspace: VocBenchWorkspace) {
   const bucketName = cdk.Fn.importValue(exportName('Bucket', stack));
   const bucket = s3.Bucket.fromBucketName(stack, 'T5ArtifactBucket', bucketName);
   // The T4 task role is imported as immutable. Manage only this separate policy in SageDomains.
