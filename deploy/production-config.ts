@@ -124,8 +124,11 @@ function semanticConfig(value: unknown, catalog: Map<string, string[]>) {
     throw new Error('semantic.dataLocations must be S3 bucket or prefix ARNs without wildcards.');
   }
   const model = semantic.model === undefined ? undefined : record(semantic.model, 'semantic.model');
+  if (semantic.answerWithModel !== undefined && typeof semantic.answerWithModel !== 'boolean') {
+    throw new Error('semantic.answerWithModel must be a boolean.');
+  }
   return {
-    domains: list, dataLocations: dataLocations as string[],
+    domains: list, dataLocations: dataLocations as string[], answerWithModel: semantic.answerWithModel === true,
     model: model && { model: string(model.model, 'semantic.model.model', /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/),
       baseUrl: model.baseUrl === undefined ? undefined : https(model.baseUrl, 'semantic.model.baseUrl') },
   };

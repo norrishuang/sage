@@ -181,3 +181,20 @@ test('the semantic service is disabled without storage and rejects unknown domai
   assert.throws(() => configureSemantic({ ...env, SAGE_SEMANTIC_DOMAINS_JSON: '{"unknown":{"databases":["a"]}}' },
     catalog, { store: memoryStore() }), /not in the catalog/);
 });
+
+test('approval compiles verified queries first', async () => {
+  const { SageError } = await import('../errors.mjs');
+  const checked = [];
+  const { semantic, graphs } = fixture({ verifyQuery: async sql => {
+    checked.push(sql);
+    if (/supplier_qualification/.test(sql)) throw Object.assign(new SageError('SQL_INVALID'), { detail: 'COLUMN_NOT_FOUND' });
+  } });
+  const { draft, version } = await call(semantic, 'semantic.draft', editor, { operationId: 'e', expectedVersion: 0, model: demo() });
+  await call(semantic, 'semantic.submit', editor, { operationId: 's', expectedVersion: version });
+  await assert.rejects(call(semantic, 'semantic.review', reviewer, { operationId: 'r', revision: draft.revision, decision: 'approve' }),
+    error => error.code === 'SEMANTIC_MODEL_INVALID'
+      && error.details.some(detail => /short-component-suppliers: SQL_INVALID COLUMN_NOT_FOUND/.test(detail)));
+  assert.equal(checked.length, 2);
+  assert.equal(graphs.length, 0);
+  assert.equal((await call(semantic, 'semantic.state', editor)).review.revision, draft.revision);
+});

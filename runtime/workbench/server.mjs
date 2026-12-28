@@ -14,9 +14,11 @@ import { configureAgentCore } from './ask/agentcore.mjs';
 import { configureContext, contextFor } from './mcp/context.mjs';
 import { configureSql } from './mcp/sql.mjs';
 import { configureSqlModel } from './ask/sql-model.mjs';
+import { createSemanticRelay } from './ask/semantic-model.mjs';
 import { clarificationOptions, conversationStore, resolveAskScope, runAskTurn, scopeKey } from './ask/turn.mjs';
 import { configureSemantic, semanticFields } from './semantic/service.mjs';
 import { semanticDefaults } from './semantic/defaults.mjs';
+import { createSemanticTools } from './mcp/semantic-tools.mjs';
 import { serveUi } from './ui/static.mjs';
 
 const MAX_BODY = 8192;
@@ -172,8 +174,8 @@ async function readBody(req, fields, limit = MAX_BODY) {
   return payload;
 }
 
-async function readQuestion(req, fields) {
-  const payload = await readBody(req, fields);
+async function readQuestion(req, fields, limit) {
+  const payload = await readBody(req, fields, limit);
   if (typeof payload.question !== 'string' || !payload.question.trim() || payload.question.length > 2000) {
     reject('BAD_REQUEST');
   }
@@ -233,6 +235,26 @@ function resultMatchesManifest(result, manifest) {
       && manifest.tools.some(tool => tool.id === item.toolId && tool.kind === item.toolKind && tool.revision === item.revision));
 }
 
+// Checks an AgentCore semantic turn against the approved revision and returns only the documented fields.
+function semanticResult({ context, result }, revision, useModel) {
+  const failed = result?.status === 'failed';
+  const text = (value, limit) => typeof value === 'string' && value.length <= limit;
+  if (context?.protocol !== 'mcp' || context.revision !== revision || result?.revision !== revision
+    || !['answered', 'no_records', 'failed'].includes(result.status)
+    || !text(result.answer, 32_000) || !result.answer.trim()
+    || !(context.sqlProvider === 'verified-query' || (useModel && context.sqlProvider === 'deepseek'))
+    || !Number.isInteger(context.attempts) || context.attempts < (failed ? 0 : 1) || context.attempts > 3
+    || (failed ? result.sql !== null && !text(result.sql, 20_000) : !text(result.sql, 20_000))
+    || !(failed && result.queryExecutionId === null) && !/^[a-f0-9-]{36}$/.test(result.queryExecutionId)
+    || !Array.isArray(result.columns) || !Array.isArray(result.rows) || result.rows.length > 50
+    || typeof result.truncated !== 'boolean' || (result.model !== null && !text(result.model, 200))
+    || !['tables', 'sections', 'metrics'].every(key => Array.isArray(result.evidence?.[key]))) reject('TOOL_UNAVAILABLE');
+  const { status, answer, sql, queryExecutionId, columns, rows, truncated, evidence, model } = result;
+  return { status, answer, revision, sql, queryExecutionId, columns, rows, truncated, model,
+    evidence: { tables: evidence.tables, sections: evidence.sections, metrics: evidence.metrics,
+      ...(evidence.verifiedQuery ? { verifiedQuery: evidence.verifiedQuery } : {}) } };
+}
+
 function guardManifest(manifest, domainId, plants, missingCode) {
   if (!manifest || manifest.domainId !== domainId) reject(missingCode);
   if (!manifest.scope.plants.every(plant => plants.includes(plant))) reject('FORBIDDEN');
@@ -262,7 +284,15 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   const preparation = t8Dependencies?.adapter
     ?? (env.SAGE_T8_BUCKET ? configureReleasePreparation(env, { registry, t4, t5, t6, t7 }, t8Dependencies?.preparation) : null);
   t8 = configureRelease(env, registry, preparation, t8Dependencies);
-  const semantic = configureSemantic(env, catalog, semanticDependencies ?? semanticDefaults(env));
+  const semanticAdapters = semanticDependencies ?? semanticDefaults(env);
+  const semantic = configureSemantic(env, catalog, semanticAdapters);
+  const semanticTools = semantic && semanticAdapters.retrieval && createSemanticTools({ semantic, catalog,
+    retrieval: semanticAdapters.retrieval,
+    executor: semanticAdapters.executor, audit: event => audit({ event: 'sage.context.tool', ...event }) });
+  // Semantic turns reach the tools through Context MCP, so the legacy flow stays in place without it.
+  const semanticAsk = Boolean(mcpOrigin && semanticTools);
+  const semanticRelay = semanticAsk && createSemanticRelay({ semantic, retrieval: semanticAdapters.retrieval,
+    chat: semanticAdapters.chat, answerWithModel: env.SAGE_SEMANTIC_ANSWER_WITH_MODEL === 'true' });
   const plantName = id => catalog.plants.find(plant => plant.id === id).name;
   const pin = domain => t8?.enabled(domain.id) ? t8.pin(domain.id) : getManifest(domain.activeReleaseId);
 
@@ -310,6 +340,20 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const { issuer, subject, grants } = auth.identity;
       trace.actor = { issuer, subject };
       if (url.search) reject('BAD_REQUEST');
+      const semanticRelayAction = /^\/internal\/model\/semantic-(sql|answer)$/.exec(pathname)?.[1];
+      if (mcpOrigin && semanticRelayAction) {
+        trace.action = 'model.semantic-' + semanticRelayAction;
+        if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
+        if (req.method !== 'POST' || !semanticRelay) reject('NOT_FOUND');
+        const input = await readQuestion(req, ['domainId', 'question', 'revision', ...(semanticRelayAction === 'sql'
+          ? ['focus', 'previousAttempts'] : ['columns', 'rows', 'sql', 'truncated'])], 160 * 1024);
+        const { domainId, revision } = input;
+        if (typeof domainId !== 'string' || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) reject('BAD_REQUEST');
+        const allowed = plantAccess(grants, domainId, 'ask');
+        if (!catalog.domains.some(({ id }) => id === domainId) || !allowed.length) reject('FORBIDDEN');
+        Object.assign(trace, { domainId, policyDecision: 'allowed', model: { revision } });
+        return semanticRelay[semanticRelayAction]({ ...input, allowed }, trace.model);
+      }
       if (mcpOrigin && (pathname === '/mcp' || pathname === '/internal/model/sql')) {
         const authorize = (domainId, plant) => {
           const domain = catalog.domains.find(item => item.id === domainId);
@@ -318,7 +362,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         };
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         const context = configureContext({ pin, authorize, t8, querySql: contextSql,
-          audit: event => audit({ ...trace, ...event }) });
+          audit: event => audit({ ...trace, ...event }),
+          extend: server => semanticTools?.register(server, { grants, requestId }) });
         trace.action = pathname === '/mcp' ? 'mcp' : 'model.sql';
         if (pathname === '/mcp') {
           const origin = req.headersDistinct.origin;
@@ -354,7 +399,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         if (t9Mode === 'active' || pathname === '/v1/ask/t9') {
           const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel']);
           if (payload.useModel !== undefined && typeof payload.useModel !== 'boolean') reject('BAD_REQUEST');
-          if (payload.useModel && (mcpOrigin ? !model : (env.SAGE_T9_USE_MODEL !== 'true' || !env.SAGE_OIDC_JWKS_JSON))) {
+          if (payload.useModel && (mcpOrigin ? !model && !semanticRelay : (env.SAGE_T9_USE_MODEL !== 'true' || !env.SAGE_OIDC_JWKS_JSON))) {
             reject('FORBIDDEN');
           }
           return runConversation(payload, auth.identity, authorization[0]);
@@ -553,7 +598,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           turn, optionId: payload.optionId, matching, plantAccess });
         if (!resolved.scope) {
           const options = clarificationOptions(resolved.scopes, plantName);
-          update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel ?? Boolean(model) } : undefined };
+          update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel } : undefined };
           trace.resolution = options.length ? 'ambiguous' : 'unmatched';
           return { status: 'clarification_required', conversationId: turn.id,
             clarification: options.length ? '请确认要查询哪项业务和哪个工厂。' : '请补充要查询的业务事项或使用可见业务域的示例。',
@@ -563,15 +608,40 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const { domain, plant } = resolved.scope;
         const selected = scopeKey(resolved.scope);
         const previous = selected === turn.selected ? turn.previous : undefined;
+        const approved = semanticAsk && await semantic.approved(domain.id).catch(() => reject('TOOL_UNAVAILABLE'));
+        const configured = Boolean(approved ? semanticRelay : model);
         const useModel = mcpOrigin
-          ? (resolved.reusedQuestion ? turn.pending?.useModel ?? false : payload.useModel ?? Boolean(model))
+          ? (resolved.reusedQuestion ? turn.pending?.useModel : payload.useModel) ?? configured
           : payload.useModel === true && (!resolved.reusedQuestion || turn.pending?.useModel === true);
-        const result = await answerT9({ domain, plant, question: resolved.question, grants: identity.grants, previous, useModel, bearer });
+        if (mcpOrigin && useModel && !configured) reject('FORBIDDEN');
+        const result = approved
+          ? await answerSemantic({ domain, plant, question: resolved.question, approved, useModel, bearer })
+          : await answerT9({ domain, plant, question: resolved.question, grants: identity.grants, previous, useModel, bearer });
         update = { selected, pending: undefined, previous: result.planHistory };
         return { ...result.body, conversationId: turn.id };
       } finally {
         turn.done(update);
       }
+    }
+
+    async function answerSemantic({ domain, plant, question, approved: { revision, model: semanticModel, approvedAt }, useModel, bearer }) {
+      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed', semantic: { revision } });
+      const focus = Object.fromEntries((semanticModel.scopes ?? []).map(({ id }) => [id, [plant]]));
+      let response;
+      let result;
+      try {
+        response = await agent({ action: 'semantic-turn', domainId: domain.id, focus, question, useModel, requestId }, bearer);
+        result = semanticResult(response, revision, useModel);
+      } catch {
+        reject('TOOL_UNAVAILABLE');
+      }
+      const { sqlProvider, attempts, errorCode } = response.context;
+      trace.agent = { backend: 'agentcore', invocationRequestId: response.invocationRequestId, protocol: 'mcp', revision,
+        sqlProvider, attempts, queryExecutionId: result.queryExecutionId,
+        ...(/^SQL_[A-Z_]{1,40}$/.test(errorCode) ? { errorCode } : {}) };
+      trace.resolution = result.status;
+      return { body: { ...result, mode: 'semantic', domainId: domain.id, plant, approvedAt,
+        context: { protocol: 'mcp', revision, sqlProvider, attempts }, view: 'published' } };
     }
 
     async function answerT9({ domain, plant, question, grants, previous, candidate, candidateId, useModel = false, bearer }) {

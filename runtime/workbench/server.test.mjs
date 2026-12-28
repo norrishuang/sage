@@ -8,8 +8,10 @@ import { checkManifest, contentDigest, loadRegistry, queryFixture } from './rele
 import { createApp } from './server.mjs';
 import { configureSources } from './sources/service.mjs';
 import { configureMetrics } from './metrics/service.mjs';
-import { fail } from './errors.mjs';
+import { fail, SageError } from './errors.mjs';
 import { planTurn, renderTurn } from '../agent/governed.mjs';
+import { runSemanticAgent } from '../agent/semantic-agent.mjs';
+import * as retrieval from './context/retrieval.mjs';
 import { allowedDomains, homeModule, legacyPath, parseRoute } from './ui/routes.mjs';
 
 const issuer = 'https://unit-fixture.sage.invalid';
@@ -1410,4 +1412,125 @@ test('semantic model routes enforce roles, bodies and independent review', async
   assert.equal(approved.data.approved.revision, revision);
   assert.equal(approved.data.approved.graphIri, null);
   assert.ok(traces.some(trace => trace.action === 'semantic.review' && trace.semantic?.revision === revision));
+});
+
+test('approved semantic models answer through AgentCore and MCP, and other domains keep the legacy flow', async t => {
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const revision = 'c'.repeat(64);
+  let approved = { revision, approvedBy: { issuer, subject: 'reviewer-east' }, approvedAt: '2026-12-28T01:00:00.000Z', graphIri: null };
+  const store = {
+    load: async ({ domainId }) => ({ etag: '1', state: { sequence: 0, version: 0, draft: null, review: null, scans: [], history: [],
+      operations: {}, approved: domainId === 'replenishment' ? approved : null } }),
+    getArtifact: async () => JSON.stringify(model)
+  };
+  const queryExecutionId = '20000000-0000-4000-8000-000000000001';
+  const secret = 'row-value-' + '9'.repeat(8);
+  const statement = 'SELECT plant_id, SUM(available_units) AS units FROM "sage_demo"."inventory_snapshot" WHERE plant_id = \'EAST\' GROUP BY plant_id';
+  const executions = [];
+  const executor = { async execute(sql, { grants }) {
+    executions.push({ sql, grants });
+    if (sql === 'SELECT broken') throw Object.assign(new SageError('SQL_INVALID'), { detail: 'line 1: column missing' });
+    return { columns: [{ name: 'plant_id', type: 'varchar' }, { name: 'note', type: 'varchar' }], rows: [{ plant_id: 'EAST', note: secret }],
+      truncated: false, queryExecutionId, bytesScanned: 10, executionMs: 5,
+      check: { tables: ['sage_demo.inventory_snapshot'], scopes: { 'sage_demo.inventory_snapshot': { plant: ['EAST'] } } } };
+  } };
+  const prompts = [];
+  const replies = [];
+  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+    prompts.push(user);
+    return { value: replies.shift(), usage: { total_tokens: 1 }, model: 'deepseek-test' };
+  } };
+  const invocations = [];
+  let origin;
+  let tamper = turn => turn;
+  // The agent requires HTTPS, so its requests are redirected to the test listener.
+  const fetchImpl = (target, options) => fetch(origin + new URL(target).pathname, options);
+  const agent = async (input, authorization) => {
+    invocations.push(input);
+    if (input.action !== 'semantic-turn') throw new Error('legacy');
+    return tamper({ ...await runSemanticAgent(input, authorization, { url: new URL('https://sage.test/mcp'), fetchImpl }),
+      invocationRequestId: 'agent-semantic' });
+  };
+  const start = async (extra = {}, dependencies = {}) => {
+    const instance = await service(t, { env: { ...env, SAGE_T9_MODE: 'active', SAGE_CONTEXT_MCP_ORIGIN: 'https://sage.test',
+      SAGE_CONTEXT_ATHENA_WORKGROUP: 'test', ...extra }, t9Dependencies: { agent },
+    semanticDependencies: { store, retrieval, executor, chat, ...dependencies } });
+    ({ origin } = instance);
+    return instance;
+  };
+  const { request, traces } = await start();
+  const ask = (question, subject = 'planner-east', extra) => request('/v1/ask', { subject, body: { question, ...extra } });
+
+  replies.push({ sql: 'SELECT broken', explanation: '' }, { sql: statement, explanation: '' });
+  const { status, data } = await ask('华东可用库存是多少？');
+  assert.equal(status, 200);
+  assert.equal(data.mode, 'semantic');
+  assert.equal(data.status, 'answered');
+  assert.equal(data.revision, revision);
+  assert.equal(data.sql, statement);
+  assert.equal(data.queryExecutionId, queryExecutionId);
+  assert.equal(data.model, 'deepseek-test');
+  assert.deepEqual(data.context, { protocol: 'mcp', revision, sqlProvider: 'deepseek', attempts: 2 });
+  assert.deepEqual(data.evidence.tables, ['sage_demo.inventory_snapshot']);
+  assert.ok(data.evidence.sections.length);
+  assert.deepEqual(invocations[0], { action: 'semantic-turn', domainId: 'replenishment', focus: { plant: ['EAST'] },
+    question: '华东可用库存是多少?', useModel: true, requestId: data.requestId });
+  assert.deepEqual(executions[0].grants, { plant: ['EAST'] });
+  assert.match(JSON.parse(prompts[1]).previousAttempts[0].error.detail, /column missing/);
+  const turn = traces.find(trace => trace.requestId === data.requestId);
+  assert.deepEqual(turn.agent, { backend: 'agentcore', invocationRequestId: 'agent-semantic', protocol: 'mcp', revision,
+    sqlProvider: 'deepseek', attempts: 2, queryExecutionId });
+  const relayed = traces.filter(trace => trace.action === 'model.semantic-sql');
+  assert.deepEqual(relayed.map(trace => trace.model.outcome), ['accepted', 'accepted']);
+  assert.equal(relayed[1].model.sqlSha256, createHash('sha256').update(statement).digest('hex'));
+  assert.doesNotMatch(JSON.stringify(traces) + prompts.join(), new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(traces), /SELECT|可用库存/);
+  assert.doesNotMatch(prompts.join(), /Bearer|eyJ/);
+
+  const fixed = await ask('华东工厂最新快照下未来七天缺多少件、涉及几种组件？补货', 'planner-east', { useModel: false });
+  assert.equal(fixed.data.context.sqlProvider, 'verified-query');
+  assert.equal(fixed.data.sql, model.verifiedQueries[0].sql);
+  assert.equal(prompts.length, 2);
+  const quality = await ask(south, 'planner-south');
+  assert.equal(quality.data.mode, 'fixture');
+
+  for (const change of [turn => { turn.context.revision = 'b'.repeat(64); }, turn => { turn.result.revision = 'b'.repeat(64); },
+    turn => { turn.result.queryExecutionId = 'none'; }, turn => { turn.result.status = 'unknown'; }, turn => { turn.context.attempts = 9; },
+    turn => { turn.result.rows = Array(51).fill({}); }, turn => { delete turn.result; }]) {
+    tamper = value => { change(value); return value; };
+    replies.push({ sql: statement, explanation: '' });
+    error(await ask('华东可用库存'), 503, 'TOOL_UNAVAILABLE');
+  }
+  tamper = value => value;
+
+  const relay = (body, subject = 'planner-east', action = 'sql') => request('/internal/model/semantic-' + action, { subject, body });
+  const body = { domainId: 'replenishment', question: '库存', revision };
+  error(await request('/internal/model/semantic-sql', { body }), 401, 'UNAUTHENTICATED');
+  error(await relay(body, 'bi-east'), 403, 'FORBIDDEN');
+  error(await relay(body, 'planner-south'), 403, 'FORBIDDEN');
+  error(await relay({ ...body, focus: { plant: ['SOUTH'] } }), 403, 'FORBIDDEN');
+  error(await relay({ ...body, revision: 'b'.repeat(64) }), 409, 'RELEASE_STALE');
+  error(await relay({ ...body, context: {} }), 400, 'BAD_REQUEST');
+  error(await relay({ ...body, previousAttempts: 'x'.repeat(170_000) }), 413, 'BODY_TOO_LARGE');
+  error(await request('/internal/model/semantic-sql', { subject: 'planner-east' }), 404, 'NOT_FOUND');
+  error(await relay({ ...body, columns: [{ name: 'a', type: 'int' }], rows: [], sql: 'SELECT 1' }, 'planner-east', 'answer'), 404, 'NOT_FOUND');
+  assert.equal(replies.length, 0);
+
+  const open = await start({ SAGE_SEMANTIC_ANSWER_WITH_MODEL: 'true' });
+  replies.push({ sql: statement, explanation: '' }, { answer: '华东有库存。' });
+  assert.equal((await open.request('/v1/ask', { subject: 'planner-east', body: { question: '华东可用库存' } })).data.answer, '华东有库存。');
+  assert.match(prompts.at(-1), new RegExp(secret));
+  assert.doesNotMatch(JSON.stringify(open.traces), new RegExp(secret));
+
+  const offline = await start({}, { chat: undefined });
+  const offlineAsk = extra => offline.request('/v1/ask', { subject: 'planner-east', body: { question: '华东库存缺多少', ...extra } });
+  assert.equal((await offlineAsk()).data.context.sqlProvider, 'verified-query');
+  error(await offlineAsk({ useModel: true }), 403, 'FORBIDDEN');
+
+  approved = null;
+  invocations.length = 0;
+  error(await ask('华东可用库存'), 503, 'TOOL_UNAVAILABLE');
+  assert.equal(invocations[0].action, 'plan');
+  error(await ask('华东可用库存', 'planner-east', { useModel: true }), 403, 'FORBIDDEN');
+  assert.equal(invocations.length, 1);
 });

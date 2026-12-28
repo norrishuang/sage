@@ -18,6 +18,12 @@ const html = readFileSync(new URL('./index.html', import.meta.url));
 const requestIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const modelDisabled = () => process.env.SAGE_EXTERNAL_MODEL === 'disabled';
 
+// Loaded on demand because only the Context image contains the MCP client.
+const contextTurns = {
+  'context-turn': async () => (await import('./context-agent.mjs')).runContextAgent,
+  'semantic-turn': async () => (await import('./semantic-agent.mjs')).runSemanticAgent
+};
+
 export class InputError extends Error {}
 export class AccessError extends Error {}
 export class ModelUnavailableError extends Error {}
@@ -203,7 +209,8 @@ async function readJson(req, runtime = false) {
   catch { throw new InputError('请求不是有效的 JSON。'); }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new InputError('需要提交一个问题。');
   if (size > 4096 && !(payload.protocol === 'sage-t9' && payload.action === 'render')) {
-    if (!(payload.protocol === 'sage-t9' && payload.action === 'plan' && size <= 8192)) {
+    if (!(payload.protocol === 'sage-t9' && ((payload.action === 'plan' && size <= 8192)
+      || (payload.action === 'semantic-turn' && size <= 16_384)))) {
       throw new HttpError(413, '输入过长。');
     }
   }
@@ -269,18 +276,18 @@ export function makeServer({ plant = process.env.SAGE_PLANT ?? 'EAST',
     try {
       const payload = await readJson(req, runtime);
       const { question, useModel, previewId } = payload;
-      modelRequested = useModel === true && payload.action !== 'context-turn';
+      modelRequested = useModel === true && !Object.hasOwn(contextTurns, payload.action ?? '');
       if (runtime && typeof payload.requestId === 'string' && requestIdPattern.test(payload.requestId)) {
         requestId = payload.requestId;
       }
-      if (runtime && payload.protocol === 'sage-t9' && payload.action === 'context-turn' && process.env.SAGE_CONTEXT_MCP_URL) {
-        const { runContextAgent } = await import('./context-agent.mjs');
+      if (runtime && payload.protocol === 'sage-t9' && Object.hasOwn(contextTurns, payload.action) && process.env.SAGE_CONTEXT_MCP_URL) {
+        const runTurn = await contextTurns[payload.action]();
         try {
-          const turn = await runContextAgent(payload, req.headers['x-amzn-bedrock-agentcore-runtime-custom-sageauthorization']);
+          const turn = await runTurn(payload, req.headers['x-amzn-bedrock-agentcore-runtime-custom-sageauthorization']);
           console.log(JSON.stringify({ event: 'sage.context.turn', requestId, ...turn.context }));
           result = { status: 200, body: { backend: 'agentcore', ...turn } };
         } catch (error) {
-          const reason = /^(?:CONTEXT|MCP|DEEPSEEK)_[A-Z_]+$/.test(error.message) ? error.message : 'DEPENDENCY_ERROR';
+          const reason = /^(?:CONTEXT|MCP|DEEPSEEK|SEMANTIC)_[A-Z_]+$/.test(error.message) ? error.message : 'DEPENDENCY_ERROR';
           console.log(JSON.stringify({ event: 'sage.context.turn.failed', requestId, reason }));
           throw error;
         }

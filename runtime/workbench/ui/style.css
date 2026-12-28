@@ -218,3 +218,5 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .badge.origin-llm { background: #fff0d2; color: #7a4b00; border: 1px dashed #b98324; }
 .badge.origin-human { background: var(--accent); color: #235e4b; }
 .semantic-pending { padding: 10px 12px; background: #fff8ea; border-left: 3px solid #b98324; font-size: .9rem; }
+.semantic-answer .conclusion { white-space: pre-wrap; overflow-wrap: anywhere; }
+.semantic-answer .semantic-table :is(th, td):first-child { min-width: 6.5rem; }

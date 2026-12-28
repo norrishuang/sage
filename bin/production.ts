@@ -74,7 +74,7 @@ const t4 = sourcesServiceConfig(workbench, true, true, true);
 // Without a semantic section the bundled demo tables in the Data stack are scanned.
 const semantic = semanticServiceConfig(workbench, {
   taskRole: t4.taskRole, bucketName: t4.taskEnvironment.SAGE_T4_BUCKET, scanLimitBytes: config.scanLimit,
-  baseIri: config.vocbenchBaseIri, dataLocations: config.semantic?.dataLocations, model: config.semantic?.model,
+  baseIri: config.vocbenchBaseIri, dataLocations: config.semantic?.dataLocations, model: config.semantic?.model, answerWithModel: config.semantic?.answerWithModel,
   domains: config.semantic?.domains ?? [{ id: 'replenishment', databases: [data.databaseName],
     scopes: [{ id: 'plant', label: '工厂', column: 'plant_id' }] }],
 });

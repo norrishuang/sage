@@ -1,0 +1,208 @@
+// Answers one question from the approved semantic model of a domain:
+// search_context -> SQL from the Workbench model relay -> execute_sql, with repair -> answer.
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { clientFetch, endpoint, verify } from './context-agent.mjs';
+
+const maxAttempts = 3;
+const maxRows = 50;
+const maxResultBytes = 192 * 1024;
+const maxCellChars = 1000;
+const answerRows = 100;
+const answerRowBytes = 24 * 1024;
+const costErrors = ['SQL_TIMEOUT', 'SQL_SCAN_LIMIT'];
+// The Workbench stops waiting for AgentCore after 105 seconds, so a turn ends before that with a result.
+const turnMs = 90_000;
+const retryReserveMs = 25_000;
+const answerReserveMs = 5_000;
+
+const failures = {
+  SQL_TIMEOUT: '查询超过了时间限制。请缩小时间或业务范围后重试。',
+  SQL_SCAN_LIMIT: '查询超过了数据扫描上限。请缩小时间或业务范围后重试。',
+  SQL_SCOPE_REQUIRED: '未能生成只读取所选范围的查询。请换一种问法后重试。',
+  NO_QUERY: '没有与该问题匹配的已审核查询。请换一种问法，或启用模型后重试。'
+};
+const failureText = code => failures[code] ?? '未能生成可执行的查询。请补充业务对象、指标或时间范围后重试。';
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const display = value => value === null || value === undefined ? '无' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+const clip = value => {
+  const text = typeof value === 'object' && value !== null ? JSON.stringify(value) : value;
+  return typeof text === 'string' && text.length > maxCellChars ? text.slice(0, maxCellChars) + '…' : text;
+};
+
+function capRows(rows, limit, bytes) {
+  const kept = [];
+  let size = 2;
+  for (const row of rows.slice(0, limit)) {
+    const clipped = Object.fromEntries(Object.entries(row).map(([name, value]) => [name, clip(value)]));
+    size += Buffer.byteLength(JSON.stringify(clipped)) + 1;
+    if (size > bytes) break;
+    kept.push(clipped);
+  }
+  return kept;
+}
+
+// Used when result rows may not leave the deployment or the model answer is unavailable.
+export function renderRows({ columns, rows, truncated }, verifiedQuery) {
+  const note = verifiedQuery ? '以下结果来自已审核的查询「' + verifiedQuery.question + '」，请确认其与你的问题一致。\n' : '';
+  if (!rows.length) return note + '查询没有返回记录。';
+  const line = row => columns.slice(0, 8).map(({ name }) => name + '：' + display(clip(row[name])).slice(0, 200)).join('，')
+    + (columns.length > 8 ? '，其余 ' + (columns.length - 8) + ' 列见结果表' : '');
+  const shown = rows.slice(0, 5);
+  const count = truncated ? '结果超过返回上限，已返回前 ' + rows.length + ' 条记录。' : '查询返回 ' + rows.length + ' 条记录。';
+  return note + count + (rows.length > shown.length ? '前 ' + shown.length + ' 条：' : '') + '\n' + shown.map(line).join('\n');
+}
+
+// The tools enforce the caller's grants. A turn is also bound to the scope the user selected, which can be narrower.
+function outsideFocus(check, focus) {
+  for (const [table, scopes] of Object.entries(check.scopes ?? {})) {
+    for (const [scope, values] of Object.entries(scopes)) {
+      if (!Object.hasOwn(focus, scope)) continue;
+      if (!Array.isArray(values) || !values.every(value => focus[scope].includes(value))) {
+        return { code: 'SQL_SCOPE_REQUIRED', message: 'Filter the listed table by the required scope values.', table, allowed: focus[scope] };
+      }
+    }
+  }
+  return null;
+}
+
+function checkRequest({ domainId, question, focus = {}, useModel }) {
+  verify(typeof domainId === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(domainId)
+    && typeof question === 'string' && question.trim() && question.length <= 2000
+    && typeof useModel === 'boolean' && isObject(focus)
+    && Object.values(focus).every(values => Array.isArray(values) && values.length && values.every(value => typeof value === 'string')),
+  'SEMANTIC_REQUEST');
+  return { domainId, question, focus, useModel };
+}
+
+export async function runSemanticAgent(payload, authorization, { url = endpoint, fetchImpl = clientFetch, now = Date.now } = {}) {
+  const { domainId, question, focus, useModel } = checkRequest(payload);
+  verify(url?.protocol === 'https:' && url.pathname === '/mcp', 'MCP_CONFIGURATION');
+  verify(typeof authorization === 'string' && /^Bearer [A-Za-z0-9_.-]{1,8192}$/i.test(authorization), 'MCP_AUTH');
+  const deadline = now() + turnMs;
+  const within = limit => Math.max(1, Math.min(limit, deadline - now()));
+  const headers = { authorization };
+  const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers }, fetch: fetchImpl });
+  const client = new Client({ name: 'sage-agentcore', version: '1.0.0' });
+
+  async function relay(action, body, timeoutMs) {
+    const target = new URL('/internal/model/semantic-' + action, url);
+    target.port = '8443';
+    const response = await fetchImpl(target, { method: 'POST', redirect: 'error',
+      headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(within(timeoutMs)) });
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return null;
+    }
+    verify(response.ok, 'SEMANTIC_MODEL');
+    const value = await response.json();
+    verify(value.revision === body.revision && value.provider === 'deepseek' && typeof value.model === 'string', 'SEMANTIC_MODEL');
+    return value;
+  }
+
+  try {
+    await client.connect(transport, { timeout: within(15_000) });
+    const found = await client.callTool({ name: 'search_context', arguments: { domainId, question } }, undefined, { timeout: within(20_000) });
+    const context = found.structuredContent;
+    verify(!found.isError && context?.domainId === domainId && /^[a-f0-9]{64}$/.test(context.revision), 'MCP_CONTEXT');
+    const { revision } = context;
+
+    // Returns { result } or { error } for errors the model can repair. Everything else ends the turn.
+    async function execute(sql) {
+      const response = await client.callTool({ name: 'execute_sql', arguments: { domainId, sql, revision } }, undefined,
+        { timeout: within(45_000) });
+      const value = response.structuredContent;
+      if (response.isError) {
+        const error = value?.error;
+        verify(/^SQL_[A-Z_]{1,40}$/.test(error?.code), error?.code === 'RELEASE_STALE' ? 'MCP_RELEASE' : 'MCP_QUERY');
+        return { error };
+      }
+      verify(value?.domainId === domainId && value.revision === revision && Array.isArray(value.columns) && Array.isArray(value.rows)
+        && isObject(value.check) && Array.isArray(value.check.tables)
+        && /^[a-f0-9-]{36}$/.test(value.queryExecutionId), 'MCP_QUERY');
+      const error = outsideFocus(value.check, focus);
+      return error ? { error } : { result: value };
+    }
+
+    const previousAttempts = [];
+    let sqlProvider = useModel ? 'deepseek' : 'verified-query';
+    let attempts = 0;
+    let sql = null;
+    let model = null;
+    let answerWithModel = false;
+    let verifiedQuery;
+    let result;
+    let errorCode;
+    let explanation;
+
+    while (!result && attempts < maxAttempts) {
+      if (sqlProvider === 'deepseek') {
+        const generated = await relay('sql', { domainId, question, focus, revision, previousAttempts }, 32_000);
+        if (generated) {
+          ({ model } = generated);
+          answerWithModel = generated.answerWithModel === true;
+          if (generated.sql === null) {
+            explanation = generated.explanation;
+            break;
+          }
+          if (previousAttempts.some(attempt => attempt.sql === generated.sql)) break;
+          ({ sql } = generated);
+        } else {
+          // The relay answers 404 when this deployment has no model.
+          verify(!attempts, 'SEMANTIC_MODEL');
+          sqlProvider = 'verified-query';
+        }
+      }
+      if (sqlProvider === 'verified-query') {
+        const best = context.matched?.find(({ kind }) => kind === 'verifiedQuery');
+        verifiedQuery = context.verifiedQueries?.find(({ id }) => id === best?.id);
+        if (!verifiedQuery) {
+          errorCode = 'NO_QUERY';
+          break;
+        }
+        ({ sql } = verifiedQuery);
+      }
+      attempts++;
+      const outcome = await execute(sql);
+      ({ result } = outcome);
+      errorCode = outcome.error?.code;
+      if (result || sqlProvider === 'verified-query') break;
+      previousAttempts.push({ sql, error: outcome.error });
+      if (previousAttempts.filter(({ error }) => costErrors.includes(error.code)).length > 1
+        || (attempts < maxAttempts && deadline - now() < retryReserveMs)) break;
+    }
+
+    const tables = result?.check.tables ?? [];
+    const evidence = {
+      tables,
+      sections: context.sections ?? [],
+      metrics: (context.metrics ?? []).filter(({ source }) => tables.includes(source))
+        .map(({ id, label, unit }) => ({ id, label, ...(unit ? { unit } : {}) })),
+      ...(verifiedQuery ? { verifiedQuery: { id: verifiedQuery.id, question: verifiedQuery.question } } : {})
+    };
+    const turn = { protocol: 'mcp', revision, sqlProvider, attempts };
+    if (!result) {
+      return { context: { ...turn, ...(errorCode ? { errorCode } : {}) }, result: { status: 'failed',
+        answer: explanation || failureText(errorCode), revision, sql, queryExecutionId: null, columns: [], rows: [],
+        truncated: false, evidence, model } };
+    }
+
+    const { columns, queryExecutionId } = result;
+    // An aggregate over no rows returns one row of nulls.
+    const empty = result.rows.every(row => Object.values(row).every(value => value === null));
+    let answer;
+    if (answerWithModel && !empty && deadline - now() > answerReserveMs) {
+      const sent = capRows(result.rows, answerRows, answerRowBytes);
+      const written = sent.length ? await relay('answer', { domainId, question, revision, columns, rows: sent, sql,
+        truncated: result.truncated || sent.length < result.rows.length }, 22_000).catch(() => null) : null;
+      if (typeof written?.answer === 'string' && written.answer.trim()) ({ answer } = written);
+    }
+    const rows = capRows(result.rows, maxRows, maxResultBytes);
+    return { context: turn, result: { status: empty ? 'no_records' : 'answered',
+      answer: answer ?? renderRows(empty ? { ...result, rows: [] } : result, verifiedQuery), revision, sql, queryExecutionId,
+      columns, rows, truncated: result.truncated || rows.length < result.rows.length, evidence, model } };
+  } finally {
+    await client.close();
+  }
+}

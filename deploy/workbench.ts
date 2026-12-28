@@ -216,6 +216,11 @@ export class WorkbenchService extends Construct {
         relay.addAction('GenerateSql', { priority: 10,
           conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/sql'])], action: elb.ListenerAction.forward([targets]),
         });
+        // Semantic-model turns: SQL generation from the approved model and optional answer phrasing.
+        relay.addAction('SemanticModel', { priority: 20,
+          conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/semantic-sql', '/internal/model/semantic-answer'])],
+          action: elb.ListenerAction.forward([targets]),
+        });
       }
       new cloudwatch.Alarm(this, 'UnhealthyWorkbench', {
         metric: targets.metrics.healthyHostCount({ period: Duration.minutes(1), statistic: 'Minimum' }),

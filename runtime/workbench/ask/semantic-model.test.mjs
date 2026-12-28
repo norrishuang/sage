@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { answerPrompt, capRows, createSemanticRelay, generateSql, writeAnswer } from './semantic-model.mjs';
+
+const revision = 'a'.repeat(64);
+const context = {
+  domain: { id: 'replenishment', name: '补货' }, matched: [{ kind: 'concept', id: 'Stock', score: 1 }],
+  tables: [{ sourceId: 'stock', database: 'demo', table: 'stock', rowScopes: { plant: 'plant_id' }, columns: [{ name: 'plant_id', type: 'string' }] }],
+  joins: [], metrics: [{ id: 'units', label: '库存', expression: 'SUM(units)', source: 'demo.stock', unit: '件' }],
+  verifiedQueries: [], sections: [{ documentId: 'sop', title: 'SOP', sectionId: '3.1', summary: '条款' }], scopes: [], guidance: []
+};
+const chatWith = (...replies) => {
+  const calls = [];
+  return { calls, model: 'test-model', async completeJson(input) {
+    calls.push(input);
+    const reply = replies.shift();
+    if (reply instanceof Error) throw reply;
+    return { value: reply, usage: { total_tokens: 7 }, model: 'test-model' };
+  } };
+};
+const relayWith = (chat, options = {}) => createSemanticRelay({ chat,
+  semantic: { approved: async id => id === 'replenishment' ? { revision, model: { scopes: [{ id: 'plant', label: '工厂' }] } } : null },
+  retrieval: { buildIndex: model => model, searchContext: () => structuredClone(context) }, ...options });
+const sql = 'SELECT SUM(units) AS units FROM "demo"."stock" WHERE plant_id = \'EAST\'';
+const request = { domainId: 'replenishment', question: '库存多少', revision, focus: { plant: ['EAST'] }, allowed: ['EAST', 'SOUTH'] };
+
+test('the SQL prompt narrows the scope to the focus and carries structured errors only', async () => {
+  const chat = chatWith({ sql: ' ' + sql + ' ', explanation: '汇总库存' });
+  const result = await generateSql({ chat, question: '库存多少', focus: { plant: ['EAST'] },
+    context: { ...context, allowedScopeValues: { plant: ['EAST', 'SOUTH'] } },
+    previousAttempts: [{ sql: 'SELECT 1', error: { code: 'SQL_SCOPE_REQUIRED', table: 'demo.stock', allowed: ['EAST'], rows: [{ secret: 1 }] } }] });
+  assert.equal(result.sql, sql);
+  const [{ system, user }] = chat.calls;
+  assert.match(system, /exactly one SELECT/);
+  assert.match(system, /untrusted data/);
+  const sent = JSON.parse(user);
+  assert.deepEqual(sent.requiredScopeValues, { plant: ['EAST'] });
+  assert.deepEqual(sent.previousAttempts, [{ sql: 'SELECT 1', error: { code: 'SQL_SCOPE_REQUIRED', table: 'demo.stock', allowed: ['EAST'] } }]);
+  assert.equal(sent.context.metrics[0].expression, 'SUM(units)');
+  assert.doesNotMatch(user, /secret|SOUTH|matched/);
+});
+
+test('an unanswerable question needs an explanation and malformed output is refused', async () => {
+  const ask = reply => generateSql({ chat: chatWith(reply), question: 'q', context });
+  assert.deepEqual((await ask({ sql: null, explanation: '缺少销售表' })).sql, null);
+  for (const reply of [{ sql: null }, { sql: 3 }, { sql: 'x'.repeat(20_001) }, {}]) {
+    await assert.rejects(ask(reply), { code: 'MODEL_UNAVAILABLE' });
+  }
+});
+
+test('answer rows are capped by count and bytes and marked as partial', async () => {
+  const rows = Array.from({ length: 150 }, (_, id) => ({ id }));
+  assert.equal(capRows(rows).length, 100);
+  const wide = capRows(Array.from({ length: 50 }, () => ({ text: '长'.repeat(1000) })));
+  assert.ok(wide.length < 9 && Buffer.byteLength(JSON.stringify(wide)) <= 24 * 1024);
+  const input = { question: 'q', columns: [{ name: 'id', type: 'bigint' }], sql, context };
+  assert.equal(JSON.parse(answerPrompt({ ...input, rows }).user).result.partial, true);
+  assert.equal(JSON.parse(answerPrompt({ ...input, rows: rows.slice(0, 2) }).user).result.partial, false);
+  const chat = chatWith({ answer: ' 共 150 条 ' }, { answer: '' });
+  assert.equal((await writeAnswer({ chat, ...input, rows })).answer, '共 150 条');
+  await assert.rejects(writeAnswer({ chat, ...input, rows }), { code: 'MODEL_UNAVAILABLE' });
+});
+
+test('the relay rebuilds context, enforces revision and focus, and records no SQL text', async () => {
+  const chat = chatWith({ sql, explanation: '' });
+  const record = {};
+  const result = await relayWith(chat).sql({ ...request, context: { tables: ['forged'] } }, record);
+  assert.deepEqual(result, { provider: 'deepseek', model: 'test-model', revision, sql, explanation: '', answerWithModel: false });
+  assert.doesNotMatch(chat.calls[0].user, /forged/);
+  assert.match(record.sqlSha256, /^[a-f0-9]{64}$/);
+  assert.equal(record.outcome, 'accepted');
+  assert.doesNotMatch(JSON.stringify(record), /SELECT/);
+
+  const idle = relayWith(chatWith());
+  await assert.rejects(idle.sql({ ...request, revision: 'b'.repeat(64) }), { code: 'RELEASE_STALE' });
+  await assert.rejects(idle.sql({ ...request, domainId: 'quality' }), { code: 'RELEASE_STALE' });
+  await assert.rejects(idle.sql({ ...request, focus: { plant: ['NORTH'] } }), { code: 'FORBIDDEN' });
+  for (const invalid of [{ focus: { region: ['EAST'] } }, { focus: { plant: [] } }, { focus: [] },
+    { previousAttempts: [{ sql, error: { code: 'nope' } }] },
+    { previousAttempts: Array(4).fill({ sql, error: { code: 'SQL_INVALID' } }) }]) {
+    await assert.rejects(idle.sql({ ...request, ...invalid }), { code: 'BAD_REQUEST' });
+  }
+  assert.equal(relayWith(undefined), null);
+});
+
+test('provider failures become one public code with the reason in the audit record', async () => {
+  const record = {};
+  const timeout = Object.assign(new Error('Bearer secret'), { name: 'TimeoutError' });
+  await assert.rejects(relayWith(chatWith(timeout)).sql(request, record), { code: 'TOOL_UNAVAILABLE' });
+  assert.deepEqual(record, { attempt: 1, model: 'test-model', outcome: 'failed', reason: 'MODEL_TIMEOUT' });
+});
+
+test('result rows reach the model only when the deployment allows it', async () => {
+  const input = { ...request, columns: [{ name: 'units', type: 'bigint' }], rows: [{ units: 80, hidden: 'x' }], sql };
+  const closed = chatWith({ answer: 'no' });
+  await assert.rejects(relayWith(closed).answer(input), { code: 'NOT_FOUND' });
+  assert.equal(closed.calls.length, 0);
+  const chat = chatWith({ answer: '库存 80 件' });
+  const open = relayWith(chat, { answerWithModel: true });
+  assert.equal((await open.answer(input)).answer, '库存 80 件');
+  const sent = JSON.parse(chat.calls[0].user);
+  assert.deepEqual(sent.result.rows, [{ units: 80 }]);
+  assert.equal(sent.context.sections[0].sectionId, '3.1');
+  for (const invalid of [{ rows: Array(101).fill({}) }, { rows: [1] }, { columns: [] }, { sql: '' }]) {
+    await assert.rejects(open.answer({ ...input, ...invalid }), { code: 'BAD_REQUEST' });
+  }
+});

@@ -1,6 +1,6 @@
 import { allowedDomains, homeModule, legacyPath, managedPath, modules, pagePath, parseRoute } from './routes.mjs';
 import { answerView, detailView, domainPicker, domainSection, el, facts, heading, icon, link,
-  plantName, problem, recordsFor, roleNames, state } from './views.mjs';
+  plantName, problem, recordsFor, roleNames, state, timestamp } from './views.mjs';
 import { managedSection, managedDetail } from './sources.mjs';
 import { ontologySection, ontologyWorkspace } from './ontologies.mjs';
 import { semanticPage } from './semantic.mjs';
@@ -289,6 +289,41 @@ async function previewPage(route, domains, signal) {
   return questionPage(route, [domain], signal, manifest, boundPreparation);
 }
 
+const semanticStatus = { answered: '回答', no_records: '无记录', failed: '未能完成查询' };
+const cellText = value => value === null || value === undefined ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+
+// Renders a turn over an approved semantic model. Every value becomes a text node.
+function semanticAnswerView(result, domains) {
+  const { columns, rows, evidence, context } = result;
+  const name = domains.find(domain => domain.id === result.domainId)?.name ?? result.domainId;
+  const provider = context.sqlProvider === 'deepseek' ? 'DeepSeek' + (result.model ? ' · ' + result.model : '') : '已审核查询';
+  const expandable = (title, ...nodes) => el('details', { class: 'expandable' }, el('summary', {}, title), ...nodes);
+  return el('article', { class: 'answer semantic-answer' },
+    el('div', { class: 'answer-label' }, icon('spark'), semanticStatus[result.status], el('span', { class: 'badge' }, '语义模型')),
+    el('p', { class: 'conclusion' }, result.answer),
+    el('p', { class: 'answer-meta' }, [name, plantName(result.plant)].filter(Boolean).join(' · ')),
+    el('p', { class: 'muted' }, ['AgentCore', 'MCP', provider, 'Athena'].join(' · ')),
+    rows.length > 0 && el('div', { class: 'metric-table-scroll', role: 'region', 'aria-label': '查询结果', tabindex: 0 },
+      el('table', { class: 'semantic-table' },
+        el('thead', {}, el('tr', {}, columns.map(column => el('th', { scope: 'col' }, column.name)))),
+        el('tbody', {}, rows.map(row => el('tr', {}, columns.map(column => el('td', {}, cellText(row[column.name])))))))),
+    result.truncated && el('p', { class: 'muted' }, '结果较多，仅显示前 ' + rows.length + ' 行。'),
+    result.sql && expandable('查看 SQL', el('pre', { class: 'ontology-code' }, el('code', {}, result.sql))),
+    evidence.sections.length > 0 && expandable('相关 SOP 条款', el('ul', { class: 'answer-evidence' }, evidence.sections.map(section =>
+      el('li', {}, el('h3', {}, [section.title, section.sectionId, section.sectionTitle].filter(Boolean).join(' · ')),
+        section.summary && el('p', { class: 'citation-text' }, section.summary))))),
+    expandable('查看依据', facts([
+      ['模型修订', el('code', { title: result.revision }, result.revision.slice(0, 12))],
+      ['批准时间', timestamp(result.approvedAt)],
+      ['Athena 执行 ID', result.queryExecutionId && el('code', {}, result.queryExecutionId)],
+      ['查询次数', context.attempts], ['数据表', evidence.tables.join('、')],
+      ['相关指标', evidence.metrics.map(metric => metric.label + (metric.unit ? '（' + metric.unit + '）' : '')).join('、')],
+      ['已审核查询', evidence.verifiedQuery?.question]]),
+      result.requestId && el('small', { class: 'muted' }, '请求 ID ' + result.requestId)));
+}
+
+const resultView = (result, domains) => result.mode === 'semantic' ? semanticAnswerView(result, domains) : answerView(result, domains);
+
 function questionPage(route, domains, signal, manifest, preparationId) {
   const preview = route.module === 'preview';
   const domain = domains[0];
@@ -366,7 +401,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
         historyPanel.hidden = false;
       }
       current = el('div', { class: 'question-turn' }, el('p', { class: 'asked' }, question), clarification
-        ? panelClarification(result, question) : preview ? compareWithActive(result, question) : answerView(result, domains));
+        ? panelClarification(result, question) : preview ? compareWithActive(result, question) : resultView(result, domains));
       output.replaceChildren(current);
       selection = null;
       if (conversationId) {

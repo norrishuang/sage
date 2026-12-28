@@ -2,7 +2,7 @@ FROM node:22-bookworm-slim
 WORKDIR /srv/agent
 COPY runtime/agent/package.json runtime/agent/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY runtime/agent/agent.mjs runtime/agent/governed.mjs runtime/agent/context-agent.mjs runtime/agent/index.html runtime/agent/expedited-replenishment-sop.txt ./
+COPY runtime/agent/agent.mjs runtime/agent/governed.mjs runtime/agent/context-agent.mjs runtime/agent/semantic-agent.mjs runtime/agent/index.html runtime/agent/expedited-replenishment-sop.txt ./
 COPY runtime/agent/queries ./queries
 COPY runtime/workbench/ask/result.mjs ../workbench/ask/
 USER node

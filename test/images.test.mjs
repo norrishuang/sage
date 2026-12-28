@@ -113,8 +113,9 @@ test('the Ontop sidecar image contains its entry point and imports', () => {
 
 test('the AgentCore image contains the Context agent and its imports', () => {
   const dockerfile = 'runtime/agent/Dockerfile.context';
-  // agent.mjs loads context-agent.mjs dynamically in Context MCP mode.
-  assertClosure(dockerfile, imageFiles(dockerfile), ['/srv/agent/agent.mjs', '/srv/agent/context-agent.mjs']);
+  // agent.mjs loads both turn modules dynamically in Context MCP mode.
+  assertClosure(dockerfile, imageFiles(dockerfile), ['/srv/agent/agent.mjs', '/srv/agent/context-agent.mjs',
+    '/srv/agent/semantic-agent.mjs']);
 });
 
 test('the standalone agent image contains its entry point and imports', () => {

@@ -101,7 +101,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     if (!catalog.domains.some(domain => domain.id === domainId)) throw new Error('Semantic domain is not in the catalog');
   }
   const store = dependencies.store ?? createS3Store({ bucket, prefix: 'semantic', initialState });
-  const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri,
+  const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri, verifyQuery,
     now = () => new Date(), schedule = task => { task().catch(() => {}); } } = dependencies;
 
   const read = async domainId => (await store.load(domainScope(domainId))).state;
@@ -220,6 +220,23 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     }
   }
 
+  // Compiles every verified query with Athena before a reviewer can approve the revision.
+  async function verifyQueries(domainId, revision) {
+    if (!verifyQuery) return;
+    const model = await getModel(domainId, revision);
+    const errors = [];
+    for (const query of model.verifiedQueries ?? []) {
+      try {
+        await verifyQuery(query.sql, model);
+      } catch (error) {
+        const code = error instanceof SageError ? error.code : 'SQL_FAILED';
+        errors.push(`verified query ${query.id}: ${code}${error?.detail ? ' ' + error.detail : ''}`
+          + (error?.tables ? ' ' + error.tables.join(', ') : ''));
+      }
+    }
+    if (errors.length) throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'), { details: errors });
+  }
+
   async function approveGraph(domainId, revision) {
     if (!graphStore) return null;
     const model = await getModel(domainId, revision);
@@ -313,6 +330,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       };
       const first = check(await read(domainId));
       if (first.previous) return first.previous;
+      if (decision === 'approve') await verifyQueries(domainId, revision);
       const graph = decision === 'approve' ? await approveGraph(domainId, revision) : null;
       return update(domainId, state => {
         const { previous } = check(state);

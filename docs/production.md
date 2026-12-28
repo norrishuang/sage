@@ -32,7 +32,7 @@ npm run deploy -- .sage-local/production.json
 | `inventorySnapshots`、`qualificationSnapshots` | 已计划的业务快照 ID 和毫秒精度 UTC ISO 8601 时点。每组第一条为默认快照。发布库存与供应数据使用相同的库存快照 ID 和时点。 |
 | `scopeValues`、`domains` | 可选。客户自有业务域及其行级范围取值，例如区域 `NORTH`。`domains[].scopes` 只能引用 `scopeValues` 中的取值，`replenishment` 与 `EAST` 由演示数据保留。 |
 | `oidc.roles` 授权对象 | 角色名字符串授予演示域 `replenishment / EAST`。授予自有业务域时写成 `{ "role": "editor", "domainId": "sales", "scopes": ["NORTH"] }`。 |
-| `semantic` | 可选。`domains[]` 为每个业务域列出要扫描的 Glue 数据库（`databases`）和行级范围列（`scopes`，例如 `{ "id": "region", "label": "区域", "column": "region_code" }`）。未在 Lake Formation 注册的表数据位置写入 `dataLocations`（S3 桶或前缀 ARN）。`model` 可指定兼容 OpenAI 接口的模型和 `baseUrl`，省略时沿用 `deepSeek`。省略整个 `semantic` 时扫描演示数据库。 |
+| `semantic` | 可选。`domains[]` 为每个业务域列出要扫描的 Glue 数据库（`databases`）和行级范围列（`scopes`，例如 `{ "id": "region", "label": "区域", "column": "region_code" }`）。未在 Lake Formation 注册的表数据位置写入 `dataLocations`（S3 桶或前缀 ARN）。`model` 可指定兼容 OpenAI 接口的模型和 `baseUrl`，省略时沿用 `deepSeek`。`answerWithModel` 为 `true` 时允许 Playground 把查询结果行发送给模型组织回答，默认关闭。省略整个 `semantic` 时扫描演示数据库。 |
 
 `npm run deploy` 核对 AWS 调用账号，生成一次 cloud assembly，从同一产物执行 diff 与部署。终端会打印产物目录，保留对应源版本、配置和镜像摘要用于追踪和回退。也可用 `npm run diff -- .sage-local/production.json` 单独审查变更。所有业务栈使用 CloudFormation 删除保护，初始化参数和主体映射是部署配置，VocBench 密码在 ECS 任务内解析。
 
@@ -71,7 +71,7 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 1. 编辑者在工作台「语义模型」页选择数据库并发起扫描。服务读取 Glue 表结构，用 Athena 对每张表最多抽样 10,000 行统计非空数、近似去重数，并对低基数且非敏感命名的列取样例值。
 2. 配置模型后，服务把表结构、统计值和允许的样例值发送给模型，生成概念、关系、指标、已验证查询和业务描述。可在扫描时关闭“向模型发送样例值”。按组织的数据出境规则确认模型端点与发送内容。模型输出逐项校验，无效内容会被丢弃并记入扫描报告。
 3. 扫描结果成为草稿。来源标记为 `scan` 或 `llm` 的内容需人工确认；编辑者修改或确认的内容标记为 `human`，后续重新扫描不会覆盖。
-4. 编辑者提交草稿，由另一名审核者批准。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，图 IRI 为 `<vocbenchBaseIri>/<domainId>/semantic/<revision>`。发布对语义修订的引用随 P2 的 MCP 改造接入。
+4. 编辑者提交草稿，由另一名审核者批准。批准前服务用 Athena `EXPLAIN` 编译每条已验证查询，任一失败即拒绝批准并列出原因。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，图 IRI 为 `<vocbenchBaseIri>/<domainId>/semantic/<revision>`，并立即成为该业务域 MCP 工具与 Playground 使用的上下文。切回旧修订时，由编辑者采用旧修订为草稿并重新走审批。
 
 ## Playground 与 MCP 接入
 

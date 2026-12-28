@@ -278,6 +278,7 @@ export class SageRuntime extends cdk.Stack {
             'runtime/*', '!runtime/agent', '!runtime/workbench',
             'runtime/agent/*', '!runtime/agent/Dockerfile.context', '!runtime/agent/package.json',
             '!runtime/agent/package-lock.json', '!runtime/agent/agent.mjs', '!runtime/agent/context-agent.mjs',
+            '!runtime/agent/semantic-agent.mjs',
             '!runtime/agent/governed.mjs', '!runtime/agent/index.html', '!runtime/agent/queries',
             '!runtime/agent/expedited-replenishment-sop.txt',
             'runtime/workbench/*', '!runtime/workbench/ask', 'runtime/workbench/ask/*', '!runtime/workbench/ask/result.mjs',

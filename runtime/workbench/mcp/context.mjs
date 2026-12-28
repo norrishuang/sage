@@ -46,7 +46,7 @@ export function contextFor(manifest) {
   };
 }
 
-export function configureContext({ pin, authorize, t8, querySql, audit }) {
+export function configureContext({ pin, authorize, t8, querySql, audit, extend = () => {} }) {
   async function getRelease(input) {
     const { domainId, plant } = scopeSchema.parse({ domainId: input.domainId, plant: input.plant });
     const domain = authorize(domainId, plant);
@@ -107,6 +107,8 @@ export function configureContext({ pin, authorize, t8, querySql, audit }) {
           snapshotId: manifest.scope.snapshotId, dataAsOf: manifest.scope.dataAsOf };
       }));
 
+      // Semantic-model tools (list_domains, search_context, describe_table, execute_sql).
+      extend(server);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       try {
         await server.connect(transport);

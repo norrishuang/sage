@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
 
+// These turns call Context MCP as the user and return evidence as well as the rendered answer.
+const contextActions = ['context-turn', 'semantic-turn'];
+
 export function configureAgentCore(env, client) {
   const { SAGE_AGENTCORE_ARN: arn, SAGE_AGENTCORE_QUALIFIER: qualifier, AWS_REGION: region } = env;
   if (!/^cn-(?:north|northwest)-1$/.test(region ?? '') || !/^WEB$/.test(qualifier ?? '')
@@ -13,15 +16,14 @@ export function configureAgentCore(env, client) {
       agentRuntimeArn: arn, qualifier, runtimeSessionId: randomUUID(), contentType: 'application/json',
       accept: 'application/json', payload: Buffer.from(JSON.stringify({ protocol: 'sage-t9', ...payload }))
     });
-    if (payload.action === 'context-turn' && authorization) {
+    if (contextActions.includes(payload.action) && authorization) {
       command.middlewareStack.add(next => args => {
         args.request.headers['X-Amzn-Bedrock-AgentCore-Runtime-Custom-SageAuthorization'] = authorization;
         return next(args);
       }, { name: 'forwardSageAuthorization', step: 'build' });
     }
     const output = await client.send(command, { abortSignal: AbortSignal.timeout(authorization ? 105_000 : 30_000) });
-    // Context turns carry citations as well as the rendered answer.
-    const responseLimit = payload.action === 'context-turn' ? 512 * 1024 : 64 * 1024;
+    const responseLimit = contextActions.includes(payload.action) ? 512 * 1024 : 64 * 1024;
     const chunks = [];
     let bytes = 0;
     for await (const chunk of output.response) {
