@@ -11,6 +11,7 @@ import { overviewTab } from './context-overview.mjs';
 import { releasesTab } from './context-releases.mjs';
 import { ontologyTab } from './context-ontology.mjs';
 import { modelTab, semanticAccess, semanticState } from './semantic.mjs';
+import { evaluationsSection } from './context-evaluations.mjs';
 
 const idPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const canReadModel = member => Boolean(member && allowedDomains([member], 'semantic').length);
@@ -186,7 +187,9 @@ export async function contextPage({ id, tab }, identity, admin, actionsFor, { re
       semantic: readSemantic(member, actions) }),
     sources: () => sourcesTab(catalog, record, admin, { platformAdmin: capabilities?.platformAdmin === true }),
     documents: () => documentsTab(semanticAccess(member).edit, actions),
-    model: () => modelTab(member, actions, revision, { pollMs }),
+    // Standard questions sit on this tab until the 质量 tab (#21) takes them.
+    model: async () => [await modelTab(member, actions, revision, { pollMs }),
+      !revision && await evaluationsSection(context, actions, { pollMs })],
     ontology: () => ontologyTab(member, actions),
     releases: () => releasesTab(member, identity, actions),
     access: () => accessTab(catalog, record, admin),

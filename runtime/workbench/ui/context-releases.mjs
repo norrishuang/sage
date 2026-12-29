@@ -17,7 +17,7 @@ const currentStates = { approved: ['已生效', 'access-ready'], review: ['待�
 const decisions = { approve: ['已批准', 'access-ready'], reject: ['已退回', 'access-blocked'], withdrawn: ['已撤回', 'access-static'] };
 const kinds = {
   context: 'Context', scopes: '行级权限维度', sources: '数据表', concepts: '概念', relationships: '关系', metrics: '指标',
-  verifiedQueries: '已验证查询', documents: '文档', rules: '业务规则'
+  verifiedQueries: '已验证查询', documents: '文档', rules: '业务规则', evaluations: '标准问题'
 };
 const parts = { columns: '列', properties: '属性', sections: '章节' };
 const conflict = '重新加载会放弃此处填写的内容。';

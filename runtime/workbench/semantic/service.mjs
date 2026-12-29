@@ -20,6 +20,9 @@ const scanLimit = 20;
 const trialLimit = 100;
 const changeLimit = 50;
 const ruleRunLimit = 50;
+const evaluationRunLimit = 50;
+// A run that has not finished by then was lost with its task.
+export const evaluationStaleMs = 60 * 60 * 1000;
 // The S3 state store is keyed by domain and plant. The semantic model is domain-wide.
 const domainScope = domainId => ({ domainId, plant: 'domain' });
 
@@ -35,7 +38,10 @@ export const semanticFields = {
   'semantic.review': ['operationId', 'revision', 'decision', 'reason'],
   'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions'],
   'semantic.rules.run': ['revision', 'ruleIds'],
-  'semantic.rules.dryRun': ['revision']
+  'semantic.rules.dryRun': ['revision'],
+  'semantic.evaluations.run': ['revision', 'evaluationIds'],
+  'semantic.evaluations.runOne': ['revision'],
+  'semantic.evaluations.generate': ['operationId', 'expectedVersion', 'verifiedQuery', 'id']
 };
 
 const sortKeys = value => Array.isArray(value) ? value.map(sortKeys)
@@ -134,9 +140,11 @@ export function overlayHuman(fresh, current) {
       reference: { ...rule.params.reference, source: sourceIds.get(rule.params.reference.source) ?? rule.params.reference.source } } }
       : remap(rule)), current.rules),
     // Documents are registered by people (SOPs and glossaries), so the current set always wins.
-    documents: current.documents?.length ? current.documents : fresh.documents
+    documents: current.documents?.length ? current.documents : fresh.documents,
+    // Scans never write standard questions, so the current ones always stay.
+    evaluations: current.evaluations
   };
-  for (const key of ['scopes', 'relationships', 'metrics', 'verifiedQueries', 'documents', 'rules']) {
+  for (const key of ['scopes', 'relationships', 'metrics', 'verifiedQueries', 'documents', 'rules', 'evaluations']) {
     if (!model[key]?.length) delete model[key];
   }
   if (!checkSemanticModel(model).length) return model;
@@ -528,6 +536,42 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     return { ...run, results: JSON.parse(await store.getArtifact(domainScope(domainId), 'rule-run', run.results)) };
   }
 
+  // Evaluation runs are recorded when they start and again when they finish, with their results in an artifact.
+  // exclusive: refuse the run while another one of the Context is still running.
+  async function recordEvaluationRun(domainId, { results, ...summary }, { exclusive = false } = {}) {
+    let digest;
+    if (results) {
+      const text = canonicalJson(results);
+      digest = createHash('sha256').update(text).digest('hex');
+      await store.putArtifact(domainScope(domainId), 'evaluation-run', digest, text);
+    }
+    const run = { ...summary, ...(digest ? { results: digest } : {}) };
+    await update(domainId, state => {
+      const runs = state.evaluationRuns ?? [];
+      const at = now().getTime();
+      if (exclusive && runs.some(item => item.id !== run.id && item.status === 'running'
+        && at - Date.parse(item.at) < evaluationStaleMs)) fail('EVALUATION_BUSY');
+      const index = runs.findIndex(item => item.id === run.id);
+      state.evaluationRuns = (index < 0 ? [...runs, run] : runs.with(index, run)).slice(-evaluationRunLimit);
+      return state;
+    });
+    return run;
+  }
+
+  async function evaluationRuns(domainId) {
+    await resolve(domainId);
+    const at = now().getTime();
+    return ((await read(domainId)).evaluationRuns ?? []).map(run => run.status === 'running'
+      && at - Date.parse(run.at) >= evaluationStaleMs ? { ...run, status: 'failed', errorCode: 'EVALUATION_ABANDONED' } : run).toReversed();
+  }
+
+  async function evaluationRun(domainId, id) {
+    const run = (await evaluationRuns(domainId)).find(item => item.id === id);
+    if (!run) fail('NOT_FOUND');
+    return { ...run, results: run.results
+      ? JSON.parse(await store.getArtifact(domainScope(domainId), 'evaluation-run', run.results)) : [] };
+  }
+
   async function trials(domainId) {
     await resolve(domainId);
     const { trials: recorded = {}, draft, review, approved } = await read(domainId);
@@ -796,6 +840,9 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     recordRuleRun,
     ruleRuns,
     ruleRun,
+    recordEvaluationRun,
+    evaluationRuns,
+    evaluationRun,
     // Every scope value of the Context now, for rule samples.
     plants: async domainId => (await resolve(domainId)).domain.plants ?? [],
     approved: async domainId => {
