@@ -96,7 +96,7 @@ function tokenize(sql) {
   return depth ? { error: 'unbalanced parentheses' } : { tokens };
 }
 
-function checkQuerySql(sql, declared) {
+export function checkQuerySql(sql, declared) {
   const { tokens, error } = tokenize(sql);
   if (error) return [error];
   const lower = tokens.map(token => token.toLowerCase());
@@ -206,7 +206,7 @@ const locked = element => (confirmed(element) ? true : undefined);
 const columnOrigin = (column, source) => column.origin ?? source.origin;
 const isPrivate = column => ['confidential', 'restricted'].includes(column.sensitivity);
 
-function describeBatch(model, batch, documents, shareSampleValues) {
+export function describeBatch(model, batch, documents, shareSampleValues) {
   const inBatch = new Set(batch.map(source => source.id));
   const concepts = model.concepts.filter(concept => inBatch.has(concept.source));
   const conceptIds = new Set(concepts.map(concept => concept.id));

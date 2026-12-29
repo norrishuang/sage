@@ -58,6 +58,7 @@ const messages = {
   RECONCILIATION_FAILED: [409, 'Cube 汇总与 Ontop 明细未能在同一快照对账。'],
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   SCAN_BUSY: [409, '该 Context 已有扫描正在运行，请稍后查询。'],
+  RULE_INFERENCE_BUSY: [409, '该 Context 已有规则推断正在运行，请稍后查询。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
   ONTOLOGY_INVALID: [422, '本体文件或映射无法解析，请按 details 修改后重试。'],
   ONTOLOGY_OPS_INVALID: [422, '本体编辑操作未通过校验，未做任何修改。请按 details 修改后重试。'],
@@ -169,7 +170,8 @@ const semanticRoutes = [
   route('POST', 'semantic/rules/run', 'ontologies.write', 'semantic.rules.run'),
   route('POST', 'semantic/rules/:rule/dry-run', 'ontologies.write', 'semantic.rules.dryRun'),
   route('GET', 'semantic/rules/runs', 'ontologies.read', 'semantic.rules.runs'),
-  route('GET', 'semantic/rules/runs/:run', 'ontologies.read', 'semantic.rules.runDetail')
+  route('GET', 'semantic/rules/runs/:run', 'ontologies.read', 'semantic.rules.runDetail'),
+  route('POST', 'semantic/rules/infer', 'ontologies.write', 'semantic.inferRules')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
   .replace(':rule', '([a-z][A-Za-z0-9]{0,63})').replace(':run', '([a-f0-9-]{36})')
   .replace(':scan', '([a-f0-9-]{36})').replace(':change', '([a-f0-9]{64})')
@@ -664,7 +666,8 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         }
         const result = await semantic.handle({ action, domainId, resourceId, query, actor: { issuer, subject }, payload });
         trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision ?? result.to,
-          scanId: result.scan?.id, version: result.version, ...(result.counts ? { import: result.counts } : {}) };
+          scanId: result.scan?.id, version: result.version, ...(result.counts ? { import: result.counts } : {}),
+          ...(result.inference ? { inferenceId: result.inference.id } : {}) };
         if (action === 'semantic.ontology.export') {
           res.writeHead(200, { 'content-type': 'text/turtle; charset=utf-8',
             'content-disposition': `attachment; filename="${domainId}-${result.revision.slice(0, 12)}.ttl"` });

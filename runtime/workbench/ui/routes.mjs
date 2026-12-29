@@ -23,13 +23,14 @@ export const contextTabs = {
   model: { label: '语义模型', module: 'semantic' },
   ontology: { label: '本体', module: 'semantic' },
   releases: { label: '发布', module: 'semantic' },
+  quality: { label: '质量', module: 'semantic' },
   access: { label: '访问控制', admin: true },
   ask: { label: '试问', module: 'playground' },
   settings: { label: '设置', admin: true }
 };
 
 const topRoute = /^\/(contexts|playground|settings)\/?$/;
-const contextRoute = /^\/contexts\/([a-z0-9][a-z0-9-]{0,63})(?:\/(sources|documents|model|ontology|releases|access|ask|settings))?\/?$/;
+const contextRoute = /^\/contexts\/([a-z0-9][a-z0-9-]{0,63})(?:\/(sources|documents|model|ontology|releases|quality|access|ask|settings))?\/?$/;
 const moduleRoute = /^\/(sources|ontologies|metrics|validation|releases)\/?$/;
 const detailRoute = /^\/(sources|ontologies|validation|releases)\/([a-z0-9.-]{1,128})\/?$/;
 const metricRoute = /^\/metrics\/([a-z0-9][a-z0-9._-]{0,127})\/?$/;

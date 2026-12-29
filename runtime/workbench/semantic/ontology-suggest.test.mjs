@@ -210,3 +210,10 @@ test('without a chat model, suggestions are not available', async () => {
   await assert.rejects(call('semantic.ontology.suggest', { operationId: 's', expectedVersion: 1, intent: 'x' }), { code: 'NOT_IMPLEMENTED' });
   assert.deepEqual((await call('semantic.ontology.suggestions')).suggestions, []);
 });
+
+test('a suggestion cannot change business rules', () => {
+  const [item] = checkItems(demo(), [{ op: { op: 'deleteRule', id: 'anything' }, reason: 'x' }]);
+  assert.equal(item.valid, false);
+  assert.match(item.errors[0], /op must be one of/);
+  assert.doesNotMatch(item.errors[0], /Rule/);
+});

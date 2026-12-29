@@ -12,6 +12,10 @@
 import { randomUUID } from 'node:crypto';
 import { fail, SageError } from '../errors.mjs';
 import { applyOperations, operationSchemas } from './ontology-ops.mjs';
+import { ruleOperationSchemas } from './rule-ops.mjs';
+
+// Suggestions change the concept layer only. Business rules are proposed by rule inference, which checks them on the data.
+const suggestionSchemas = Object.fromEntries(Object.entries(operationSchemas).filter(([name]) => !Object.hasOwn(ruleOperationSchemas, name)));
 
 export const itemLimit = 50;
 const suggestionLimit = 20;
@@ -86,7 +90,7 @@ export function conceptLayer(model) {
 
 export function suggestionPrompt(model, intent) {
   return { system: systemPrompt, user: JSON.stringify({ intent, model: conceptLayer(model),
-    documents: relevantSections(model, intent), operations: operationSchemas }) };
+    documents: relevantSections(model, intent), operations: suggestionSchemas }) };
 }
 
 // --- Checks ---
@@ -97,6 +101,9 @@ export function checkItems(model, items) {
   let working = model;
   return items.map((item, index) => {
     const { op, reason } = item;
+    if (!Object.hasOwn(suggestionSchemas, op?.op ?? '')) {
+      return compact({ index, op, reason, valid: false, errors: [`/op must be one of ${Object.keys(suggestionSchemas).join(', ')}`] });
+    }
     try {
       const result = applyOperations(working, [op]);
       working = result.model;

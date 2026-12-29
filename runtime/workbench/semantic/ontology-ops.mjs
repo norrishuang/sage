@@ -29,6 +29,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { fail, SageError } from '../errors.mjs';
 import { checkSemanticModel } from './model.mjs';
+import { ruleOperations, ruleOperationSchemas } from './rule-ops.mjs';
 
 const { $defs } = JSON.parse(readFileSync(new URL('./model.schema.json', import.meta.url), 'utf8'));
 export const operationLimit = 100;
@@ -68,7 +69,8 @@ export const operationSchemas = {
     description: nullable(def('longText')), synonyms: nullable(def('terms')) }, ['concept', 'id', 'column']),
   unmapProperty: operation('unmapProperty', { concept: def('conceptId'), id: def('camelId') }, ['concept', 'id']),
   addSynonym: operation('addSynonym', { target, synonym }, ['target', 'synonym']),
-  removeSynonym: operation('removeSynonym', { target, synonym }, ['target', 'synonym'])
+  removeSynonym: operation('removeSynonym', { target, synonym }, ['target', 'synonym']),
+  ...ruleOperationSchemas
 };
 // The request body field "ops".
 export const operationListSchema = { type: 'array', minItems: 1, maxItems: operationLimit,
@@ -405,7 +407,9 @@ const apply = {
     without(item, 'synonyms', entry => entry !== term);
     touch(owner);
     return `移除 ${name} 的同义词「${term}」`;
-  }
+  },
+  // Business rules: addRule, updateRule, deleteRule and setRuleStatus.
+  ...ruleOperations({ reject, assign, touch })
 };
 
 // Applies ops in order to a copy of model. Returns the new model with one summary line per operation and warnings

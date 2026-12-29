@@ -9,11 +9,11 @@ import { notConnected, semanticAccess, semanticState, statusPanel, submitPanel }
 export const semanticEvents = {
   'draft.scan': '扫描生成草稿', 'draft.edit': '编辑草稿', 'draft.import': '导入草稿', 'draft.adopt': '采用修订为草稿',
   'review.submitted': '提交审核', 'review.withdrawn': '审核已撤回', 'review.approve': '批准', 'review.reject': '退回',
-  'review.failed': '批准未通过检查', 'bootstrap.demo': '安装演示模型',
+  'review.failed': '批准未通过检查', 'bootstrap.demo': '安装演示模型', 'draft.rules': '规则推断生成草稿',
   'suggestion.created': '生成 AI 修改建议', 'suggestion.applied': '应用 AI 修改建议', 'suggestion.discarded': '丢弃 AI 修改建议'
 };
 const origins = { scan: '扫描', edit: '编辑', import: '导入', adopt: '采用', bootstrap: '演示模型', ops: '本体编辑', undo: '撤销',
-  redo: '重做' };
+  redo: '重做', rules: '规则推断' };
 const currentStates = { approved: ['已生效', 'access-ready'], review: ['待审核', 'access-warning'], draft: ['草稿', 'access-static'] };
 const decisions = { approve: ['已批准', 'access-ready'], reject: ['已退回', 'access-blocked'], withdrawn: ['已撤回', 'access-static'] };
 const kinds = {

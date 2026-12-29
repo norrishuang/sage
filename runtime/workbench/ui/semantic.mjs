@@ -127,7 +127,9 @@ function scanSummary(scan) {
         ? induction.model + '；未完成（' + induction.errorCode + '），已保存扫描结果，可稍后重新扫描' : induction ? [
         induction.model, '采纳 ' + (Object.entries(induction.accepted ?? {})
           .map(([kind, count]) => (inductionKinds[kind] ?? kind) + ' ' + count).join('、') || '0'),
-        '丢弃 ' + induction.dropped, induction.repaired && '已修复一次'].filter(Boolean).join('；') : '未运行')]
+        '丢弃 ' + induction.dropped, induction.repaired && '已修复一次'].filter(Boolean).join('；') : '未运行')],
+      ['规则推断', Boolean(induction?.rules) && (induction.rules.errorCode ? '未完成（' + induction.rules.errorCode + '）'
+        : '待定规则 ' + induction.rules.accepted + '，丢弃 ' + induction.rules.dropped + '。可在「质量」页查看和启用')]
     ].filter(([, value]) => value !== false)),
     scan.status === 'failed' && el('p', { role: 'alert' }, scanErrors[scan.errorCode] ?? '扫描未能完成。', ' ', code(scan.errorCode)),
     scan.truncated && el('p', { class: 'semantic-pending' }, '表数量超过单次扫描上限，部分表未检查。请缩小范围后分次扫描。'),

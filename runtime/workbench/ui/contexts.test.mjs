@@ -215,7 +215,7 @@ test('the detail page shows permitted tabs only and refuses the others', async t
   const tabs = page => page.all(node => node.attributes['aria-label'] === 'Context 内容')[0].all('a').map(node => node.textContent);
   const admin = await openTab(t, 'overview', { contexts: [member()], respond: call => call.path === 'contexts/ecommerce/semantic'
     ? [200, semantic({ approved: { revision: revisions.approved, approvedAt: at } })] : null });
-  assert.deepEqual(tabs(admin.page), ['概览', '数据源', '文档', '语义模型', '本体', '发布', '访问控制', '试问', '设置']);
+  assert.deepEqual(tabs(admin.page), ['概览', '数据源', '文档', '语义模型', '本体', '发布', '质量', '访问控制', '试问', '设置']);
   assert.match(admin.page.textContent, /线上订单与 GMV/);
   assert.match(admin.page.textContent, /cccccccccccc/);
   assert.equal(admin.page.all('h1')[0].textContent, '电商');
@@ -224,7 +224,7 @@ test('the detail page shows permitted tabs only and refuses the others', async t
   assert.deepEqual(tabs(planner.page), ['概览', '试问']);
   assert.equal(planner.calls.length, 0);
   assert.doesNotMatch(planner.page.textContent, /修订状态|最近活动/);
-  for (const tab of ['sources', 'model', 'access', 'settings']) {
+  for (const tab of ['sources', 'model', 'quality', 'access', 'settings']) {
     await assert.rejects(openTab(t, tab, { subject: 'planner-east', admin: false, contexts: [member('planner')] }), { code: 'FORBIDDEN' });
   }
   await assert.rejects(openTab(t, 'overview', { id: 'other', admin: false, contexts: [member('planner')] }), { code: 'FORBIDDEN' });
@@ -235,7 +235,7 @@ test('the detail page shows permitted tabs only and refuses the others', async t
   assert.match(outsider.page.textContent, /当前身份在此 Context 中没有角色/);
   const failing = await openTab(t, 'ontology', { contexts: [member()], respond: call =>
     call.path.endsWith('/semantic') ? [503, { error: { code: 'TOOL_UNAVAILABLE' } }] : null });
-  assert.equal(tabs(failing.page).length, 9);
+  assert.equal(tabs(failing.page).length, 10);
   assert.match(failing.page.textContent, /暂时无法读取业务数据/);
 });
 
