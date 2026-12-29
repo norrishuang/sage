@@ -59,6 +59,8 @@ const messages = {
   SCAN_BUSY: [409, '该 Context 已有扫描正在运行，请稍后查询。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
   ONTOLOGY_INVALID: [422, '本体文件或映射无法解析，请按 details 修改后重试。'],
+  ONTOLOGY_OPS_INVALID: [422, '本体编辑操作未通过校验，未做任何修改。请按 details 修改后重试。'],
+  ONTOLOGY_HISTORY_EMPTY: [409, '当前草稿没有可撤销或重做的本体编辑。'],
   ONTOLOGY_FORMAT_UNSUPPORTED: [422, '目前只支持导入 Turtle（.ttl）格式的本体，请转换后重试。'],
   ACCESS_SYNC_FAILED: [409, 'Lake Formation 权限同步未完成，修订未批准。请按 details 处理后重新批准。'],
   NO_DRAFT: [409, '该 Context 尚无草稿修订。'],
@@ -90,7 +92,7 @@ const messages = {
   GLUE_UNAVAILABLE: [503, '当前无法读取 Glue 数据目录或 Lake Formation 权限，请稍后重试。'],
   INTERNAL_ERROR: [500, '请求未能完成。']
 };
-const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ONTOLOGY_INVALID', 'ONTOLOGY_FORMAT_UNSUPPORTED', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID',
+const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ONTOLOGY_INVALID', 'ONTOLOGY_OPS_INVALID', 'ONTOLOGY_FORMAT_UNSUPPORTED', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID',
   'ACCESS_AMBIGUOUS', ...Object.keys(messages).filter(code => code.startsWith('SQL_'))];
 // The T4-T8 replenishment pipeline. A lightweight deployment hides these modules and their routes.
 const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
@@ -130,6 +132,11 @@ const semanticRoutes = [
   route('GET', 'semantic/revisions/:revision', 'ontologies.read', 'semantic.revision'),
   route('GET', 'semantic/revisions/:revision/ontology[.]ttl', 'ontologies.read', 'semantic.ontology.export'),
   route('POST', 'semantic/ontology/import', 'ontologies.write', 'semantic.ontology.import'),
+  route('POST', 'semantic/ontology/ops', 'ontologies.write', 'semantic.ontology.ops'),
+  route('POST', 'semantic/ontology/undo', 'ontologies.write', 'semantic.ontology.undo'),
+  route('POST', 'semantic/ontology/redo', 'ontologies.write', 'semantic.ontology.redo'),
+  route('GET', 'semantic/ontology/history', 'ontologies.read', 'semantic.ontology.history'),
+  route('GET', 'semantic/ontology/history/:change', 'ontologies.read', 'semantic.ontology.change'),
   route('GET', 'semantic/scans/:scan', 'ontologies.read', 'semantic.scan.detail'),
   route('POST', 'semantic/scans', 'ontologies.write', 'semantic.scan'),
   route('PUT', 'semantic/draft', 'ontologies.write', 'semantic.draft'),
@@ -139,7 +146,7 @@ const semanticRoutes = [
   route('POST', 'semantic/trial', 'ontologies.write', 'semantic.trial'),
   route('GET', 'semantic/trials', 'ontologies.read', 'semantic.trials')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
-  .replace(':scan', '([a-f0-9-]{36})') + '$') }));
+  .replace(':scan', '([a-f0-9-]{36})').replace(':change', '([a-f0-9]{64})') + '$') }));
 // The only API path that takes a query string: from (optional) and to, each one revision given once.
 const diffPath = /^\/v1\/contexts\/[a-z0-9.-]+\/semantic\/diff$/;
 function readDiffQuery(params) {
@@ -607,7 +614,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         const query = action === 'semantic.diff' ? readDiffQuery(url.searchParams) : undefined;
         const fields = semanticFields[action];
         const payload = fields ? await readBody(req, fields, ['semantic.draft', 'semantic.ontology.import'].includes(action) ? 1024 * 1024
-          : action === 'semantic.trial' ? 64 * 1024 : MAX_BODY) : undefined;
+          : action === 'semantic.trial' ? 64 * 1024 : action === 'semantic.ontology.ops' ? 256 * 1024 : MAX_BODY) : undefined;
         trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
           ? payload.operationId : undefined;
         if (action === 'semantic.trials') return { contextId: domainId, ...await trials.list({ domainId, grants }) };

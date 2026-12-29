@@ -11,7 +11,8 @@ export const semanticEvents = {
   'review.submitted': '提交审核', 'review.withdrawn': '审核已撤回', 'review.approve': '批准', 'review.reject': '退回',
   'review.failed': '批准未通过检查', 'bootstrap.demo': '安装演示模型'
 };
-const origins = { scan: '扫描', edit: '编辑', import: '导入', adopt: '采用', bootstrap: '演示模型' };
+const origins = { scan: '扫描', edit: '编辑', import: '导入', adopt: '采用', bootstrap: '演示模型', ops: '本体编辑', undo: '撤销',
+  redo: '重做' };
 const currentStates = { approved: ['已生效', 'access-ready'], review: ['待审核', 'access-warning'], draft: ['草稿', 'access-static'] };
 const decisions = { approve: ['已批准', 'access-ready'], reject: ['已退回', 'access-blocked'], withdrawn: ['已撤回', 'access-static'] };
 const kinds = {

@@ -1564,6 +1564,47 @@ test('ontology import and export follow the roles, the size limit and the draft 
   assert.ok(traces.some(trace => trace.action === 'semantic.ontology.export' && trace.semantic?.revision === revision));
 });
 
+test('ontology edits, undo, redo and history follow the roles and return operation details', async t => {
+  let state = { sequence: 0, version: 0, draft: null, review: null, approved: null, scans: [], history: [], operations: {} };
+  const artifacts = new Map();
+  const store = { load: async () => ({ state: structuredClone(state), etag: String(state.sequence) }),
+    save: async (scope, etag, next) => { state = structuredClone(next); return true; },
+    putArtifact: async (scope, kind, id, value) => { artifacts.set(kind + id, value); return value; },
+    getArtifact: async (scope, kind, id) => artifacts.get(kind + id) ?? null };
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const settings = { ...env, SAGE_SEMANTIC_DOMAINS_JSON: JSON.stringify({ replenishment: { databases: ['sage_demo'] } }) };
+  const { request, traces } = await service(t, { env: settings, semanticDependencies: { store } });
+  const path = '/v1/contexts/replenishment/semantic';
+  await request(path + '/draft', { subject: 'editor-east', method: 'PUT', body: { operationId: 'draft', expectedVersion: 0, model } });
+  const ops = [{ op: 'addSynonym', target: { concept: 'BomEntry' }, synonym: '用料' }];
+  const body = { operationId: 'ops', expectedVersion: 1, ops };
+  const editing = (subject, input = body) => request(path + '/ontology/ops', { subject, body: input });
+  error(await editing(undefined), 401, 'UNAUTHENTICATED');
+  for (const subject of ['planner-east', 'reviewer-east']) error(await editing(subject), 403, 'FORBIDDEN');
+  error(await editing('editor-east', { ...body, extra: 1 }), 400, 'BAD_REQUEST');
+  const bad = await editing('editor-east', { ...body, ops: [{ op: 'deleteConcept', id: 'Nobody' }] });
+  assert.deepEqual([bad.status, bad.data.error.code, bad.data.error.details], [422, 'ONTOLOGY_OPS_INVALID',
+    ['/ops/0 deleteConcept: concept Nobody does not exist']]);
+
+  const edited = await editing('editor-east');
+  assert.deepEqual([edited.status, edited.data.contextId, edited.data.version, edited.data.draft.via, edited.data.change.summary],
+    [200, 'replenishment', 2, 'ops', ['为 BomEntry 添加同义词「用料」']]);
+  assert.ok(traces.some(trace => trace.action === 'semantic.ontology.ops' && trace.semantic?.revision === edited.data.draft.revision));
+  const history = await request(path + '/ontology/history', { subject: 'reviewer-east' });
+  assert.deepEqual([history.status, history.data.undo.map(item => item.change)], [200, [edited.data.change.id]]);
+  const change = await request(path + '/ontology/history/' + edited.data.change.id, { subject: 'reviewer-east' });
+  assert.deepEqual(change.data.change.ops, ops);
+  error(await request(path + '/ontology/history', { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  error(await request(path + '/ontology/history/xyz', { subject: 'reviewer-east' }), 404, 'NOT_FOUND');
+
+  error(await request(path + '/ontology/undo', { subject: 'reviewer-east', body: { operationId: 'u', expectedVersion: 2 } }), 403, 'FORBIDDEN');
+  const undone = await request(path + '/ontology/undo', { subject: 'editor-east', body: { operationId: 'u', expectedVersion: 2 } });
+  assert.deepEqual([undone.status, undone.data.draft.via, undone.data.history], [200, 'undo', { undo: 0, redo: 1 }]);
+  error(await request(path + '/ontology/undo', { subject: 'editor-east', body: { operationId: 'u2', expectedVersion: 3 } }), 409, 'ONTOLOGY_HISTORY_EMPTY');
+  const redone = await request(path + '/ontology/redo', { subject: 'editor-east', body: { operationId: 'r', expectedVersion: 3 } });
+  assert.deepEqual([redone.status, redone.data.draft.revision], [200, edited.data.draft.revision]);
+});
+
 test('approved semantic models answer through AgentCore and MCP, and other domains keep the legacy flow', async t => {
   const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
   const revision = 'c'.repeat(64);

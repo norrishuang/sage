@@ -5,6 +5,7 @@ import { createS3Store } from '../sources/aws.mjs';
 import { fail, SageError } from '../errors.mjs';
 import { checkSemanticModel, confirmed, dropDangling } from './model.mjs';
 import { importOntology } from './ontology-import.mjs';
+import { applyInverse, applyOperations, inverseOf } from './ontology-ops.mjs';
 import { modelToTurtle } from './rdf.mjs';
 import { diffModels, listRevisions } from './revisions.mjs';
 import { guardRevision } from './draft-guard.mjs';
@@ -17,6 +18,7 @@ const scanStaleMs = 30 * 60 * 1000;
 const historyLimit = 200;
 const scanLimit = 20;
 const trialLimit = 100;
+const changeLimit = 50;
 // The S3 state store is keyed by domain and plant. The semantic model is domain-wide.
 const domainScope = domainId => ({ domainId, plant: 'domain' });
 
@@ -25,6 +27,9 @@ export const semanticFields = {
   'semantic.draft': ['operationId', 'expectedVersion', 'model'],
   'semantic.adopt': ['operationId', 'expectedVersion', 'revision'],
   'semantic.ontology.import': ['operationId', 'expectedVersion', 'format', 'text', 'mappings'],
+  'semantic.ontology.ops': ['operationId', 'expectedVersion', 'ops'],
+  'semantic.ontology.undo': ['operationId', 'expectedVersion'],
+  'semantic.ontology.redo': ['operationId', 'expectedVersion'],
   'semantic.submit': ['operationId', 'expectedVersion'],
   'semantic.review': ['operationId', 'revision', 'decision', 'reason'],
   'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions']
@@ -154,6 +159,10 @@ function checkDimension(domain, model) {
   throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'),
     { details: ['/scopes and rowScopes must be absent: the Context has no row-level dimension'] });
 }
+
+// The undo and redo stacks of ontology edits belong to the draft they lead to. Any other draft write ends them.
+const changesOf = (state, revision = state.draft?.revision) => state.ontologyChanges && state.draft
+  && state.ontologyChanges.revision === revision ? state.ontologyChanges : { undo: [], redo: [] };
 
 const initialState = () => ({ sequence: 0, version: 0, draft: null, review: null, approved: null,
   scans: [], history: [], operations: {} });
@@ -590,6 +599,29 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       await store.putArtifact(scope, 'import-report', id, canonicalJson(report));
       return respond(await setDraft(domainId, actor, payload, revision, 'import', { fingerprint, extra: { report: id } }));
     },
+    // Typed ontology edits on the draft, or on the approved revision when there is no draft. A request is one change:
+    // all its operations apply or none. Its record, with the inverse, is an artifact that undo and redo read.
+    async 'semantic.ontology.ops'({ domainId, domain, actor, payload }) {
+      return changeOntology(domainId, domain, actor, payload, 'ops');
+    },
+    async 'semantic.ontology.undo'({ domainId, domain, actor, payload }) {
+      return changeOntology(domainId, domain, actor, payload, 'undo');
+    },
+    async 'semantic.ontology.redo'({ domainId, domain, actor, payload }) {
+      return changeOntology(domainId, domain, actor, payload, 'redo');
+    },
+    async 'semantic.ontology.history'({ domainId }) {
+      const state = await read(domainId);
+      const { undo, redo } = changesOf(state);
+      return { revision: state.draft?.revision ?? null, version: state.version, undo: undo.toReversed(), redo: redo.toReversed() };
+    },
+    async 'semantic.ontology.change'({ domainId, resourceId }) {
+      if (!revisionPattern.test(resourceId ?? '')) fail('NOT_FOUND');
+      const text = await store.getArtifact(domainScope(domainId), 'ontology-change', resourceId, { missing: true });
+      if (!text) fail('NOT_FOUND');
+      const { inverse, ...change } = JSON.parse(text);
+      return { change: { id: resourceId, ...change } };
+    },
     async 'semantic.ontology.export'({ domainId, resourceId }) {
       if (!baseIri) fail('NOT_IMPLEMENTED');
       const model = await getModel(domainId, resourceId);
@@ -648,8 +680,9 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     }
   };
 
+  // record runs in the same state update and returns more fields of the result.
   function setDraft(domainId, actor, payload, revision, via, {
-    fingerprint = canonicalJson({ expectedVersion: payload.expectedVersion, revision }), extra } = {}) {
+    fingerprint = canonicalJson({ expectedVersion: payload.expectedVersion, revision }), extra, record } = {}) {
     return update(domainId, state => {
       const previous = replay(state, payload.operationId, fingerprint);
       if (previous) return previous;
@@ -661,10 +694,61 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       state.review = null;
       state.history.push({ event: 'draft.' + via, revision, actor, at });
       if (via === 'adopt') for (const scan of state.scans) if (scan.revision === revision) scan.adopted = true;
-      const result = { draft: state.draft, version: state.version, ...extra };
+      const result = { draft: state.draft, version: state.version, ...extra, ...record?.(state, at) };
       state.operations[payload.operationId] = { fingerprint, result };
       return result;
     });
+  }
+
+  // Applies ops, or undoes or redoes the latest change, and writes the result as the next draft. The version check
+  // also guards the stacks: they change only together with the draft.
+  async function changeOntology(domainId, domain, actor, payload, via) {
+    const { operationId, expectedVersion, ops } = payload;
+    if (!Number.isSafeInteger(expectedVersion)) fail('BAD_REQUEST');
+    const scope = domainScope(domainId);
+    const fingerprint = modelRevision({ expectedVersion, via, ...(via === 'ops' ? { ops: ops ?? null } : {}) });
+    const respond = async ({ change, ...result }) => {
+      const { inverse, ops: _, ...described } = JSON.parse(await store.getArtifact(scope, 'ontology-change', change));
+      return { ...result, change: { id: change, ...described } };
+    };
+    const state = await read(domainId);
+    const previous = replay(state, operationId, fingerprint);
+    if (previous) return respond(previous);
+    if (expectedVersion !== state.version) fail('REVISION_CONFLICT');
+    const base = state.draft ?? state.approved;
+    if (!base) fail('WORKFLOW_CONFLICT');
+    const model = await getModel(domainId, base.revision);
+    let entry;
+    let change;
+    let next;
+    if (via === 'ops') {
+      const applied = applyOperations(model, ops);
+      next = applied.model;
+      change = { ops, inverse: inverseOf(model, next), summary: applied.summary, warnings: applied.warnings };
+    } else {
+      entry = changesOf(state)[via].at(-1);
+      if (!entry) fail('ONTOLOGY_HISTORY_EMPTY');
+      change = JSON.parse(await store.getArtifact(scope, 'ontology-change', entry.change));
+      next = via === 'undo' ? applyInverse(model, change.inverse) : applyOperations(model, change.ops).model;
+    }
+    checkDimension(domain, next);
+    const revision = await putModel(domainId, next);
+    const id = entry?.change ?? modelRevision(change);
+    if (!entry) await store.putArtifact(scope, 'ontology-change', id, canonicalJson(change));
+    return respond(await setDraft(domainId, actor, payload, revision, via, { fingerprint, record(current, at) {
+      // setDraft has moved the draft on; the stacks still end at the revision the change started from.
+      const { undo, redo } = changesOf(current, base.revision);
+      const [from, to] = via === 'redo' ? [redo, undo] : [undo, redo];
+      if (via === 'ops') {
+        undo.push({ change: id, before: base.revision, after: revision, actor, at, count: ops.length,
+          summary: change.summary.slice(0, 5) });
+        redo.length = 0;
+      } else {
+        to.push(from.pop());
+      }
+      current.ontologyChanges = { revision, undo: undo.slice(-changeLimit), redo: redo.slice(-changeLimit) };
+      return { change: id, history: { undo: current.ontologyChanges.undo.length, redo: current.ontologyChanges.redo.length } };
+    } }));
   }
 
   return {

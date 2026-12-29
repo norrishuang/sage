@@ -110,6 +110,8 @@ const errors = {
   ACCESS_AMBIGUOUS: ['无法确定数据权限', '当前身份属于多个访问组，请联系管理员。'],
   ACCESS_UNAVAILABLE: ['暂时无法取得数据权限', '请稍后重试。如果问题持续，请联系管理员。'],
   ONTOLOGY_INVALID: ['本体文件或映射无法解析', '请按下列提示修改后重新导入。'],
+  ONTOLOGY_OPS_INVALID: ['本体编辑未通过校验', '没有做任何修改。请按下列提示调整后重试。'],
+  ONTOLOGY_HISTORY_EMPTY: ['没有可撤销或重做的编辑', '草稿已被其他方式修改，或编辑历史已用完。'],
   ONTOLOGY_FORMAT_UNSUPPORTED: ['不支持此文件格式', '目前只支持 Turtle（.ttl）。请先转换格式。'],
   RATE_LIMITED: ['请求过于频繁', '请稍等一分钟后重试。'],
   NOT_IMPLEMENTED: ['此功能尚未接入', '请联系业务管理员确认部署状态。'],
