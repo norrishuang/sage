@@ -1,6 +1,6 @@
 // The Context list, and the detail page with its tabs. Tab contents with their own backend live in their own modules.
 import { allowedDomains, contextPath, contextTabs, pagePath, tabAllowed } from './routes.mjs';
-import { el, facts, heading, link, panel, rememberPlants, state, timestamp } from './views.mjs';
+import { el, facts, heading, link, panel, plantName, rememberPlants, roleNames, state, timestamp } from './views.mjs';
 import { invalid, writer } from './writer.mjs';
 import { actor, badge, button, code, confirmation, conflictNote, contextApi, editable, field, hash, joined, muted,
   readOnlyNote, table, terms, textArea, textInput } from './parts.mjs';
@@ -19,7 +19,7 @@ const canReadModel = member => Boolean(member && allowedDomains([member], 'seman
 // A Context can be effective and have newer work at the same time, so each state is shown.
 function statusBadges(semantic) {
   if (!semantic) return '—';
-  if (semantic.error) return muted('暂时无法读取');
+  if (semantic.error) return badge('暂时无法读取', 'access-static');
   const { draft, review, approved } = semantic;
   const items = [approved && badge('已生效', 'access-ready'), review && badge('待审核', 'access-warning'),
     draft && ![approved?.revision, review?.revision].includes(draft.revision) && badge('草稿', 'access-static')].filter(Boolean);
@@ -33,6 +33,25 @@ const sourceCount = ({ record, semantic }) => record?.sources?.length ?? semanti
 const description = ({ member, record }) => record?.description || member?.description;
 const badges = ({ record }) => record && [record.archived && badge('已归档', 'access-blocked'),
   !record.managed && badge('静态 · 只读', 'access-static')];
+
+// The sheet's title block: the Context and its row-level dimension, then the survey state when the reader may see the
+// model: the draft version, the live revision, and on 概览 the metric count and how many tables are modelled.
+function titleBlock(context, semantic, stats = {}) {
+  const { id, name, member, record } = context;
+  const values = member?.plants?.length ? member.plants.map(plantName).join('、') : null;
+  const scope = record ? record.scope ? record.scope.label + (values ? '：' + values : '') : '无' : values;
+  const cell = (label, value, hook) => value !== null && value !== undefined && el('div', { 'data-cell': hook }, el('span', {}, label), el('b', {}, value));
+  const short = revision => revision.slice(0, 8);
+  return el('header', { class: 'title-block' },
+    el('div', { class: 'title-main' }, el('div', { class: 'title-name' }, el('h1', {}, name), el('code', {}, id), record && badges(context)),
+      el('p', {}, record?.description || member?.description || '暂无说明')),
+    el('div', { class: 'title-cells' },
+      semantic && cell('版次', semantic.draft ? '第 ' + semantic.version + ' 版' : '无草稿', 'version'),
+      semantic && cell('生效', semantic.approved ? short(semantic.approved.revision) : '尚未发布', 'live'),
+      cell('指标', stats.metrics, 'metrics'),
+      stats.tables !== undefined && cell('覆盖', stats.modelled + ' / ' + stats.tables + ' 表', 'coverage'),
+      cell('行级权限维度', scope, 'scope')));
+}
 
 async function readSemantic(member, actions) {
   if (!canReadModel(member)) return undefined;
@@ -182,9 +201,11 @@ export async function contextPage({ id, tab }, identity, admin, actionsFor, { re
   if (!tabAllowed(tab, member, capabilities)) throw invalid('FORBIDDEN');
   const context = { id, name: record?.name ?? member.name, member, record };
   const actions = member && actionsFor(member);
+  // The title block and 概览 share one read of the semantic state; stats collects 概览's counts for the block.
+  const loading = readSemantic(member, actions);
+  const stats = {};
   const content = {
-    overview: () => overviewTab(context, { catalog, capabilities, actions, readable: canReadModel(member),
-      semantic: readSemantic(member, actions) }),
+    overview: () => overviewTab(context, { catalog, capabilities, actions, readable: canReadModel(member), semantic: loading, stats }),
     sources: () => sourcesTab(catalog, record, admin, { platformAdmin: capabilities?.platformAdmin === true }),
     documents: () => documentsTab(semanticAccess(member).edit, actions),
     model: () => modelTab(member, actions, revision, { pollMs }),
@@ -195,17 +216,19 @@ export async function contextPage({ id, tab }, identity, admin, actionsFor, { re
     ask: () => ask(member),
     settings: () => settingsTab(catalog, record, admin)
   };
-  const head = [link(pagePath('contexts'), '← Context 列表', 'back'),
-    el('div', { class: 'page-head' }, el('h1', {}, context.name), record && el('div', { class: 'panel-title' }, badges(context))),
-    tabBar(id, tab, member, capabilities)];
+  const head = async () => {
+    const state_ = await loading;
+    return [titleBlock(context, state_?.error ? undefined : state_, stats), tabBar(id, tab, member, capabilities)];
+  };
   try {
     if (contextTabs[tab].admin && !record) throw invalid('NOT_FOUND');
-    return [head, await content[tab]()];
+    const body = await content[tab]();
+    return [await head(), body];
   } catch (error) {
     // A failed tab leaves the others reachable.
     const failing = actions ?? admin;
     if (failing.signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
     const retry = !['FORBIDDEN', 'NOT_FOUND', 'NOT_IMPLEMENTED'].includes(error.code) && (() => failing.refresh());
-    return [head, failing.error(error, retry)];
+    return [await head().catch(() => [titleBlock(context), tabBar(id, tab, member, capabilities)]), failing.error(error, retry)];
   }
 }

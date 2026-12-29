@@ -1,0 +1,556 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-29T14:48:13.901Z",
+  "title": "Design System: SAGE Workbench",
+  "extensions": {
+    "colorMeta": {
+      "paper": {
+        "role": "neutral",
+        "displayName": "Survey Paper",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "#262626",
+          "#454545",
+          "#636363",
+          "#828282",
+          "#a1a1a1",
+          "#bfbfbf",
+          "#dbdbdb",
+          "#f2f2f2"
+        ]
+      },
+      "ice": {
+        "role": "neutral",
+        "displayName": "Ice",
+        "canonical": "#f3f7fa",
+        "tonalRamp": [
+          "#262627",
+          "#444546",
+          "#626465",
+          "#808284",
+          "#9ea1a3",
+          "#bdc0c2",
+          "#d8dcdf",
+          "#eff3f6"
+        ]
+      },
+      "frost": {
+        "role": "neutral",
+        "displayName": "Frost",
+        "canonical": "#e6eef3",
+        "tonalRamp": [
+          "#252627",
+          "#434547",
+          "#616466",
+          "#7e8386",
+          "#9ca2a5",
+          "#bac0c4",
+          "#d5dde1",
+          "#edf3f6"
+        ]
+      },
+      "mist": {
+        "role": "neutral",
+        "displayName": "Mist",
+        "canonical": "#d4e0e8",
+        "tonalRamp": [
+          "#252728",
+          "#424548",
+          "#5f6468",
+          "#7c8388",
+          "#99a2a8",
+          "#b7c1c8",
+          "#d1dde5",
+          "#ecf1f5"
+        ]
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Rule",
+        "canonical": "#c5d4de",
+        "tonalRamp": [
+          "#242729",
+          "#414649",
+          "#5e6569",
+          "#7a848a",
+          "#97a3aa",
+          "#b4c2cb",
+          "#d0dce5",
+          "#ebf0f4"
+        ]
+      },
+      "grey": {
+        "role": "neutral",
+        "displayName": "Survey Grey",
+        "canonical": "#5e7889",
+        "tonalRamp": [
+          "#1f282d",
+          "#384752",
+          "#516776",
+          "#6d8594",
+          "#8ea0ac",
+          "#aebbc4",
+          "#ccd4da",
+          "#e5e9ec"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Muted Ink",
+        "canonical": "#4f6779",
+        "tonalRamp": [
+          "#1e282f",
+          "#374754",
+          "#4f6779",
+          "#6f8391",
+          "#8f9eaa",
+          "#afbac2",
+          "#ccd3d8",
+          "#e4e7ea"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#1b2a36",
+        "tonalRamp": [
+          "#1a2834",
+          "#37454f",
+          "#556069",
+          "#737c84",
+          "#91989e",
+          "#afb4b8",
+          "#cacdd0",
+          "#e0e2e4"
+        ]
+      },
+      "deep": {
+        "role": "primary",
+        "displayName": "Drafting Ink",
+        "canonical": "#24384a",
+        "tonalRamp": [
+          "#1a2835",
+          "#344657",
+          "#526270",
+          "#717e89",
+          "#8f9aa3",
+          "#aeb5bc",
+          "#cacfd3",
+          "#e1e4e6"
+        ]
+      },
+      "deeper": {
+        "role": "primary",
+        "displayName": "Night Ink",
+        "canonical": "#1a2a38",
+        "tonalRamp": [
+          "#192936",
+          "#374551",
+          "#55606b",
+          "#727c85",
+          "#90989f",
+          "#aeb4b9",
+          "#cacdd1",
+          "#e0e2e4"
+        ]
+      },
+      "bar-text": {
+        "role": "neutral",
+        "displayName": "Bar Text",
+        "canonical": "#e4edf2",
+        "tonalRamp": [
+          "#252727",
+          "#434547",
+          "#606466",
+          "#7e8386",
+          "#9ca2a5",
+          "#b9c1c5",
+          "#d4dde1",
+          "#edf3f6"
+        ]
+      },
+      "bar-dim": {
+        "role": "neutral",
+        "displayName": "Bar Dim",
+        "canonical": "#b9cbd7",
+        "tonalRamp": [
+          "#232729",
+          "#40464a",
+          "#5c656b",
+          "#78848c",
+          "#95a3ad",
+          "#b1c2ce",
+          "#d0dce4",
+          "#eaf0f3"
+        ]
+      },
+      "bar-rule": {
+        "role": "neutral",
+        "displayName": "Bar Rule",
+        "canonical": "#3c5468",
+        "tonalRamp": [
+          "#1d2832",
+          "#334859",
+          "#506577",
+          "#6f8190",
+          "#8e9ca8",
+          "#aeb8c0",
+          "#cbd1d7",
+          "#e2e6e9"
+        ]
+      },
+      "lemon": {
+        "role": "secondary",
+        "displayName": "Highlighter Lemon",
+        "canonical": "#f3e14a",
+        "tonalRamp": [
+          "#2b270d",
+          "#4d4717",
+          "#6f6722",
+          "#91862c",
+          "#b3a637",
+          "#d5c541",
+          "#f3e250",
+          "#faf3b7"
+        ]
+      },
+      "lemon-edge": {
+        "role": "secondary",
+        "displayName": "Lemon Edge",
+        "canonical": "#cdb92a",
+        "tonalRamp": [
+          "#2c2809",
+          "#4f4710",
+          "#726717",
+          "#95861f",
+          "#b8a626",
+          "#d4c34a",
+          "#e5db92",
+          "#f3efcd"
+        ]
+      },
+      "lemon-wash": {
+        "role": "secondary",
+        "displayName": "Lemon Wash",
+        "canonical": "#fbf6c6",
+        "tonalRamp": [
+          "#27271f",
+          "#474638",
+          "#666451",
+          "#86836a",
+          "#a6a283",
+          "#c5c19b",
+          "#e2ddb2",
+          "#faf5c5"
+        ]
+      },
+      "ok": {
+        "role": "status",
+        "displayName": "Forest",
+        "canonical": "#2f6f52",
+        "tonalRamp": [
+          "#132d21",
+          "#22503b",
+          "#347256",
+          "#598c75",
+          "#7da593",
+          "#a2bfb2",
+          "#c4d6ce",
+          "#dfe9e4"
+        ]
+      },
+      "ok-wash": {
+        "role": "status",
+        "displayName": "Forest Wash",
+        "canonical": "#e3f0e8",
+        "tonalRamp": [
+          "#252725",
+          "#424643",
+          "#5f6561",
+          "#7d847f",
+          "#9aa39d",
+          "#b7c2bb",
+          "#d2ded7",
+          "#ebf4ee"
+        ]
+      },
+      "warn": {
+        "role": "status",
+        "displayName": "Ochre",
+        "canonical": "#8a5a12",
+        "tonalRamp": [
+          "#382407",
+          "#64410d",
+          "#8d5e18",
+          "#a27b42",
+          "#b6986b",
+          "#cbb595",
+          "#ded0bb",
+          "#ede6db"
+        ]
+      },
+      "warn-wash": {
+        "role": "status",
+        "displayName": "Ochre Wash",
+        "canonical": "#f7eedb",
+        "tonalRamp": [
+          "#282623",
+          "#47453f",
+          "#67635b",
+          "#878277",
+          "#a6a093",
+          "#c6bfb0",
+          "#e3dbc9",
+          "#f9f2e2"
+        ]
+      },
+      "bad": {
+        "role": "status",
+        "displayName": "Rust",
+        "canonical": "#a3442a",
+        "tonalRamp": [
+          "#481e13",
+          "#823621",
+          "#aa5139",
+          "#b9715d",
+          "#c89080",
+          "#d8afa4",
+          "#e6ccc4",
+          "#f1e3df"
+        ]
+      },
+      "bad-wash": {
+        "role": "status",
+        "displayName": "Rust Wash",
+        "canonical": "#f7e5df",
+        "tonalRamp": [
+          "#292625",
+          "#494442",
+          "#6a625f",
+          "#8a807d",
+          "#ab9e9a",
+          "#cbbcb8",
+          "#e9d8d2",
+          "#faefec"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "figure": {
+        "displayName": "Figure",
+        "purpose": "Computed metric values with a muted unit beside them."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Top-level page headings."
+      },
+      "sheet-title": {
+        "displayName": "Sheet Title",
+        "purpose": "Context name in the title block."
+      },
+      "conclusion": {
+        "displayName": "Conclusion",
+        "purpose": "Leading sentence of a Playground answer."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Panel and sheet heads."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Running text; paragraphs at 1.65 and 72ch."
+      },
+      "body-sm": {
+        "displayName": "Body Small",
+        "purpose": "Tables, lists, nav, tabs, buttons."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Table headers, fact labels, title-block cell labels."
+      },
+      "wordmark": {
+        "displayName": "Wordmark",
+        "purpose": "SAGE in the top bar only."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Ids, revision hashes, SQL, error codes."
+      }
+    },
+    "shadows": [
+      {
+        "name": "popover",
+        "value": "0 8px 24px rgb(27 42 54 / 16%)",
+        "purpose": "Account panel dropdown only; the one overlay."
+      },
+      {
+        "name": "focus-halo",
+        "value": "0 0 0 5px #f3e14a",
+        "purpose": "Lemon halo outside the 2px Drafting Ink focus outline (offset 2px)."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control-colour",
+        "value": "background-color .15s ease-out, border-color .15s ease-out",
+        "purpose": "Button hover; removed under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "min-width",
+        "value": "1024px"
+      },
+      {
+        "name": "sheet-stack",
+        "value": "1180px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Drafting Ink fill; the one main action of a panel.",
+      "html": "<button class=\"ds-btn-primary\">处理阻断项</button>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-btn-primary{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:6px 14px;border-radius:4px;font:600 14px/1.2 inherit;font-family:inherit;cursor:pointer;transition:background-color .15s ease-out,border-color .15s ease-out;color:#fff;background:var(--deep);border:1px solid var(--deep);} .ds-btn-primary:hover{background:var(--deeper);} .ds-btn-primary:focus-visible{outline:2px solid var(--deep);outline-offset:2px;box-shadow:0 0 0 5px var(--lemon);} .ds-btn-primary:active{background:var(--deeper);} .ds-btn-primary:disabled{opacity:.55;cursor:not-allowed;}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Outlined paper button for secondary actions.",
+      "html": "<button class=\"ds-btn-secondary\">重新运行门禁检查</button>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-btn-secondary{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:6px 14px;border-radius:4px;font:600 14px/1.2 inherit;font-family:inherit;cursor:pointer;transition:background-color .15s ease-out,border-color .15s ease-out;color:var(--deep);background:var(--paper);border:1px solid var(--grey);} .ds-btn-secondary:hover{background:var(--frost);color:var(--ink);} .ds-btn-secondary:focus-visible{outline:2px solid var(--deep);outline-offset:2px;box-shadow:0 0 0 5px var(--lemon);} .ds-btn-secondary:active{background:var(--frost);} .ds-btn-secondary:disabled{opacity:.55;cursor:not-allowed;}"
+    },
+    {
+      "name": "Destructive Button",
+      "kind": "button",
+      "refersTo": "button-destructive",
+      "description": "Outlined rust; fills solid only on focus or confirm.",
+      "html": "<button class=\"ds-btn-destructive\">归档 Context</button>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-btn-destructive{display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:6px 14px;border-radius:4px;font:600 14px/1.2 inherit;font-family:inherit;cursor:pointer;transition:background-color .15s ease-out,border-color .15s ease-out;color:var(--bad);background:var(--paper);border:1px solid #cfa597;} .ds-btn-destructive:hover{background:var(--bad-wash);} .ds-btn-destructive:focus-visible,.ds-btn-destructive:active{color:#fff;background:var(--bad);border-color:var(--bad);outline:2px solid var(--deep);outline-offset:2px;box-shadow:0 0 0 5px var(--lemon);}"
+    },
+    {
+      "name": "Status Badges",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Tinted status labels, never saturated.",
+      "html": "<span class=\"ds-badges\"><span class=\"ds-badge ds-ok\">已生效</span><span class=\"ds-badge ds-warn\">待审核</span><span class=\"ds-badge ds-bad\">门禁未通过</span><span class=\"ds-badge ds-llm\">LLM 建议</span></span>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-badges{display:flex;gap:6px;flex-wrap:wrap;} .ds-badge{display:inline-block;padding:1px 8px;border-radius:3px;background:var(--frost);color:var(--deep);font-size:12px;font-weight:600;line-height:1.6;border:1px solid transparent;} .ds-ok{background:var(--ok-wash);color:var(--ok);} .ds-warn{background:var(--warn-wash);color:var(--warn);} .ds-bad{background:var(--bad-wash);color:var(--bad);} .ds-llm{background:var(--paper);color:var(--warn);border:1px dashed #c39a52;}"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Paper field with rule border and ink focus plus lemon halo.",
+      "html": "<label class=\"ds-field\">业务问题<input class=\"ds-input\" placeholder=\"输入你的业务问题\"></label>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-field{display:grid;gap:5px;font-size:13px;font-weight:650;} .ds-input{min-height:34px;padding:6px 9px;font:400 15px/1.4 inherit;font-family:inherit;color:var(--ink);background:var(--paper);border:1px solid var(--rule);border-radius:4px;} .ds-input::placeholder{color:var(--muted);} .ds-input:hover{border-color:var(--grey);} .ds-input:focus-visible{border-color:var(--deep);outline:2px solid var(--deep);outline-offset:2px;box-shadow:0 0 0 5px var(--lemon);}"
+    },
+    {
+      "name": "Top Bar Navigation",
+      "kind": "nav",
+      "refersTo": "top-bar",
+      "description": "48px Drafting Ink band; current link underlined in lemon.",
+      "html": "<nav class=\"ds-bar\"><a class=\"ds-brand\" href=\"#\"><svg viewBox=\"0 0 24 24\" width=\"20\" height=\"20\" fill=\"none\" stroke=\"#f3e14a\" stroke-width=\"1.8\"><path d=\"M12 2l10 10-10 10L2 12z\"/><path d=\"M12 7v10M7 12h10\"/></svg><strong>SAGE</strong></a><a href=\"#\" aria-current=\"page\">Context</a><a href=\"#\">Playground</a><a href=\"#\">系统设置</a></nav>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-bar{display:flex;align-items:stretch;gap:4px;height:48px;padding:0 20px;background:var(--deep);} .ds-bar a{display:flex;align-items:center;gap:8px;padding:0 12px;color:#b9cbd7;text-decoration:none;font-size:14px;font-weight:550;border-bottom:2px solid transparent;} .ds-bar a:hover{color:#fff;} .ds-bar a[aria-current]{color:#fff;border-bottom-color:var(--lemon);} .ds-bar a:focus-visible{outline:2px solid var(--deep);outline-offset:2px;box-shadow:0 0 0 5px var(--lemon);} .ds-brand{margin-right:16px;color:#fff !important;} .ds-brand strong{font-size:15px;font-weight:750;letter-spacing:.2em;}"
+    },
+    {
+      "name": "Title Block",
+      "kind": "card",
+      "refersTo": "title-block",
+      "description": "The sheet legend: name, id, description and edition cells.",
+      "html": "<header class=\"ds-tb\"><div class=\"ds-tb-main\"><h1>电商测试 <code>ecommerce-test</code></h1><p>电商订单与客户（验收用）</p></div><div class=\"ds-tb-cells\"><div><span>版次</span><b>第 14 版</b></div><div><span>指标</span><b>5</b></div><div><span>覆盖</span><b>2 / 3 表</b></div></div></header>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-tb{display:grid;grid-template-columns:minmax(0,1fr) auto;background:var(--paper);border:1px solid var(--grey);} .ds-tb-main{padding:14px 18px;} .ds-tb h1{margin:0;font-size:22px;font-weight:750;line-height:1.3;} .ds-tb code{font:12px ui-monospace,Menlo,monospace;color:var(--deep);background:var(--frost);padding:1px 5px;border-radius:3px;vertical-align:middle;} .ds-tb p{margin:4px 0 0;color:var(--muted);font-size:13px;} .ds-tb-cells{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(96px,auto);border-left:1px solid var(--grey);} .ds-tb-cells>div{padding:10px 14px;border-left:1px solid var(--rule);} .ds-tb-cells>div:first-child{border-left:0;} .ds-tb-cells span{display:block;font-size:12px;color:var(--muted);} .ds-tb-cells b{display:block;margin-top:2px;font-size:15px;font-weight:700;}"
+    },
+    {
+      "name": "Flow Strip",
+      "kind": "custom",
+      "refersTo": "flow-step-current",
+      "description": "Five joined governance steps; the step needing work is lemon.",
+      "html": "<ol class=\"ds-flow\"><li data-state=\"done\"><a href=\"#\"><strong>扫描</strong><small>已完成</small></a></li><li data-state=\"done\"><a href=\"#\"><strong>草稿</strong><small>已提交</small></a></li><li data-state=\"current\"><a href=\"#\"><strong>质量门禁</strong><small>未通过</small></a></li><li><a href=\"#\"><strong>审核</strong><small>等待审核</small></a></li><li><a href=\"#\"><strong>生效</strong><small>R7</small></a></li></ol>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));list-style:none;margin:0;padding:0;border:1px solid var(--rule);background:var(--paper);} .ds-flow li{border-left:1px solid var(--rule);} .ds-flow li:first-child{border-left:0;} .ds-flow a{display:block;padding:8px 12px;color:var(--muted);text-decoration:none;} .ds-flow a:hover{background:var(--frost);} .ds-flow a:focus-visible{outline:2px solid var(--deep);outline-offset:2px;box-shadow:0 0 0 5px var(--lemon);} .ds-flow strong{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:650;} .ds-flow strong::before{content:'';width:9px;height:9px;border-radius:50%;border:1.5px solid var(--grey);} .ds-flow small{display:block;font-size:12px;} [data-state=done] a{color:var(--ink);} [data-state=done] strong::before{background:var(--deep);border-color:var(--deep);} [data-state=current] a{background:var(--lemon);color:var(--ink);} [data-state=current] a:hover{background:#ecd93d;} [data-state=current] strong{font-weight:750;} [data-state=current] strong::before{background:var(--ink);border-color:var(--ink);}"
+    },
+    {
+      "name": "Coverage Map Region",
+      "kind": "custom",
+      "refersTo": "gap-row",
+      "description": "Surveyed regions on a coordinate grid: modelled solid frost, unmodelled hatched and dashed, the gap in lemon.",
+      "html": "<div class=\"ds-map\"><svg viewBox=\"0 0 420 170\" width=\"420\" height=\"170\"><defs><pattern id=\"ds-grid\" width=\"32\" height=\"32\" patternUnits=\"userSpaceOnUse\"><path d=\"M32 0H0V32\" fill=\"none\" stroke=\"#e6eef3\"/></pattern><pattern id=\"ds-hatch\" width=\"7\" height=\"7\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><line x1=\"0\" y1=\"0\" x2=\"0\" y2=\"7\" stroke=\"#c5d4de\" stroke-width=\"2\"/></pattern></defs><rect width=\"420\" height=\"170\" fill=\"url(#ds-grid)\"/><text x=\"22\" y=\"22\" font-size=\"11\" font-family=\"ui-monospace,monospace\" fill=\"#4f6779\">A1</text><rect x=\"10\" y=\"30\" width=\"170\" height=\"110\" rx=\"4\" fill=\"#e6eef3\" stroke=\"#5e7889\" stroke-width=\"1.5\"/><rect x=\"16\" y=\"36\" width=\"158\" height=\"98\" rx=\"2\" fill=\"none\" stroke=\"#9fb3c1\"/><text x=\"28\" y=\"64\" font-size=\"14\" font-weight=\"700\" fill=\"#1b2a36\">orders</text><line x1=\"180\" y1=\"85\" x2=\"240\" y2=\"85\" stroke=\"#24384a\" stroke-width=\"1.8\"/><circle cx=\"180\" cy=\"85\" r=\"4\" fill=\"#24384a\"/><circle cx=\"240\" cy=\"85\" r=\"4\" fill=\"#24384a\"/><text x=\"252\" y=\"22\" font-size=\"11\" font-family=\"ui-monospace,monospace\" fill=\"#4f6779\">A2</text><rect x=\"240\" y=\"30\" width=\"170\" height=\"110\" rx=\"4\" fill=\"url(#ds-hatch)\" stroke=\"#5e7889\" stroke-width=\"1.2\" stroke-dasharray=\"5 4\"/><text x=\"258\" y=\"64\" font-size=\"14\" font-weight=\"700\" fill=\"#1b2a36\">products</text></svg><p class=\"ds-gap\"><strong>退款率最高的区域是哪个？</strong><span>缺概念、缺指标</span><a href=\"#\">在本体页处理</a></p></div>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-map{background:var(--paper);border:1px solid var(--rule);padding:8px;} .ds-map svg{display:block;max-width:100%;height:auto;} .ds-gap{display:flex;gap:12px;align-items:baseline;margin:8px 0 0;padding:8px 12px;background:var(--lemon);border:1px solid var(--lemon-edge);font-size:13px;} .ds-gap strong{font-size:14px;} .ds-gap a{margin-left:auto;color:var(--ink);font-weight:650;} .ds-gap a:hover{color:var(--deep);} .ds-gap a:focus-visible{outline:2px solid var(--deep);outline-offset:2px;}"
+    },
+    {
+      "name": "Gate Checklist",
+      "kind": "custom",
+      "refersTo": "panel",
+      "description": "Release gate as a ruled checklist inside a panel.",
+      "html": "<section class=\"ds-panel\"><h2>发布门禁</h2><ul class=\"ds-gate\"><li data-level=\"block\"><span class=\"ds-mark\"></span><span class=\"ds-what\">规则 只允许华北订单 <code>northOnly</code></span><span class=\"ds-why\">违规 · 3 行</span><a href=\"#\">在质量页查看</a></li><li data-level=\"warn\"><span class=\"ds-mark\"></span><span class=\"ds-what\">规则 订单号唯一 <code>orderIdUnique</code></span><span class=\"ds-why\">违规 · 1 行</span><a href=\"#\">在质量页查看</a></li></ul></section>",
+      "css": ":host{--paper:#ffffff;--ice:#f3f7fa;--frost:#e6eef3;--rule:#c5d4de;--grey:#5e7889;--muted:#4f6779;--ink:#1b2a36;--deep:#24384a;--deeper:#1a2a38;--lemon:#f3e14a;--lemon-edge:#cdb92a;--ok:#2f6f52;--ok-wash:#e3f0e8;--warn:#8a5a12;--warn-wash:#f7eedb;--bad:#a3442a;--bad-wash:#f7e5df;--radius:4px;font-family:system-ui,-apple-system,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;font-variant-numeric:tabular-nums;color:var(--ink);} .ds-panel{background:var(--paper);border:1px solid var(--rule);border-radius:4px;padding:16px 18px;max-width:344px;} .ds-panel h2{margin:0 0 12px;font-size:15px;font-weight:700;} .ds-gate{list-style:none;margin:0;padding:0;border-top:1px solid var(--frost);} .ds-gate li{display:grid;grid-template-columns:14px minmax(0,1fr);gap:2px 8px;padding:9px 0;border-bottom:1px solid var(--frost);font-size:14px;} .ds-mark{width:10px;height:10px;margin-top:6px;border-radius:50%;background:var(--bad);} [data-level=warn] .ds-mark{background:var(--paper);border:2px solid var(--warn);} .ds-what{font-weight:600;} .ds-what code{font:12px ui-monospace,Menlo,monospace;background:var(--frost);color:var(--deep);padding:1px 5px;border-radius:3px;} .ds-why,.ds-gate a{grid-column:2;font-size:13px;color:var(--muted);} [data-level=block] .ds-why{color:var(--bad);font-weight:600;} .ds-gate a{color:var(--deep);font-weight:600;} .ds-gate a:hover{color:var(--ink);} .ds-gate a:focus-visible{outline:2px solid var(--deep);outline-offset:2px;box-shadow:0 0 0 5px var(--lemon);}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Survey Sheet (测绘图幅)",
+    "overview": "Every Context is drawn as a sheet from a topographic survey: a bordered title block with its edition cells, a coordinate grid underneath, surveyed regions outlined in grey-blue ink, unsurveyed ground hatched and dashed, and a single highlighter stroke of lemon wherever work is still owed. The interface reads like drafting paper rather than an admin console: ice-white ground, hairline linework, ink-weight type, no floating cards.\n\nDepth comes from rules, tints and fills, never from lift. The one saturated colour is a highlighter, not a brand accent: it marks the current governance step, the open coverage gap, the selected node and the focus halo, and nothing else. Status colours (forest, ochre, rust) appear only as pale washes behind dark text, so a page full of statuses stays calm.\n\nThe category default this world refuses is the white SaaS console of KPI cards with soft shadows and coloured icon tiles; the coverage map and the title block do the summarising instead.",
+    "keyCharacteristics": [
+      "Ice paper (#f3f7fa) ground, white sheets, frost rail, one 48px deep grey-blue top bar.",
+      "1px grey-blue hairlines carry all structure; grey (#5e7889) frames the sheet, rule (#c5d4de) divides inside it.",
+      "Lemon (#f3e14a) is a highlighter for the one place that needs work, always under ink text.",
+      "Dashed or hatched means not yet confirmed: unmodelled tables, LLM-proposed items.",
+      "Tabular numerals everywhere; monospace only for identifiers, revisions and code."
+    ],
+    "rules": [
+      {
+        "name": "The Highlighter Rule",
+        "body": "Lemon marks where the next piece of work is: the current step, an open gap, a selection, focus. It is never a decorative fill, never a heading colour, never text, and text on it is always Ink.",
+        "section": "colors"
+      },
+      {
+        "name": "The Wash Rule",
+        "body": "Status colours appear as a pale wash with dark same-hue text; a status is never a solid saturated block except the destructive confirm state.",
+        "section": "colors"
+      },
+      {
+        "name": "The Weight Not Size Rule",
+        "body": "Tables use two sizes only (14px cells, 12px headers) and rank rows by weight (600 for row heads), never by bumping size.",
+        "section": "typography"
+      },
+      {
+        "name": "The Code Keeps Its Mono Rule",
+        "body": "Monospace is for things a person would copy: ids, hashes, SQL, error codes. Chinese prose and labels are never set in mono.",
+        "section": "typography"
+      },
+      {
+        "name": "The Linework Rule",
+        "body": "A surface is separated by a 1px rule or a tint step, never by a resting shadow. If a panel needs to stand out, give it the grey (#5e7889) frame instead of the rule (#c5d4de) frame.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Dashed Means Unconfirmed Rule",
+        "body": "A dashed edge or hatch says \"not yet surveyed or not yet confirmed by a person\". Confirmed things are solid; never use dashes as decoration.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "**Do** put lemon (#f3e14a) only on the current step, an open gap, a selection or the focus halo, with Ink (#1b2a36) text on it.",
+      "**Do** separate surfaces with 1px rules (#c5d4de inside, #5e7889 for the sheet frame) and tint steps (ice, frost, paper).",
+      "**Do** draw unconfirmed things dashed or hatched and confirmed things solid.",
+      "**Do** keep error codes, ids and revision hashes visible in mono (12px).",
+      "**Do** rank table content by weight (600) within two sizes (14px, 12px).",
+      "**Do** keep square corners on sheet artefacts (title block, coverage sheet, flow strip, gap rows) and 4px on controls and panels."
+    ],
+    "donts": [
+      "**Don't** add resting shadows to panels or cards; the 0 8px 24px popover shadow is for overlays only.",
+      "**Don't** use lemon as a brand fill, a heading colour or text colour, or on more things than need work.",
+      "**Don't** build KPI-card grids or coloured icon tiles; summarise in the title block cells and the coverage map.",
+      "**Don't** fill status states with saturated colour; use the wash plus dark text (except the destructive confirm).",
+      "**Don't** set Chinese prose or labels in monospace.",
+      "**Don't** load external fonts, CDNs or inline styles; the CSP forbids them."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "ca127a77ba80988ed75610bdb919ba6518871f89a61d16009b2376e1b9bbe70e"
+  }
+}

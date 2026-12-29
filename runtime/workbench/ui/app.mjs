@@ -1,4 +1,4 @@
-import { allowedDomains, homeModule, managedPath, moduleEnabled, modules, navigation as navigationFor,
+import { allowedDomains, contextPath, homeModule, managedPath, moduleEnabled, modules, navigation as navigationFor,
   pagePath, parseRoute } from './routes.mjs';
 import { answerView, detailView, domainPicker, domainSection, el, facts, grantScope, heading, icon, link,
   plantName, problem, recordsFor, rememberPlants, roleNames, state, timestamp } from './views.mjs';
@@ -16,6 +16,7 @@ const nav = document.querySelector('#navigation');
 const account = document.querySelector('#account');
 const session = document.querySelector('#session');
 const locationLabel = document.querySelector('#location');
+const rail = document.querySelector('#rail');
 let identity;
 let navigation;
 
@@ -49,6 +50,22 @@ function canPreviewScope(domain, scope) {
   return scope.plants.every(plant => plants.has(plant));
 }
 
+// The sheet index: every Context the identity holds, on the Context pages only. The current one is marked.
+function renderRail(route, contexts) {
+  if (!rail) return;
+  const shown = Boolean(identity) && route?.module === 'contexts' && contexts.length > 0;
+  rail.hidden = !shown;
+  if (!shown) return rail.replaceChildren();
+  rail.replaceChildren(el('p', { class: 'rail-title' }, 'Context（' + contexts.length + '）'),
+    el('ul', { class: 'rail-list' }, contexts.map(context => {
+      // /v1/me carries no revision state per Context, so the index shows what the reader may see there.
+      const values = context.plants?.length ? context.plants.map(plantName).join('、') : '全部数据';
+      const item = link(contextPath(context.id), [el('strong', {}, context.name), el('small', {}, values)]);
+      if (route.id === context.id) item.setAttribute('aria-current', 'page');
+      return el('li', {}, item);
+    })));
+}
+
 function renderChrome(route, home) {
   const contexts = identity?.contexts ?? [];
   const active = route?.module === 'preview' ? 'releases' : route?.module;
@@ -68,14 +85,14 @@ function renderChrome(route, home) {
   locationLabel.textContent = modules[active]?.label ?? '工作台';
   document.title = (modules[route?.module]?.label ?? '工作台') + ' · SAGE';
   document.querySelector('.brand').href = home ? pagePath(home) : '/';
+  renderRail(route, contexts);
   if (!identity) return;
 
-  const details = el('details', {}, el('summary', {}, '我的业务权限'));
-  details.append(el('p', { class: 'subject' }, identity.subject), ...contexts.map(context =>
+  const panel = el('div', { class: 'account-panel' }, el('p', { class: 'subject' }, identity.subject), ...contexts.map(context =>
     el('section', { class: 'grant' }, el('strong', {}, context.name), el('ul', {}, context.grants.map(grant =>
       el('li', {}, (roleNames[grant.role] ?? grant.role) + ' · ' + grantScope(grant)))))));
-  if (!contexts.length) details.append(el('p', {}, '暂无 Context 授权。'));
-  account.append(details);
+  if (!contexts.length) panel.append(el('p', {}, '暂无 Context 授权。'));
+  account.append(el('details', {}, el('summary', {}, '我的业务权限'), panel));
 }
 
 function clearSession(error, route) {

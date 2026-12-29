@@ -41,11 +41,14 @@ export function gateTrackingText(gate) {
   return '规则 ' + (trackingStatuses[gate.rules?.status] ?? '—') + '，标准问题 ' + (trackingStatuses[gate.evaluations?.status] ?? '—');
 }
 
-function itemLine(item, domainId) {
+// One check of the gate as a row: its mark, what it is, the result and where to fix it.
+function itemLine(item, domainId, level) {
   const what = item.kind === 'rule' ? ['规则 ', item.label ?? item.id, ' ', code(item.id)] : ['标准问题 ', item.question || item.id, ' ', code(item.id)];
   const why = [outcomes[item.outcome] ?? item.outcome, item.violations !== undefined && item.violations + ' 行',
     item.reason, item.errorCode].filter(Boolean).join(' · ');
-  return el('li', { 'data-gate-item': item.kind + ':' + item.id }, what, ' · ', why, ' ', link(contextPath(domainId, 'quality'), '在质量页查看'));
+  return el('li', { class: 'gate-row', 'data-gate-item': item.kind + ':' + item.id, 'data-level': level },
+    el('span', { class: 'gate-mark', 'aria-hidden': 'true' }), el('span', { class: 'gate-what' }, what),
+    el('span', { class: 'visually-hidden' }, ' · '), el('span', { class: 'gate-why' }, why), ' ', link(contextPath(domainId, 'quality'), '在质量页查看'));
 }
 
 function partFacts(label, part) {
@@ -59,18 +62,20 @@ function partFacts(label, part) {
     part.at ? [' · ', triggers[part.trigger] ?? part.trigger ?? '', ' ', timestamp(part.at)] : '']]];
 }
 
-// gate: the report of GET semantic/revisions/:revision/quality-gate.
+// gate: the report of GET semantic/revisions/:revision/quality-gate. Blocking and warning checks are rows; the
+// counts per part stay one click away.
 export function gateView(domainId, gate) {
   return el('div', { 'data-gate': gate.status },
-    el('p', {}, badge(...(gateStatuses[gate.status] ?? [gate.status])), ' ',
+    el('p', { class: 'gate-status' }, badge(...(gateStatuses[gate.status] ?? [gate.status])), ' ',
       gate.status === 'passed' ? '规则与必选标准问题均已在此修订上通过。' : gate.status === 'pending' ? '提交时启动的检查仍在运行。'
         : '批准前须解决下列阻断项。'),
-    facts([...partFacts('业务规则', gate.rules), ...partFacts('标准问题', gate.evaluations),
-      ['检查发起', gate.startedBy ? [actor(gate.startedBy), ' · ', timestamp(gate.startedAt)] : null]]),
-    gate.blocking.length > 0 && el('div', {}, el('strong', {}, '阻断项（' + gate.blocking.length + '）'),
-      el('ul', { class: 'source-list', 'data-gate-blocking': true }, gate.blocking.map(item => itemLine(item, domainId)))),
-    gate.warnings.length > 0 && el('details', { class: 'expandable' }, el('summary', {}, '警告（' + gate.warnings.length + '，不阻断发布）'),
-      el('ul', { class: 'source-list', 'data-gate-warnings': true }, gate.warnings.map(item => itemLine(item, domainId)))));
+    gate.blocking.length > 0 && el('ul', { class: 'gate-list', 'data-gate-blocking': true, 'aria-label': '阻断项（' + gate.blocking.length + '）' },
+      gate.blocking.map(item => itemLine(item, domainId, 'block'))),
+    gate.warnings.length > 0 && el('ul', { class: 'gate-list', 'data-gate-warnings': true, 'aria-label': '警告（' + gate.warnings.length + '，不阻断发布）' },
+      gate.warnings.map(item => itemLine(item, domainId, 'warn'))),
+    el('details', { class: 'expandable' }, el('summary', {}, '检查明细'),
+      facts([...partFacts('业务规则', gate.rules), ...partFacts('标准问题', gate.evaluations),
+        ['检查发起', gate.startedBy ? [actor(gate.startedBy), ' · ', timestamp(gate.startedAt)] : null]])));
 }
 
 // options.pollMs: how often a pending gate is read again.
@@ -85,6 +90,7 @@ export async function gatePanel(domain, data, access, actions, { pollMs = 3000 }
     if (actions.signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
     return error.code === 'NOT_IMPLEMENTED' ? null : panel('发布门禁', actions.error(error, () => actions.refresh()));
   }
+  if (!gate) return null;
   const output = el('div', { 'aria-live': 'polite' }, gateView(domain.id, gate));
 
   async function follow(current) {
@@ -121,7 +127,10 @@ export async function gatePanel(domain, data, access, actions, { pollMs = 3000 }
       status.textContent = '';
     }
   }, 'rerun-gate');
-  return panel('发布门禁', muted('批准前，此修订的启用规则须在全量数据上通过，必选标准问题须按提交人的身份回答正确。warning 级规则和非必选问题只记录，不阻断。'
-    + (access.edit ? '修复规则、标准问题或数据后，可重新运行；修改草稿会撤回本次提交。' : '审核者不能跳过门禁，也不能重新运行；请联系编辑者修复。')),
-  output, rerun && el('div', { class: 'form-actions' }, status, rerun), feedback);
+  // While a check blocks, fixing it is the one primary action of the panel.
+  const fix = access.edit && gate.status === 'failed' && link(contextPath(domain.id, 'quality'), '处理阻断项', 'button');
+  return panel('发布门禁', output, el('details', { class: 'expandable' }, el('summary', {}, '门禁说明'),
+    muted('批准前，此修订的启用规则须在全量数据上通过，必选标准问题须按提交人的身份回答正确。warning 级规则和非必选问题只记录，不阻断。'
+      + (access.edit ? '修复规则、标准问题或数据后，可重新运行；修改草稿会撤回本次提交。' : '审核者不能跳过门禁，也不能重新运行；请联系编辑者修复。'))),
+  el('div', { class: 'form-actions' }, status, rerun, fix), feedback);
 }

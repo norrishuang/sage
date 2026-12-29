@@ -4,7 +4,9 @@ import { el, facts, link, panel, plantName, roleNames, state, timestamp } from '
 import { actor, code, copyBlock, hash, joined, muted, table } from './parts.mjs';
 import { accessBadge } from './context-sources.mjs';
 import { accessSyncText, gateText, semanticEvents, verificationText } from './context-releases.mjs';
-import { scheduledText } from './context-gate.mjs';
+import { gatePanel, scheduledText } from './context-gate.mjs';
+import { coverageMap, flowStrip } from './context-sheet.mjs';
+import { semanticAccess } from './semantic.mjs';
 import { catalogEvents } from './settings.mjs';
 
 const scanStatuses = { running: '正在扫描', succeeded: '已完成', failed: '失败' };
@@ -22,11 +24,13 @@ function releasePanel(id, { draft, review, approved, version, scheduledCheck }) 
     ['待审核', pointer(review, review?.submittedBy, review?.submittedAt) ?? '无'],
     ['草稿', draft ? pending ? pointer(draft, draft.updatedBy, draft.updatedAt) : '与' + (review ? '待审核' : '生效') + '修订一致' : '无'],
     ['草稿版本', String(version)],
-    ['发布门禁', gateText(approved?.quality)],
+    ['生效修订的门禁', gateText(approved?.quality)],
     ['EXPLAIN 校验', verificationText(approved?.verification)], ['Lake Formation 同步', accessSyncText(approved?.access)],
     ['定时检查', scheduledCheck && [scheduledText(scheduledCheck, approved), ' · ', timestamp(scheduledCheck.at), ' ',
       link(contextPath(id, 'quality'), '查看')]]]),
-  next && muted(next[0]), next && link(contextPath(id, next[1]), next[2], 'button'));
+  // A blocked gate owns the primary action of the page, so going to review is then secondary.
+  next && muted(next[0]), next && link(contextPath(id, next[1]), next[2],
+    ['failed', 'pending'].includes(review?.gate?.status) ? 'secondary' : 'button'));
 }
 
 function sourcesPanel(id, record, semantic) {
@@ -97,25 +101,49 @@ async function readDocuments(actions) {
 }
 
 // readable: the identity may read the model and documents. semantic resolves to the state, { error } or undefined.
-export async function overviewTab({ id, member, record }, { catalog, capabilities, readable, semantic: loading, actions }) {
+// stats, when given, receives the counts of the shown revision for the title block.
+export async function overviewTab({ id, member, record }, { catalog, capabilities, readable, semantic: loading, actions, stats }) {
   const [state_, documents] = await Promise.all([loading, readable ? readDocuments(actions) : null]);
   const semantic = state_?.error ? undefined : state_;
   const managed = Boolean(record);
   const grants = member?.grants.map(grant => (roleNames[grant.role] ?? grant.role)
     + (grant.plants.length ? '（' + grant.plants.map(plantName).join('、') + '）' : ''));
-  return [
-    panel('基本信息', facts([['标识', code(id)], ['说明', record?.description || member?.description || '暂无说明'],
-      ['别名', joined(record?.aliases)], ['我的角色', joined(grants)], ['创建人', actor(record?.createdBy)],
-      ['创建时间', timestamp(record?.createdAt)]])),
+  const sheet = semantic && await readSheet(member, semantic, actions);
+  const gate = semantic?.review && member && await gatePanel(member, semantic, semanticAccess(member), actions);
+  const info = panel('基本信息', facts([['标识', code(id)], ['说明', record?.description || member?.description || '暂无说明'],
+    ['别名', joined(record?.aliases)], ['我的角色', joined(grants)], ['创建人', actor(record?.createdBy)],
+    ['创建时间', timestamp(record?.createdAt)]]));
+  const main = [
     managed && !member && !record.archived && state('当前身份在此 Context 中没有角色',
       '可以挂载数据源和配置访问控制。要维护文档和语义模型，请先为自己授权。', link(contextPath(id, 'access'), '前往访问控制', 'button')),
     state_?.error && actions.error(state_.error, () => actions.refresh()),
-    semantic && releasePanel(id, semantic),
+    sheet && coverageMap(id, sheet),
     readable && !state_ && muted('此部署尚未接入语义模型。'),
     (managed || semantic) && sourcesPanel(id, record, semantic),
     documents && documentsPanel(id, documents, actions),
+    (managed || semantic) && activityPanel(id, semantic, documents?.documents, catalog?.history),
+    info,
     mcpPanel(id, capabilities?.mcpEndpoint, { question: member?.exampleQuestions?.[0] ?? '本月的关键指标是多少？',
-      revision: semantic?.approved?.revision, database: (record?.sources ?? semantic?.sources)?.[0]?.database }),
-    (managed || semantic) && activityPanel(id, semantic, documents?.documents, catalog?.history)
+      revision: semantic?.approved?.revision, database: (record?.sources ?? semantic?.sources)?.[0]?.database })
   ].filter(Boolean);
+  if (stats && sheet) Object.assign(stats, { metrics: sheet.model.metrics?.length ?? 0, tables: sheet.model.sources.length,
+    modelled: sheet.model.sources.filter(source => sheet.model.concepts?.some(concept => concept.source === source.id)).length });
+  const side = [gate, semantic && releasePanel(id, semantic)].filter(Boolean);
+  return [semantic && flowStrip(id, semantic),
+    el('div', { class: 'sheet-layout' }, el('div', { class: 'sheet-main' }, main), side.length > 0 && el('aside', { class: 'sheet-side' }, side))].filter(Boolean);
+}
+
+// The revision the sheet shows: editors see their draft, everyone else what is under review or effective.
+async function readSheet(member, semantic, actions) {
+  const edit = member && semanticAccess(member).edit;
+  const [label, current] = [...(edit ? [['草稿', semantic.draft]] : []), ['待审核修订', semantic.review], ['生效修订', semantic.approved]]
+    .find(([, item]) => item) ?? [];
+  if (!current) return null;
+  const read = path => actions.read(path).catch(error => {
+    if (actions.signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
+    return null;
+  });
+  const [revision, coverage] = await Promise.all([read('semantic/revisions/' + current.revision),
+    read('semantic/revisions/' + current.revision + '/coverage')]);
+  return revision?.model ? { model: revision.model, coverage, revision: current.revision, label } : null;
 }

@@ -3,29 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f6f7f5">
+  <meta name="theme-color" content="#24384a">
   <title>SAGE 工作台</title>
   <link rel="stylesheet" href="/sage-ui/style.css">
   <script src="/sage-ui/app.mjs" type="module"></script>
 </head>
 <body>
   <a class="skip" href="#main">跳到主要内容</a>
+  <header class="topbar">
+    <a class="brand" href="/" data-route>
+      <svg class="brand-mark" viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" transform="rotate(45 10 10)"/><path d="M10 6.5v7M6.5 10h7"/></svg>
+      <strong>SAGE</strong>
+    </a>
+    <nav id="navigation" aria-label="工作台导航" hidden></nav>
+    <span id="location" class="visually-hidden">工作台</span>
+    <div class="topbar-end"><span id="session"></span><div id="account" class="account" hidden></div></div>
+  </header>
   <div class="layout">
-    <aside class="sidebar">
-      <a class="brand" href="/" data-route>
-        <span class="brand-icon" aria-hidden="true">S</span>
-        <span><strong>SAGE</strong><small>业务语义工作台</small></span>
-      </a>
-      <nav id="navigation" aria-label="工作台导航" hidden></nav>
-      <div id="account" class="account" hidden></div>
-    </aside>
-    <div class="workspace">
-      <header class="topbar"><span id="location">工作台</span><span id="session"></span></header>
-      <main id="main" tabindex="-1" aria-busy="true">
-        <p role="status">正在连接工作台…</p>
-        <noscript>请启用 JavaScript 以使用 SAGE 工作台。</noscript>
-      </main>
-    </div>
+    <aside id="rail" class="rail" aria-label="Context" hidden></aside>
+    <main id="main" tabindex="-1" aria-busy="true">
+      <p role="status">正在连接工作台…</p>
+      <noscript>请启用 JavaScript 以使用 SAGE 工作台。</noscript>
+    </main>
   </div>
 </body>
 </html>

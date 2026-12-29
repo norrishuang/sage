@@ -49,7 +49,8 @@ test('an editor sees revisions, sources, the last scan, documents and recent act
   assert.deepEqual(activity(page).map(item => item.split(' · ')[0]), ['扫描失败', '更新文档', '批准']);
   assert.ok(activity(page)[1].includes(attack));
   assert.equal(page.all('img').length, 0);
-  assert.deepEqual(reads, ['documents']);
+  // The sheet reads the draft revision and its coverage report.
+  assert.deepEqual(reads, ['documents', 'semantic/revisions/' + draft, 'semantic/revisions/' + draft + '/coverage']);
 });
 
 test('every combination of draft, pending and effective revision has a clear state and next step', async () => {
@@ -108,10 +109,10 @@ test('the overview shows the gate of the effective revision and the latest sched
   const scheduledCheck = { id: 'run', revision: approved, trigger: 'schedule', at: at(28),
     counts: { rules: 3, passed: 2, violated: 1, error: 0, blocking: 1 } };
   const { page } = await open({ semantic: state({ approved: { ...effective, quality }, scheduledCheck }) });
-  assert.match(page.textContent, /发布门禁门禁通过 · 警告 1 项/);
+  assert.match(page.textContent, /生效修订的门禁门禁通过 · 警告 1 项/);
   assert.match(page.textContent, /定时检查阻断 1 条 · 违规 1，出错 0 · 2026年12月28日.*查看/);
   const older = await open({ semantic: state({ approved: effective, scheduledCheck: { ...scheduledCheck, revision: draft,
     counts: { ...scheduledCheck.counts, violated: 0, blocking: 0 } } }) });
   assert.match(older.page.textContent, /定时检查无阻断 · 违规 0，出错 0（检查的是之前的生效修订）/);
-  assert.doesNotMatch(older.page.textContent, /发布门禁/);
+  assert.doesNotMatch(older.page.textContent, /门禁通过|门禁未通过/);
 });
