@@ -31,7 +31,7 @@ export function semanticDefaults(env) {
     draftModel,
     induceModel: input => induceModel({ maxSources: 30, ...input }),
     // Only table metadata, column statistics and permitted sample values reach the model endpoint.
-    chat: model && apiKey ? createChatModel({ baseUrl, model, apiKey, timeoutMs: 120_000, maxTokens: 8192,
+    chat: model && apiKey ? createChatModel({ baseUrl, model, apiKey, timeoutMs: 240_000, maxTokens: 8192,
       ...(/^deepseek-/.test(model) && !baseUrl ? { extraBody: { thinking: { type: 'disabled' } } } : {}) }) : undefined,
     graphStore: graphUrl ? createGraphStore({ url: graphUrl }) : undefined,
     toTurtle: modelToTurtle,

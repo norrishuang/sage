@@ -96,6 +96,28 @@ test('a scan produces a draft that an independent reviewer approves into the gra
   assert.equal((await semantic.approved('replenishment')).model.domain.id, 'replenishment');
 });
 
+test('a model timeout is retried once and a model that still fails leaves the scanned draft', async () => {
+  const { SageError } = await import('../errors.mjs');
+  for (const [failures, expected] of [[['MODEL_TIMEOUT'], 'llm'], [['MODEL_TIMEOUT', 'MODEL_TIMEOUT'], 'scan'],
+    [['MODEL_UNAVAILABLE'], 'scan']]) {
+    let calls = 0;
+    const { semantic, settle } = fixture({ induceModel: async ({ draft }) => {
+      if (calls < failures.length) throw new SageError(failures[calls++]);
+      calls++;
+      return { model: { ...draft, concepts: draft.concepts.map(concept => ({ ...concept, origin: 'llm' })) },
+        report: { model: 'fake', accepted: { concepts: 4 }, dropped: [], repaired: false } };
+    } });
+    await call(semantic, 'semantic.scan', editor, { operationId: 'scan-1' });
+    await settle();
+    const state = await call(semantic, 'semantic.state', editor);
+    assert.equal(state.scans[0].status, 'succeeded');
+    assert.equal(calls, failures[0] === 'MODEL_TIMEOUT' ? 2 : 1);
+    const { model } = await call(semantic, 'semantic.revision', editor, undefined, state.draft.revision);
+    assert.ok(model.concepts.every(concept => concept.origin === expected));
+    if (expected === 'scan') assert.deepEqual(state.scans[0].induction, { model: 'fake', errorCode: failures.at(-1) });
+  }
+});
+
 test('scans validate the requested databases and run one at a time', async () => {
   const { semantic, settle } = fixture();
   await assert.rejects(call(semantic, 'semantic.scan', editor, { operationId: 'x', databases: ['other_db'] }),

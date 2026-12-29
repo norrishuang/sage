@@ -286,11 +286,18 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       let model = draft;
       let induction = null;
       if (request.induce !== false && chat) {
-        const result = await induceModel({ draft, chat, documents: draft.documents ?? [],
+        const induce = () => induceModel({ draft, chat, documents: draft.documents ?? [],
           shareSampleValues: request.shareSampleValues !== false });
-        model = result.model;
-        induction = { model: result.report.model, accepted: result.report.accepted, dropped: result.report.dropped.length,
-          repaired: result.report.repaired };
+        try {
+          // A slow model answer is retried once; a model that still fails leaves the scanned draft in place.
+          const result = await induce().catch(error => error?.code === 'MODEL_TIMEOUT' ? induce() : Promise.reject(error));
+          model = result.model;
+          induction = { model: result.report.model, accepted: result.report.accepted, dropped: result.report.dropped.length,
+            repaired: result.report.repaired };
+        } catch (error) {
+          if (!(error instanceof SageError) || !['MODEL_TIMEOUT', 'MODEL_UNAVAILABLE'].includes(error.code)) throw error;
+          induction = { model: chat.model, errorCode: error.code };
+        }
       }
       const revision = await putModel(domainId, model);
       await finish({ status: 'succeeded', revision, skipped: scanned.skipped.slice(0, 100), truncated: scanned.truncated,

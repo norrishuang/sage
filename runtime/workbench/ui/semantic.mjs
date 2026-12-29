@@ -14,7 +14,8 @@ const skipReasons = {
 const scanErrors = {
   SCAN_EMPTY: '没有找到符合条件的表。请检查数据库和筛选条件。', SCAN_ABANDONED: '扫描超时未完成。请重新扫描。',
   CATALOG_UNAVAILABLE: 'Glue 目录暂时不可用。请稍后重新扫描。', CATALOG_TIMEOUT: '读取 Glue 目录超时。请缩小范围后重新扫描。',
-  MODEL_UNAVAILABLE: '模型服务暂时不可用。可以关闭 LLM 归纳后重新扫描。'
+  MODEL_UNAVAILABLE: '模型服务暂时不可用。可以关闭 LLM 归纳后重新扫描。',
+  MODEL_TIMEOUT: '模型响应超时。可以缩小扫描范围或关闭 LLM 归纳后重新扫描。'
 };
 const inductionKinds = { concepts: '概念', relationships: '关系', metrics: '指标', verifiedQueries: '已验证查询', columns: '列' };
 const conflicts = new Set(['REVISION_CONFLICT', 'OPERATION_CONFLICT', 'WORKFLOW_CONFLICT']);
@@ -122,7 +123,8 @@ function scanSummary(scan) {
       ['结果数量', counts && ['数据表 ' + counts.sources, '概念 ' + counts.concepts, '关系 ' + counts.relationships,
         '指标 ' + counts.metrics].join('，')],
       ['列画像', profiled.length > 0 && '已处理 ' + profiled.length + ' 张表，失败 ' + failures.length + ' 张'],
-      ['LLM 归纳', scan.status === 'succeeded' && (induction ? [
+      ['LLM 归纳', scan.status === 'succeeded' && (induction?.errorCode
+        ? induction.model + '；未完成（' + induction.errorCode + '），已保存扫描结果，可稍后重新扫描' : induction ? [
         induction.model, '采纳 ' + (Object.entries(induction.accepted ?? {})
           .map(([kind, count]) => (inductionKinds[kind] ?? kind) + ' ' + count).join('、') || '0'),
         '丢弃 ' + induction.dropped, induction.repaired && '已修复一次'].filter(Boolean).join('；') : '未运行')]
