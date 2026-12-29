@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { permits } from '../authz/identity.mjs';
 import { fail, SageError } from '../errors.mjs';
 import { tableKey } from './draft-guard.mjs';
-import { filterSql, metricExpression, parseReference } from './metric-definition.mjs';
+import { compileMetricQuery, readMetricResult } from './metric-compiler.mjs';
+import { metricExpression, parseReference } from './metric-definition.mjs';
 
 export const trialRows = 50;
 // What is kept with the semantic state. The caller gets the complete result.
@@ -14,34 +15,10 @@ const keptCell = 200;
 const keptBytes = 8 * 1024;
 const elements = { metric: 'metrics', verifiedQuery: 'verifiedQueries' };
 const revisionPattern = /^[a-f0-9]{64}$/;
-const identifier = /^[a-z_][a-z0-9_]{0,127}$/;
 
-const quoted = name => '"' + name + '"';
-const literal = value => "'" + String(value).replaceAll("'", "''") + "'";
-
-// The metric as Athena runs it. grants: the allowed values per scope of the model.
-// Trials read the metric's own table only: dimensions and filters on joined tables wait for the metric compiler.
+// Metric trials compile through the metric compiler, so they read joined dimensions and filters the way
+// query_metric does. Without a choice, a trial groups by the dimensions on the metric's own table.
 const ownColumn = reference => !parseReference(reference)?.concept;
-
-export function metricSql(metric, source, { dimensions = (metric.dimensions ?? []).filter(ownColumn), grants = {} } = {}) {
-  const table = tableKey(source);
-  const scoped = Object.entries(source.rowScopes ?? {}).map(([scope, column]) => {
-    const values = Object.hasOwn(grants, scope) ? grants[scope] : [];
-    if (!values.length) throw Object.assign(new SageError('SQL_SCOPE_REQUIRED'), { table, column, allowed: [] });
-    return quoted(column) + ' IN (' + values.map(literal).join(', ') + ')';
-  });
-  const typeOf = name => source.columns.find(column => column.name === name)?.type;
-  const filters = [...(metric.filters ?? []).map(filter => {
-    if (typeof filter === 'string') return '(' + filter + ')';
-    if (!ownColumn(filter.column) || !typeOf(filter.column)) fail('NOT_IMPLEMENTED');
-    return '(' + filterSql(filter, typeOf(filter.column), quoted(filter.column)) + ')';
-  }), ...scoped];
-  const columns = dimensions.map(quoted);
-  return ['SELECT ' + [...columns, metricExpression(metric) + ' AS value'].join(', '),
-    'FROM ' + quoted(source.database) + '.' + quoted(source.table),
-    ...(filters.length ? ['WHERE ' + filters.join(' AND ')] : []),
-    ...(columns.length ? ['GROUP BY ' + columns.join(', ')] : []), 'LIMIT ' + trialRows].join('\n');
-}
 
 // The part of an element that decides its result. A trial counts for every revision with the same definition.
 function definition(model, kind, id) {
@@ -81,7 +58,7 @@ function checkRequest({ revision, kind, id, sql, dimensions }) {
       : id !== undefined || typeof sql !== 'string' || !sql.trim() || sql.length > 20_000)
     || (dimensions !== undefined && (kind !== 'metric' || !Array.isArray(dimensions) || dimensions.length > 32
       || new Set(dimensions).size !== dimensions.length
-      || !dimensions.every(item => typeof item === 'string' && identifier.test(item))))) fail('BAD_REQUEST');
+      || !dimensions.every(item => parseReference(item))))) fail('BAD_REQUEST');
 }
 
 // scopedSql runs statements as the caller (mcp/scoped-sql.mjs). limitSql counts a trial like an execute_sql call.
@@ -103,6 +80,7 @@ export function createTrials({ semantic, scopedSql, limitSql = async () => {}, n
     const outcome = { kind, ...(id ? { id } : {}), revision, at: now().toISOString(),
       by: { issuer: identity.issuer, subject: identity.subject }, ...(dimensions ? { dimensions } : {}) };
     let sql = kind === 'metric' ? undefined : element?.sql ?? payload.sql;
+    let compiled;
     const keep = async fields => {
       if (!element) return;
       // The result stands when only its copy for reviewers cannot be saved.
@@ -113,10 +91,22 @@ export function createTrials({ semantic, scopedSql, limitSql = async () => {}, n
       if (kind === 'metric') {
         const source = model.sources.find(item => item.id === element.source);
         if (!source) throw Object.assign(new SageError('SQL_TABLE_FORBIDDEN'), { tables: blocked });
-        const scopes = Object.fromEntries((model.scopes ?? []).map(scope => [scope.id, caller.values]));
-        sql = metricSql(element, source, { dimensions, grants: scopes });
+        try {
+          compiled = compileMetricQuery(model, { metrics: [id], groupBy: dimensions, limit: trialRows }, { scopeValues: caller.values });
+        } catch (error) {
+          // A joined table that the guard left out looks unreachable to the compiler.
+          if (error.code === 'METRIC_DIMENSION_UNREACHABLE' && blocked.length) throw Object.assign(new SageError('SQL_TABLE_FORBIDDEN'), { tables: blocked });
+          throw error;
+        }
+        sql = compiled.sql;
       }
-      const result = await scopedSql.execute(sql, { model, database: stored.sources[0].database, identity, caller, maxRows: trialRows });
+      const executed = await scopedSql.execute(sql, { model, database: stored.sources[0].database, identity, caller, maxRows: trialRows });
+      let result = executed;
+      try {
+        if (compiled) result = readMetricResult(compiled, executed);
+      } catch (error) {
+        throw Object.assign(error, { queryExecutionId: executed.queryExecutionId });
+      }
       const { columns, bytesScanned, executionMs = null, queryExecutionId, check } = result;
       const rows = result.rows.slice(0, trialRows);
       // The LIMIT of a metric hides whether more groups exist.
@@ -133,7 +123,7 @@ export function createTrials({ semantic, scopedSql, limitSql = async () => {}, n
       error.details ??= describeError(error);
       if (error.queryExecutionId) record.queryExecutionId = error.queryExecutionId;
       // Access and rate errors say nothing about the element.
-      if (error.code.startsWith('SQL_')) {
+      if (error.code.startsWith('SQL_') || error.code.startsWith('METRIC_')) {
         await keep({ status: 'failed', errorCode: error.code, details: error.details.filter(({ field }) => field !== 'allowed') });
       }
       throw error;
