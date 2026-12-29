@@ -39,10 +39,12 @@ export function semanticDefaults(env) {
     retrieval,
     executor,
     // Tables of the previously approved revision stay in the plan so removed tables lose their grants and filters.
-    syncAccess: groups.length ? (model, previous) => {
-      const plan = planAccess({ model, groups, catalogId: accountId });
+    // effective.groups carries the access groups with their managed grants added; it defaults to the static groups.
+    syncAccess: groups.length ? (model, previous, effective) => {
+      const current = effective?.groups ?? groups;
+      const plan = planAccess({ model, groups: current, catalogId: accountId });
       if (previous) {
-        const old = planAccess({ model: previous, groups, catalogId: accountId });
+        const old = planAccess({ model: previous, groups: current, catalogId: accountId });
         const merge = (current, previous, key) => {
           const known = new Set(current.map(key));
           return [...current, ...previous.filter(item => !known.has(key(item)))];
@@ -50,7 +52,7 @@ export function semanticDefaults(env) {
         plan.tables = merge(plan.tables, old.tables, item => item.catalogId + '.' + item.database + '.' + item.table);
         plan.databases = merge(plan.databases, old.databases, item => item.catalogId + '.' + item.database);
       }
-      return applyAccess({ plan, groups, catalogId: accountId, signal: AbortSignal.timeout(45_000) });
+      return applyAccess({ plan, groups: current, catalogId: accountId, signal: AbortSignal.timeout(45_000) });
     } : undefined,
     // Approval compiles verified queries without a caller scope; execute_sql enforces scopes per caller.
     verifyQuery: executor && ((sql, model) => executor.validate(sql, { database: model.sources[0].database,

@@ -36,8 +36,8 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
       .flatMap(grant => grant.plants))];
   }
 
-  async function approved(domain, grants, expected) {
-    if (!catalog.domains.some(item => item.id === domain) || !allowedScopes(grants, domain).length) {
+  async function approved(domain, grants, expected, domains = catalog.domains) {
+    if (!domains.some(item => item.id === domain) || !allowedScopes(grants, domain).length) {
       throw new SageError('FORBIDDEN');
     }
     const current = await semantic.approved(domain);
@@ -53,10 +53,10 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
   }
 
   // The scope values execute_sql enforces. In group mode only the plants of the resolved group count.
-  function effectiveAccess(identity, grants, domain) {
+  function effectiveAccess(identity, grants, domain, groups) {
     const values = allowedScopes(grants, domain);
     if (!dataAccess) return { values };
-    const resolved = dataAccess.resolve(identity, domain);
+    const resolved = dataAccess.resolve(identity, domain, ...groups ? [groups] : []);
     return { resolved, access: { mode: resolved.mode, groupId: resolved.groupId ?? null },
       values: resolved.mode === 'group' ? values.filter(value => resolved.plants.includes(value)) : values };
   }
@@ -90,19 +90,21 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
     };
   }
 
-  function register(server, { grants, identity, requestId }) {
+  // requestCatalog and groups: the effective catalog and access groups of the request (static plus managed).
+  function register(server, { grants, identity, requestId, catalog: requestCatalog = catalog, groups }) {
+    const known = requestCatalog.domains;
     server.registerTool('list_domains', {
       description: 'List the business domains this identity may query, with the approved semantic model revision, '
         + 'row scopes and the scope values the identity may read. A domain with accessError cannot be queried.',
       inputSchema: {}, annotations: readOnly
     }, wrap('mcp.list_domains', requestId, async () => {
       const domains = [];
-      for (const domain of catalog.domains) {
+      for (const domain of known) {
         if (!allowedScopes(grants, domain.id).length) continue;
         let values = [];
         let accessError;
         try {
-          ({ values } = effectiveAccess(identity, grants, domain.id));
+          ({ values } = effectiveAccess(identity, grants, domain.id, groups));
         } catch (error) {
           if (!(error instanceof SageError) || !Object.hasOwn(agentErrors, error.code)) throw error;
           accessError = { code: error.code, message: agentErrors[error.code], ...(error.groups ? { groups: error.groups } : {}) };
@@ -123,9 +125,9 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
         + 'writing SQL and pass the returned revision to execute_sql.',
       inputSchema: { domainId, question: z.string().min(1).max(2000) }, annotations: readOnly
     }, wrap('mcp.search_context', requestId, async ({ domainId: domain, question }, event) => {
-      const current = await approved(domain, grants);
+      const current = await approved(domain, grants, undefined, known);
       event.revision = current.revision;
-      const { values, access } = effectiveAccess(identity, grants, domain);
+      const { values, access } = effectiveAccess(identity, grants, domain, groups);
       if (access) event.dataAccess = access;
       const context = retrieval.searchContext(current.index, question);
       event.matched = context.matched?.length ?? 0;
@@ -145,7 +147,7 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
         + 'descriptions, sample values and relationships.',
       inputSchema: { domainId, table: z.string().min(1).max(200) }, annotations: readOnly
     }, wrap('mcp.describe_table', requestId, async ({ domainId: domain, table }, event) => {
-      const current = await approved(domain, grants);
+      const current = await approved(domain, grants, undefined, known);
       const entry = retrieval.describeTable(current.index, table);
       if (!entry) throw new SageError('NOT_FOUND');
       event.revision = current.revision;
@@ -161,9 +163,9 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
     }, wrap('mcp.execute_sql', requestId, async ({ domainId: domain, sql, revision: expected }, event) => {
       if (!executor) throw new SageError('TOOL_UNAVAILABLE');
       await limitSql(identity, event);
-      const current = await approved(domain, grants, expected);
+      const current = await approved(domain, grants, expected, known);
       event.revision = current.revision;
-      const { values, access, resolved } = effectiveAccess(identity, grants, domain);
+      const { values, access, resolved } = effectiveAccess(identity, grants, domain, groups);
       if (access) event.dataAccess = access;
       const connection = resolved?.mode === 'group'
         ? { athena: await dataAccess.athenaFor(identity, resolved), workgroup: resolved.workgroup } : {};

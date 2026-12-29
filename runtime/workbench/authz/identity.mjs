@@ -2,7 +2,7 @@ import { createLocalJWKSet, createRemoteJWKSet, customFetch, errors, jwtVerify }
 import { get } from 'node:https';
 
 const maxClaimedGroups = 200;
-const rolePermissions = {
+export const rolePermissions = Object.freeze({
   planner: ['ask', 'manifest', 'metrics.read'],
   bi_reader: ['metrics.read'],
   metric_owner: ['metrics.read', 'metrics.write'],
@@ -16,11 +16,12 @@ const rolePermissions = {
   publisher: ['manifest', 'candidates.read', 'validation.read', 'release.read', 'release.write'],
   admin: ['ask', 'manifest', 'metrics.read', 'metrics.write', 'sources.read', 'sources.write',
     'ontologies.read', 'ontologies.write', 'candidates.read', 'candidates.write', 'candidates.submit',
-    'candidates.review', 'preview', 'validation.read', 'validation.run', 'release.read', 'release.prepare', 'release.write']
-};
+    'candidates.review', 'preview', 'validation.read', 'validation.run', 'release.read', 'release.prepare', 'release.write',
+    'catalog.admin']
+});
 
 export function permits(grant, permission) {
-  return rolePermissions[grant.role].includes(permission);
+  return Object.hasOwn(rolePermissions, grant.role) && rolePermissions[grant.role].includes(permission);
 }
 
 function httpsUrl(value) {

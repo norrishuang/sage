@@ -1,10 +1,15 @@
 import { modules, pagePath } from './routes.mjs';
 
 export const roleNames = {
-  planner: '计划员', data_owner: '数据负责人', editor: '编辑者',
+  planner: '计划员', bi_reader: 'BI 读者', data_owner: '数据负责人', editor: '编辑者',
   reviewer: '审核者', publisher: '发布者', quality_owner: '质量负责人', metric_owner: '指标负责人', admin: '管理员'
 };
-export const plantName = id => ({ EAST: '华东工厂', SOUTH: '华南工厂' })[id] ?? id;
+const plantNames = new Map([['EAST', '华东工厂'], ['SOUTH', '华南工厂']]);
+export const plantName = id => plantNames.get(id) ?? id;
+// Managed scope values carry their own names, for example 华北区 or a store.
+export function rememberPlants(plants) {
+  for (const plant of plants ?? []) if (plant?.id && plant.name) plantNames.set(plant.id, plant.name);
+}
 const plants = ids => ids?.map(plantName).join('、');
 const outcome = value => ({ passed: '通过', failed: '未通过', approved: '已批准',
   changes_requested: '要求修改' })[value] ?? value;
@@ -37,7 +42,8 @@ const glyphs = {
   check: 'M10 2l7 3v5c0 3.5-3 6.4-7 8-4-1.6-7-4.5-7-8V5z M7 10l2 2 4-4',
   layers: 'M2 7l8-4 8 4-8 4z M2 10l8 4 8-4 M2 13l8 4 8-4',
   arrow: 'M4 10h11 M11 6l4 4-4 4',
-  spark: 'M10 2l2.3 5.7L18 10l-5.7 2.3L10 18l-2.3-5.7L2 10l5.7-2.3z'
+  spark: 'M10 2l2.3 5.7L18 10l-5.7 2.3L10 18l-2.3-5.7L2 10l5.7-2.3z',
+  settings: 'M3 5h14 M3 10h14 M3 15h14 M7 3v4 M13 8v4 M9 13v4'
 };
 
 export function icon(name) {
@@ -90,8 +96,24 @@ const errors = {
   SCAN_BUSY: ['已有扫描正在运行', '请等待当前扫描完成后再次尝试。'],
   SEMANTIC_MODEL_INVALID: ['语义模型未通过校验', '请按下列提示修改后重新保存。'],
   RATE_LIMITED: ['请求过于频繁', '请稍等一分钟后重试。'],
-  NOT_IMPLEMENTED: ['此功能尚未接入', '请联系业务管理员确认部署状态。']
+  NOT_IMPLEMENTED: ['此功能尚未接入', '请联系业务管理员确认部署状态。'],
+  VERSION_CONFLICT: ['内容已被其他人更新', '请重新加载最新内容，核对后再提交。'],
+  CATALOG_CONFLICT: ['业务目录已被其他人更新', '请重新加载最新目录，核对后再提交。'],
+  CONFLICT: ['内容已被其他人更新', '请重新加载最新内容，核对后再提交。'],
+  INVALID_CATALOG: ['业务目录内容无效', '请按下列提示修改后重试。'],
+  UNPROCESSABLE: ['提交的内容未通过校验', '请按下列提示修改后重试。'],
+  DOMAIN_EXISTS: ['业务域标识已存在', '请换一个业务域标识。'],
+  DOMAIN_STATIC: ['此业务域由部署配置定义', '只能查看，不能在工作台修改。'],
+  DOMAIN_ARCHIVED: ['此业务域已归档', '已归档的业务域不能再修改。'],
+  PLANT_EXISTS: ['范围值已存在', '此范围值已定义。请直接勾选已有的范围值。'],
+  SOURCE_EXISTS: ['数据库已挂载', '此数据库已挂载到该业务域。'],
+  SOURCE_ACCESS_REQUIRED: ['工作台尚无 Lake Formation 权限', '请 Lake Formation 管理员执行下列命令，然后重试。'],
+  ACCESS_SYNC_FAILED: ['Lake Formation 权限同步未完成', '请按下列提示处理后重试。'],
+  GLUE_UNAVAILABLE: ['暂时无法读取 Glue 目录', '请稍后重试。'],
+  DOCUMENT_TOO_LARGE: ['文档过大', '单个文档最多 256 KB，请拆分后再上传。']
 };
+
+export const knownProblem = code => Object.hasOwn(errors, code);
 
 export function problem(error, retry) {
   const [title, message] = errors[error.code] ?? ['服务暂时不可用', '请稍后重试。'];

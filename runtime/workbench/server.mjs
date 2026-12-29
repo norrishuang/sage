@@ -26,6 +26,7 @@ import { semanticDefaults } from './semantic/defaults.mjs';
 import { withDemoModel } from './semantic/demo.mjs';
 import { createSemanticTools } from './mcp/semantic-tools.mjs';
 import { serveUi } from './ui/static.mjs';
+import { adminAllowed, configureAdmin, documentBodyLimit, matchAdminRoute, matchDocumentRoute } from './admin/routes.mjs';
 
 const MAX_BODY = 8192;
 const messages = {
@@ -61,8 +62,20 @@ const messages = {
   IDENTITY_UNAVAILABLE: [503, '当前无法验证登录身份，请稍后重试。'],
   METRICS_SOURCE_UNAVAILABLE: [503, '指标绑定的登记数据源当前不可读。'],
   TOOL_UNAVAILABLE: [503, '当前无法读取业务数据，请稍后重试。'],
+  DOMAIN_EXISTS: [409, '业务域编号已存在，请换一个编号。'],
+  DOMAIN_STATIC: [409, '该业务域由部署配置定义，只能查看，不能在工作台修改。'],
+  DOMAIN_ARCHIVED: [409, '该业务域已归档，不能再修改。'],
+  PLANT_EXISTS: [409, '该范围取值已由部署配置定义，不能重新定义。'],
+  SOURCE_EXISTS: [409, '该数据库已接入此业务域。'],
+  SOURCE_ACCESS_REQUIRED: [409, 'Workbench 角色尚无该数据库的 Lake Formation 权限，请按 details 授权后重新检查。'],
+  ADMIN_INPUT_INVALID: [422, '管理输入未通过校验，请按 details 修改后重试。'],
+  DOCUMENT_TOO_LARGE: [413, '文档超过 256 KB 的大小限制。'],
+  GLUE_UNAVAILABLE: [503, '当前无法读取 Glue 数据目录或 Lake Formation 权限，请稍后重试。'],
   INTERNAL_ERROR: [500, '请求未能完成。']
 };
+const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID'];
+// The T4-T8 replenishment pipeline. A lightweight deployment hides these modules and their routes.
+const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
 
 class ApiError extends Error {
   constructor(code) {
@@ -275,7 +288,7 @@ function guardManifest(manifest, domainId, plants, missingCode) {
 
 export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
   registry = loadRegistry({ production: env.SAGE_PRODUCTION === 'true', domains: env.SAGE_DOMAINS_JSON }), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
-  t8Dependencies, t9Dependencies, semanticDependencies, accessDependencies, stateDependencies } = {}) {
+  t8Dependencies, t9Dependencies, semanticDependencies, accessDependencies, stateDependencies, adminDependencies } = {}) {
   const t9Mode = env.SAGE_T9_MODE;
   if (t9Mode !== undefined && !['candidate', 'active'].includes(t9Mode)) throw new Error('Invalid T9 mode');
   const agent = t9Mode && (t9Dependencies?.agent ?? configureAgentCore(env));
@@ -288,12 +301,16 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
     now: stateDependencies?.now ?? t9Dependencies?.now };
   const conversations = t9Mode && (table ? createDynamoConversationStore(state) : conversationStore(state.now));
   const limit = createRateLimiter({ ...state, limits: readRateLimits(env.SAGE_RATE_LIMIT_JSON) });
-  const { catalog, scopeCatalog = catalog, getManifest } = registry;
-  // Recognise every known domain and plant before authorization so a question about an unauthorized plant is refused.
-  const matchScope = question => ({
-    domains: matching(scopeCatalog.domains, question), plants: matching(scopeCatalog.plants, question)
-  });
+  const { catalog, getManifest } = registry;
+  const mode = env.SAGE_DEPLOYMENT_MODE ?? 'advanced';
+  if (!['lightweight', 'advanced'].includes(mode)) throw new Error('Invalid deployment mode');
   const authenticate = configureIdentity(env, catalog);
+  const groups = readAccessGroups(env, catalog);
+  // Managed domains, scope values and grants extend the static catalog for each request.
+  let semanticService;
+  const admin = configureAdmin({ env, registry, accessGroups: groups, dependencies: adminDependencies,
+    staticSemantic: domainId => semanticService?.config(domainId),
+    onError: () => audit({ event: 'sage.admin.catalog', outcome: 'unavailable' }) });
   const t4 = configureSources(env, catalog, t4Dependencies);
   const t5 = configureOntology(env, catalog, t4, t5Dependencies);
   const t6 = configureValidation(env, catalog, t4, t5, t6Dependencies);
@@ -306,10 +323,18 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
     ?? (env.SAGE_T8_BUCKET ? configureReleasePreparation(env, { registry, t4, t5, t6, t7 }, t8Dependencies?.preparation) : null);
   t8 = configureRelease(env, registry, preparation, t8Dependencies);
   const semanticAdapters = semanticDependencies ?? semanticDefaults(env);
-  const semanticService = configureSemantic(env, catalog, semanticAdapters);
+  semanticService = configureSemantic(env, catalog, {
+    lookup: async domainId => {
+      const view = await admin.effective.get();
+      return view.managed.has(domainId)
+        ? { domain: view.catalog.domains.find(({ id }) => id === domainId), config: view.semanticConfig(domainId) } : null;
+    },
+    ...(admin.documents ? { documents: domainId => admin.documents.modelDocuments(domainId) } : {}),
+    // Lake Formation sync must not revoke access because of a stale managed catalog, so it reads the catalog now.
+    ...(admin.effective.managed ? { accessGroups: async () => (await admin.effective.get({ fresh: true })).groups } : {}),
+    ...semanticAdapters });
   const semantic = env.SAGE_DEMO_SEMANTIC_JSON
     ? withDemoModel(semanticService, { json: env.SAGE_DEMO_SEMANTIC_JSON, catalog, audit, now: state.now }) : semanticService;
-  const groups = readAccessGroups(env, catalog);
   const dataAccess = groups.length ? createDataAccess({ groups, region: env.AWS_REGION, ...accessDependencies }) : undefined;
   const semanticTools = semantic && semanticAdapters.retrieval && createSemanticTools({ semantic, catalog, dataAccess,
     retrieval: semanticAdapters.retrieval,
@@ -318,12 +343,12 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   const semanticAsk = Boolean(mcpOrigin && semanticTools);
   const semanticRelay = semanticAsk && createSemanticRelay({ semantic, retrieval: semanticAdapters.retrieval,
     chat: semanticAdapters.chat, answerWithModel: env.SAGE_SEMANTIC_ANSWER_WITH_MODEL === 'true' });
-  const plantName = id => catalog.plants.find(plant => plant.id === id).name;
   // Modules whose backend this deployment has. Published releases, including fixtures, have pages of their own.
   const released = Boolean(t8) || catalog.domains.some(domain => domain.activeReleaseId || domain.candidates.length);
   const modules = Object.entries({ playground: true, semantic, sources: released || t4, ontologies: released || t5,
     metrics: released || t7, validation: released || t6, releases: released || t6, preview: released })
-    .filter(([, available]) => available).map(([module]) => module);
+    .filter(([module, available]) => available && (mode !== 'lightweight' || !legacyModules.includes(module)))
+    .map(([module]) => module);
   const pin = domain => t8?.enabled(domain.id) ? t8.pin(domain.id) : getManifest(domain.activeReleaseId);
 
   return createServer(async (req, res) => {
@@ -333,6 +358,14 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
     res.setHeader('x-content-type-options', 'nosniff');
     const trace = { event: 'sage.audit', requestId, at: new Date().toISOString(), action: 'unknown' };
     const started = performance.now();
+    // The effective catalog of this request: static configuration plus managed domains and scope values.
+    let view;
+    let catalog = registry.catalog;
+    // Recognise every known domain and plant before authorization so a question about an unauthorized plant is refused.
+    const matchScope = question => ({
+      domains: matching(view.scopeCatalog.domains, question), plants: matching(view.scopeCatalog.plants, question)
+    });
+    const plantName = id => catalog.plants.find(plant => plant.id === id).name;
     let status = 200;
     let body;
     try {
@@ -346,7 +379,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       status = errorStatus;
       trace.errorCode = code;
       if (status === 403) trace.policyDecision = 'denied';
-      body = { error: { code, message, ...(['SEMANTIC_MODEL_INVALID', 'ACCESS_SYNC_FAILED'].includes(code) && Array.isArray(error.details)
+      body = { error: { code, message, ...(detailCodes.includes(code) && Array.isArray(error.details)
         ? { details: error.details } : {}) } };
       if (status === 401) res.setHeader('www-authenticate', 'Bearer');
       if (status === 429) res.setHeader('retry-after', String(error.retryAfter));
@@ -368,6 +401,11 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       trace.identityDecision = auth.status;
       if (auth.status === 'unavailable') reject('IDENTITY_UNAVAILABLE');
       if (auth.status !== 'authenticated') reject('UNAUTHENTICATED');
+      view = await admin.effective.get();
+      catalog = view.catalog;
+      if (view.status !== 'static') trace.catalog = { version: view.version, status: view.status };
+      const staticGrants = auth.identity.grants;
+      auth.identity = { ...auth.identity, grants: [...staticGrants, ...view.grantsFor(auth.identity)] };
       const { issuer, subject, grants, accessGroups } = auth.identity;
       trace.actor = { issuer, subject };
       if (url.search) reject('BAD_REQUEST');
@@ -395,7 +433,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         const context = configureContext({ pin, authorize, t8, querySql: contextSql,
           audit: event => audit({ ...trace, ...event }),
-          extend: server => semanticTools?.register(server, { grants, identity: auth.identity, requestId }) });
+          extend: server => semanticTools?.register(server, { grants, identity: auth.identity, requestId, catalog,
+            groups: view.groups }) });
         trace.action = pathname === '/mcp' ? 'mcp' : 'model.sql';
         if (pathname === '/mcp') {
           const origin = req.headersDistinct.origin;
@@ -419,7 +458,33 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (pathname === '/v1/me' && req.method === 'GET') {
         trace.action = 'me';
         return { issuer, subject, roles: [...new Set(grants.map(grant => grant.role))], accessGroups,
-          domains: displayScopes(grants, catalog), modules };
+          domains: displayScopes(grants, catalog), modules,
+          // Names of the scope values this identity holds grants on, static and managed.
+          plants: catalog.plants.filter(({ id }) => grants.some(grant => grant.plants.includes(id)))
+            .map(({ id, name }) => ({ id, name })),
+          capabilities: { mode, legacyModules: mode !== 'lightweight',
+            catalogAdmin: grants.some(grant => permits(grant, 'catalog.admin')) } };
+      }
+      const adminRoute = pathname.startsWith('/v1/admin/') && matchAdminRoute(req.method, pathname);
+      if (pathname.startsWith('/v1/admin/')) {
+        if (!adminRoute) reject('NOT_FOUND');
+        trace.action = adminRoute.action;
+        if (adminRoute.scope === 'domain') trace.domainId = adminRoute.params[0];
+        if (!adminAllowed(adminRoute, { grants, staticGrants })) reject('FORBIDDEN');
+        trace.policyDecision = 'allowed';
+        const bodyPresent = req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0'
+          || req.headers['transfer-encoding'] !== undefined;
+        const payload = adminRoute.fields && (!adminRoute.optionalBody || bodyPresent)
+          ? await readBody(req, adminRoute.fields, 64 * 1024) : {};
+        trace.operationId = typeof payload.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
+          ? payload.operationId : undefined;
+        const result = await admin.handle({ action: adminRoute.action, actor: { issuer, subject }, payload,
+          params: adminRoute.params });
+        if (adminRoute.fields) {
+          trace.admin = { version: result.version, ...(result.replayed ? { replayed: true } : {}),
+            ...(result.source ? { database: result.source.database, access: result.source.access } : {}) };
+        }
+        return result;
       }
       if (pathname === '/v1/domains' && req.method === 'GET') {
         trace.action = 'domains.list';
@@ -443,6 +508,26 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
 
       const path = /^\/v1\/domains\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
+      const documentEndpoint = path && matchDocumentRoute(req.method, path[2]);
+      if (documentEndpoint) {
+        const [, domainId] = path;
+        trace.action = documentEndpoint.action;
+        trace.domainId = domainId;
+        if (!plantAccess(grants, domainId, documentEndpoint.permission).length) reject('FORBIDDEN');
+        trace.policyDecision = 'allowed';
+        const payload = documentEndpoint.fields ? await readBody(req, documentEndpoint.fields, documentBodyLimit) : undefined;
+        trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
+          ? payload.operationId : undefined;
+        const result = await admin.handle({ action: documentEndpoint.action, domainId, actor: { issuer, subject }, payload,
+          params: documentEndpoint.params });
+        const document = result.document;
+        if (document) {
+          trace.document = { id: document.id, revision: document.revision, sha256: document.sha256,
+            sections: document.sections.length, ...(result.replayed ? { replayed: true } : {}),
+            ...(result.unchanged ? { unchanged: true } : {}) };
+        }
+        return { domainId, ...result };
+      }
       const semanticEndpoint = path && semanticRoutes.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (semanticEndpoint) {
         const [, domainId, tail] = path;
@@ -462,6 +547,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           scanId: result.scan?.id, version: result.version };
         return { domainId, ...result };
       }
+      // A lightweight deployment has no T4-T8 pipeline routes.
+      if (path && mode === 'lightweight') reject('NOT_FOUND');
       const ontologyEndpoint = path && t5Routes.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (ontologyEndpoint) {
         const [, domainId, tail] = path;

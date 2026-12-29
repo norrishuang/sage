@@ -3,6 +3,7 @@ import test from 'node:test';
 import { loadRegistry } from '../release/registry.mjs';
 import { loadSemanticModel } from './model.mjs';
 import { configureSemantic, modelRevision, overlayHuman } from './service.mjs';
+import { draftModel } from './induce.mjs';
 
 const catalog = loadRegistry().catalog;
 const demo = () => structuredClone(loadSemanticModel(new URL('../../../fixtures/demo/replenishment/semantic-model.json', import.meta.url)));
@@ -220,4 +221,45 @@ test('approval syncs Lake Formation access and fails closed on sync errors', asy
   assert.equal(bad.graphs.length, 0);
   assert.equal((await call(bad.semantic, 'semantic.state', editor)).approved, null);
   assert.deepEqual(synced, ['replenishment', 'replenishment']);
+});
+
+test('managed domains resolve at runtime, sync Lake Formation with effective access groups and scan per source', async () => {
+  const groups = [{ id: 'north-sales', roleArn: 'arn:aws-cn:iam::123456789012:role/north',
+    grants: [{ role: 'planner', domainId: 'ecommerce', plants: ['NORTH'] }] }];
+  const synced = [];
+  const scans = [];
+  const domain = { id: 'ecommerce', name: '电商', aliases: ['电商'], plants: ['NORTH'] };
+  const config = { sources: [{ database: 'sage_demo', exclude: ['*_tmp'], scopeColumn: 'plant_id', access: 'ready' },
+    { database: 'blocked_db', access: 'needs_grant' }], scopes: [{ id: 'region', label: '区域' }] };
+  const document = { id: 'refund', kind: 'sop', title: '退款', concepts: [], sections: [{ id: '1', title: '1 目的', summary: '规范退款。' }] };
+  const { semantic, settle } = fixture({
+    lookup: async id => id === 'ecommerce' ? { domain, config } : null,
+    documents: async () => [document],
+    accessGroups: async () => groups,
+    draftModel,
+    scanner: { scanDatabases: async request => { scans.push(request); return { sources: scannedSources(), skipped: [], truncated: false }; } },
+    chat: undefined,
+    syncAccess: async (model, previous, effective) => {
+      synced.push([model.domain.id, effective.groups]);
+      return { created: [], updated: [], deleted: [], granted: [], revoked: [], unchanged: [], errors: [] };
+    }
+  });
+  const managed = (action, actor, payload, resourceId) => semantic.handle({ action, domainId: 'ecommerce', actor, payload, resourceId });
+  const state = await managed('semantic.state', editor);
+  assert.deepEqual([state.configured, state.databases], [true, ['sage_demo', 'blocked_db']]);
+  await assert.rejects(managed('semantic.scan', editor, { operationId: 'all' }),
+    error => error.code === 'SOURCE_ACCESS_REQUIRED' && error.details[0] === 'blocked_db');
+  await managed('semantic.scan', editor, { operationId: 'ready', databases: ['sage_demo'] });
+  await settle();
+  assert.deepEqual(scans[0].filters, { sage_demo: { include: undefined, exclude: ['*_tmp'] } });
+  const { draft, scans: recorded } = await managed('semantic.state', editor);
+  assert.equal(recorded[0].status, 'succeeded', JSON.stringify(recorded[0]));
+  const model = await semantic.getModel('ecommerce', draft.revision);
+  assert.deepEqual(model.documents, [document]);
+  assert.ok(model.sources.filter(source => source.columns.some(column => column.name === 'plant_id'))
+    .every(source => source.rowScopes.region === 'plant_id'));
+  await managed('semantic.submit', editor, { operationId: 's', expectedVersion: 1 });
+  await managed('semantic.review', reviewer, { operationId: 'r', revision: draft.revision, decision: 'approve' });
+  assert.deepEqual(synced, [['ecommerce', groups]]);
+  await assert.rejects(semantic.handle({ action: 'semantic.state', domainId: 'unknown', actor: editor }), { code: 'NOT_FOUND' });
 });

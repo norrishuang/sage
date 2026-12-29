@@ -1,12 +1,14 @@
-import { allowedDomains, homeModule, legacyPath, managedPath, modules, pagePath, parseRoute } from './routes.mjs';
+import { allowedDomains, homeModule, legacyPath, managedPath, moduleEnabled, modules, navigation as navigationFor,
+  pagePath, parseRoute } from './routes.mjs';
 import { answerView, detailView, domainPicker, domainSection, el, facts, heading, icon, link,
-  plantName, problem, recordsFor, roleNames, state, timestamp } from './views.mjs';
+  plantName, problem, recordsFor, rememberPlants, roleNames, state, timestamp } from './views.mjs';
 import { managedSection, managedDetail } from './sources.mjs';
 import { ontologySection, ontologyWorkspace } from './ontologies.mjs';
 import { semanticPage } from './semantic.mjs';
 import { releaseValidation, validationDetail, validationSection } from './validation.mjs';
 import { metricDetail, metricSection } from './metrics.mjs';
 import { releaseCandidateView, releasePath, releaseSection, retainedReleaseView } from './releases.mjs';
+import { adminPage } from './admin.mjs';
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
@@ -49,13 +51,15 @@ function canPreviewScope(domain, scope) {
 function renderChrome(route, home) {
   const domains = identity?.domains ?? [];
   const active = route?.module === 'preview' ? 'releases' : route?.module;
-  nav.replaceChildren(...Object.entries(modules)
-    .filter(([module]) => module !== 'preview' && allowedDomains(domains, module).length)
-    .map(([module, item]) => {
-      const anchor = link(pagePath(module), [icon(item.icon), item.label]);
-      if (module === active) anchor.setAttribute('aria-current', route.id || route.plant ? 'location' : 'page');
-      return anchor;
-    }));
+  const anchor = module => {
+    const item = link(pagePath(module), [icon(modules[module].icon), modules[module].label]);
+    if (module === active) item.setAttribute('aria-current', route.id || route.plant ? 'location' : 'page');
+    return item;
+  };
+  const { core, legacy, grouped } = identity ? navigationFor(domains, identity.capabilities) : { core: [], legacy: [] };
+  nav.replaceChildren(...core.map(anchor), ...(grouped && legacy.length ? [el('div', { class: 'nav-group', role: 'group',
+    'aria-labelledby': 'nav-legacy' }, el('p', { id: 'nav-legacy', class: 'nav-group-title' }, '高级治理（补货示例）'),
+  el('small', {}, '以下模块属于补货示例的发布流水线。'), legacy.map(anchor))] : legacy.map(anchor)));
   nav.hidden = !nav.childElementCount;
   account.replaceChildren();
   account.hidden = !identity;
@@ -83,6 +87,19 @@ function clearSession(error, route) {
 function recover(error, route, retry) {
   clearSession(error, route);
   return problem(error, retry);
+}
+
+function adminActions(route, signal) {
+  return {
+    signal, read: path => api('/v1/admin/' + path, signal),
+    write: (path, body, method) => api('/v1/admin/' + path, signal, body, method),
+    error: (error, retry) => recover(error, route, retry),
+    // Catalog writes change the domains and grants in /v1/me, so the session is read again.
+    refresh: notice => {
+      identity = undefined;
+      show({ focus: true, notice: typeof notice === 'string' ? notice : undefined });
+    }
+  };
 }
 
 async function releaseData(domain, signal) {
@@ -381,7 +398,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
       if (!identity) {
         identity = withModules(await api('/v1/me', signal));
         if (signal.aborted) return;
-        renderChrome(route, homeModule(identity.domains));
+        renderChrome(route, homeModule(identity.domains, identity.capabilities));
         const authorized = allowedDomains(identity.domains, route.module);
         if (!authorized.length || (preview && !authorized.some(item => item.id === domain.id))) {
           throw new RequestError('FORBIDDEN');
@@ -503,8 +520,9 @@ async function show({ focus = false, notice } = {}) {
       const sessionData = await api('/v1/me', signal);
       if (signal.aborted) return;
       identity = withModules(sessionData);
+      rememberPlants(sessionData.plants);
     }
-    const home = homeModule(identity.domains);
+    const home = homeModule(identity.domains, identity.capabilities);
     if (route?.module === 'home' && home) {
       history.replaceState(null, '', pagePath(home));
       route = parseRoute(location.pathname);
@@ -512,8 +530,11 @@ async function show({ focus = false, notice } = {}) {
     renderChrome(route, home);
 
     let content;
-    if (!route) {
-      throw new RequestError('NOT_FOUND');
+    if (!route || (route.module !== 'home' && !moduleEnabled(identity.capabilities, route.module))) {
+      // Lightweight deployments have no replenishment pipeline; the admin page needs catalog.admin.
+      throw new RequestError(route?.module === 'admin' ? 'FORBIDDEN' : 'NOT_FOUND');
+    } else if (route.module === 'admin') {
+      content = await adminPage(route, adminActions(route, signal), new URLSearchParams(location.search).get('domain'));
     } else if (!home) {
       content = [heading('业务工作台'), state('暂无业务访问权限', '请联系业务管理员获取授权。')];
     } else {
@@ -555,7 +576,7 @@ async function show({ focus = false, notice } = {}) {
   } catch (error) {
     if (!signal.aborted) {
       const retry = !['FORBIDDEN', 'NOT_FOUND', 'NOT_IMPLEMENTED'].includes(error.code) && (() => show({ focus }));
-      const home = identity && homeModule(identity.domains);
+      const home = identity && homeModule(identity.domains, identity.capabilities);
       main.replaceChildren(heading(modules[route?.module]?.label ?? '工作台'), recover(error, route, retry),
         home && !retry
           ? link(pagePath(home), '返回首页', 'back') : document.createTextNode(''));

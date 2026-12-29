@@ -6,8 +6,13 @@ export const modules = {
   metrics: { label: '指标', icon: 'chart', roles: ['planner', 'editor', 'metric_owner', 'admin'] },
   validation: { label: '校验', icon: 'check', roles: ['editor', 'reviewer', 'publisher', 'quality_owner', 'admin'] },
   releases: { label: '发布', icon: 'layers', roles: ['editor', 'reviewer', 'publisher', 'quality_owner', 'admin'] },
-  preview: { label: '草稿预览', roles: ['editor', 'admin'] }
+  preview: { label: '草稿预览', roles: ['editor', 'admin'] },
+  admin: { label: '管理', icon: 'settings', roles: [] }
 };
+
+// The T4-T8 replenishment pipeline. Lightweight deployments have no backend for these pages.
+export const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
+export const adminTabs = { domains: '业务域', sources: '数据源', grants: '授权', history: '变更记录' };
 
 const moduleRoute = /^\/(playground|sources|ontologies|semantic|metrics|validation|releases)\/?$/;
 const detailRoute = /^\/(sources|ontologies|validation|releases)\/([a-z0-9.-]{1,128})\/?$/;
@@ -15,6 +20,7 @@ const metricRoute = /^\/metrics\/([a-z0-9][a-z0-9._-]{0,127})\/?$/;
 const managedRoute = /^\/sources\/(glue|sop)\/([a-z0-9][a-z0-9.-]{0,63})(?:\/revisions\/([1-9]\d{0,15}))?\/?$/;
 const previewRoute = /^\/releases\/([a-z0-9.-]{1,128})\/preview\/?$/;
 const ontologyWorkspaceRoute = /^\/ontologies\/workspaces\/([A-Z][A-Z0-9_-]{0,31})(?:\/(editor|history)|\/artifacts\/([a-f0-9]{64}))?\/?$/;
+const adminRoute = /^\/admin(?:\/(domains|sources|grants|history))?\/?$/;
 const legacy = new Map(Object.entries({
   playground: 'playground', serve: 'playground', source: 'sources', sources: 'sources',
   artifacts: 'ontologies', ontology: 'ontologies', ontologies: 'ontologies',
@@ -23,6 +29,8 @@ const legacy = new Map(Object.entries({
 
 export function parseRoute(pathname) {
   if (pathname === '/') return { module: 'home' };
+  const admin = adminRoute.exec(pathname);
+  if (admin) return { module: 'admin', tab: admin[1] ?? 'domains' };
   const moduleMatch = moduleRoute.exec(pathname);
   if (moduleMatch) return { module: moduleMatch[1] };
   const metric = metricRoute.exec(pathname);
@@ -51,9 +59,32 @@ export function allowedDomains(domains, module) {
     domain.grants.some(grant => modules[module].roles.includes(grant.role) && grant.plants.length));
 }
 
-export function homeModule(domains) {
+// Without capabilities (older servers) every module keeps its place.
+export function moduleEnabled(capabilities, module) {
+  if (module === 'admin') return capabilities?.catalogAdmin === true;
+  return !(legacyModules.includes(module) && capabilities?.legacyModules === false);
+}
+
+export function homeModule(domains, capabilities) {
   return ['playground', 'releases', 'sources', 'ontologies', 'metrics', 'validation', 'semantic']
-    .find(module => allowedDomains(domains, module).length);
+    .find(module => moduleEnabled(capabilities, module) && allowedDomains(domains, module).length)
+    ?? (moduleEnabled(capabilities, 'admin') ? 'admin' : undefined);
+}
+
+// The modules shown in the sidebar. Advanced deployments group the replenishment pipeline under its own heading.
+export function navigation(domains, capabilities) {
+  const shown = module => moduleEnabled(capabilities, module) &&
+    (module === 'admin' || allowedDomains(domains, module).length > 0);
+  return {
+    core: ['playground', 'semantic', 'admin'].filter(shown),
+    legacy: legacyModules.filter(module => module !== 'preview' && shown(module)),
+    grouped: Boolean(capabilities) && capabilities.legacyModules !== false
+  };
+}
+
+export function adminPath(tab, domain) {
+  const path = '/admin' + (tab && tab !== 'domains' ? '/' + tab : '');
+  return domain ? path + '?' + new URLSearchParams({ domain }) : path;
 }
 
 export function pagePath(module, id, domain) {

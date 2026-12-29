@@ -17,7 +17,7 @@ const isThrottled = error => Boolean(error?.$retryable?.throttling) || error?.$m
 const isUnavailable = error => ['EntityNotFoundException', 'AccessDeniedException'].includes(error?.name);
 
 // Linear matching: a regular expression built from many wildcards could backtrack for a very long time.
-function matches(pattern, name) {
+export function matches(pattern, name) {
   const [head, ...rest] = pattern.toLowerCase().split('*');
   if (!rest.length) return name === head;
   const tail = rest.pop();
@@ -42,7 +42,7 @@ function sourceId(database, table, used) {
   return id;
 }
 
-function tableFormat(table) {
+export function tableFormat(table) {
   if (table.TableType === 'VIRTUAL_VIEW') return 'view';
   const parameters = table.Parameters ?? {};
   const storage = table.StorageDescriptor ?? {};
@@ -92,15 +92,20 @@ export function createCatalogScanner({ glue = new GlueClient({ maxAttempts: 2 })
   if (catalogId !== undefined && !/^[0-9]{12}$/.test(catalogId)) throw new Error('catalogId must be a 12-digit account ID.');
   const catalog = catalogId ? { CatalogId: catalogId } : {};
 
-  async function scanDatabases({ databases, include, exclude, maxTables = 200, signal } = {}) {
+  // filters: optional include and exclude patterns per database, applied in addition to include and exclude.
+  async function scanDatabases({ databases, include, exclude, filters = {}, maxTables = 200, signal } = {}) {
     const validGlobs = value => value === undefined || (Array.isArray(value) && value.length <= 100
       && value.every(pattern => typeof pattern === 'string' && glob.test(pattern)));
     if (!Array.isArray(databases) || !databases.length
       || !databases.every(name => typeof name === 'string' && identifier.test(name))
       || !validGlobs(include) || !validGlobs(exclude)
+      || !filters || typeof filters !== 'object' || Array.isArray(filters)
+      || !Object.values(filters).every(filter => validGlobs(filter?.include) && validGlobs(filter?.exclude))
       || !Number.isInteger(maxTables) || maxTables < 1 || maxTables > maxSources) fail('BAD_REQUEST');
-    const selected = name => (!include?.length || include.some(pattern => matches(pattern, name)))
+    const passes = (name, include, exclude) => (!include?.length || include.some(pattern => matches(pattern, name)))
       && !exclude?.some(pattern => matches(pattern, name));
+    const selected = (name, database) => passes(name, include, exclude)
+      && (!Object.hasOwn(filters, database) || passes(name, filters[database].include, filters[database].exclude));
     const send = command => {
       const timeout = AbortSignal.timeout(10_000);
       return glue.send(command, { abortSignal: signal ? AbortSignal.any([signal, timeout]) : timeout });
@@ -126,7 +131,7 @@ export function createCatalogScanner({ glue = new GlueClient({ maxAttempts: 2 })
         const tables = page.TableList ?? [];
         for (const [index, table] of tables.entries()) {
           const name = String(table.Name ?? '');
-          if (!selected(name)) continue;
+          if (!selected(name, database)) continue;
           const { reason, columns } = readTable(table);
           if (reason) {
             skipped.push({ database, table: cap(name, 255), reason });

@@ -62,8 +62,9 @@ export function accessGroupConfig(scope: Construct, props: AccessGroupProps) {
     }));
     role.addToPolicy(new iam.PolicyStatement({ actions: ['lakeformation:GetDataAccess'], resources: ['*'], conditions: region }));
     role.addToPolicy(new iam.PolicyStatement({
+      // Domains and their databases are managed at runtime; Lake Formation grants decide what each group reads.
       actions: ['glue:GetDatabase', 'glue:GetTable', 'glue:GetTables', 'glue:GetPartitions'],
-      resources: [glueArn('catalog'), ...databases.flatMap(name => [glueArn('database', name), glueArn('table', name + '/*')])],
+      resources: [glueArn('catalog'), glueArn('database', '*'), glueArn('table', '*/*')],
     }));
     role.addToPolicy(new iam.PolicyStatement({
       actions: ['s3:GetObject', 's3:PutObject', 's3:AbortMultipartUpload', 's3:ListMultipartUploadParts'],

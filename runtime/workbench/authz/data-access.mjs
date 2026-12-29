@@ -15,8 +15,9 @@ export function createDataAccess({ groups, region, sts = new STSClient({ region,
   const clients = new Map();
   const asks = (grants, domainId) => grants.filter(grant => grant.domainId === domainId && permits(grant, 'ask'));
 
-  function resolve(identity, domainId) {
-    const matched = groups.filter(({ id, grants }) => identity.accessGroups.includes(id) && asks(grants, domainId).length);
+  // current: the access groups with their effective grants (static plus managed) for this request.
+  function resolve(identity, domainId, current = groups) {
+    const matched = current.filter(({ id, grants }) => identity.accessGroups.includes(id) && asks(grants, domainId).length);
     if (matched.length > 1) {
       throw Object.assign(new SageError('ACCESS_AMBIGUOUS'), { groups: matched.map(({ id }) => id).sort() });
     }
