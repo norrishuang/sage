@@ -6,6 +6,7 @@ import { fail, SageError } from '../errors.mjs';
 import { checkSemanticModel, confirmed, dropDangling } from './model.mjs';
 import { importOntology } from './ontology-import.mjs';
 import { applyInverse, applyOperations, inverseOf } from './ontology-ops.mjs';
+import { suggestionActions } from './ontology-suggest.mjs';
 import { modelToTurtle } from './rdf.mjs';
 import { diffModels, listRevisions } from './revisions.mjs';
 import { guardRevision } from './draft-guard.mjs';
@@ -30,6 +31,10 @@ export const semanticFields = {
   'semantic.ontology.ops': ['operationId', 'expectedVersion', 'ops'],
   'semantic.ontology.undo': ['operationId', 'expectedVersion'],
   'semantic.ontology.redo': ['operationId', 'expectedVersion'],
+  'semantic.ontology.suggest': ['operationId', 'expectedVersion', 'intent'],
+  'semantic.ontology.suggestion.check': ['operationId', 'expectedVersion'],
+  'semantic.ontology.suggestion.apply': ['operationId', 'expectedVersion', 'items'],
+  'semantic.ontology.suggestion.discard': ['operationId'],
   'semantic.submit': ['operationId', 'expectedVersion'],
   'semantic.review': ['operationId', 'revision', 'decision', 'reason'],
   'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions']
@@ -181,7 +186,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
   // grants for Lake Formation sync; contexts the IDs of every Context whose approved model can share tables with
   // another; recordAccess keeps the outcome of the sync that an approval ran.
   const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri, verifyQuery, syncAccess,
-    lookup, documents: currentDocuments, accessGroups, recordAccess,
+    lookup, documents: currentDocuments, accessGroups, recordAccess, suggestTimeoutMs,
     contexts = async () => catalog.domains.map(({ id }) => id),
     now = () => new Date(), schedule = task => { task().catch(() => {}); } } = dependencies;
 
@@ -680,6 +685,9 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     }
   };
 
+  Object.assign(actions, suggestionActions({ read, update, store, scope: domainScope, getModel, replay,
+    fingerprintOf: modelRevision, changeOntology, chat, now, timeoutMs: suggestTimeoutMs }));
+
   // record runs in the same state update and returns more fields of the result.
   function setDraft(domainId, actor, payload, revision, via, {
     fingerprint = canonicalJson({ expectedVersion: payload.expectedVersion, revision }), extra, record } = {}) {
@@ -701,12 +709,14 @@ export function configureSemantic(env, catalog, dependencies = {}) {
   }
 
   // Applies ops, or undoes or redoes the latest change, and writes the result as the next draft. The version check
-  // also guards the stacks: they change only together with the draft.
-  async function changeOntology(domainId, domain, actor, payload, via) {
+  // also guards the stacks: they change only together with the draft. An AI suggestion that is applied names itself
+  // in suggestion; check and mark are its hooks (see ontology-suggest.mjs).
+  async function changeOntology(domainId, domain, actor, payload, via, { suggestion, check, mark } = {}) {
     const { operationId, expectedVersion, ops } = payload;
     if (!Number.isSafeInteger(expectedVersion)) fail('BAD_REQUEST');
     const scope = domainScope(domainId);
-    const fingerprint = modelRevision({ expectedVersion, via, ...(via === 'ops' ? { ops: ops ?? null } : {}) });
+    const fingerprint = modelRevision({ expectedVersion, via, ...(via === 'ops' ? { ops: ops ?? null } : {}),
+      ...(suggestion ? { suggestion } : {}) });
     const respond = async ({ change, ...result }) => {
       const { inverse, ops: _, ...described } = JSON.parse(await store.getArtifact(scope, 'ontology-change', change));
       return { ...result, change: { id: change, ...described } };
@@ -714,6 +724,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     const state = await read(domainId);
     const previous = replay(state, operationId, fingerprint);
     if (previous) return respond(previous);
+    check?.(state, (state.draft ?? state.approved)?.revision);
     if (expectedVersion !== state.version) fail('REVISION_CONFLICT');
     const base = state.draft ?? state.approved;
     if (!base) fail('WORKFLOW_CONFLICT');
@@ -724,7 +735,8 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     if (via === 'ops') {
       const applied = applyOperations(model, ops);
       next = applied.model;
-      change = { ops, inverse: inverseOf(model, next), summary: applied.summary, warnings: applied.warnings };
+      change = { ops, inverse: inverseOf(model, next), summary: applied.summary, warnings: applied.warnings,
+        ...(suggestion ? { suggestion } : {}) };
     } else {
       entry = changesOf(state)[via].at(-1);
       if (!entry) fail('ONTOLOGY_HISTORY_EMPTY');
@@ -736,18 +748,20 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     const id = entry?.change ?? modelRevision(change);
     if (!entry) await store.putArtifact(scope, 'ontology-change', id, canonicalJson(change));
     return respond(await setDraft(domainId, actor, payload, revision, via, { fingerprint, record(current, at) {
+      check?.(current, base.revision);
       // setDraft has moved the draft on; the stacks still end at the revision the change started from.
       const { undo, redo } = changesOf(current, base.revision);
       const [from, to] = via === 'redo' ? [redo, undo] : [undo, redo];
       if (via === 'ops') {
         undo.push({ change: id, before: base.revision, after: revision, actor, at, count: ops.length,
-          summary: change.summary.slice(0, 5) });
+          summary: change.summary.slice(0, 5), ...(suggestion ? { suggestion } : {}) });
         redo.length = 0;
       } else {
         to.push(from.pop());
       }
       current.ontologyChanges = { revision, undo: undo.slice(-changeLimit), redo: redo.slice(-changeLimit) };
-      return { change: id, history: { undo: current.ontologyChanges.undo.length, redo: current.ontologyChanges.redo.length } };
+      return { change: id, history: { undo: current.ontologyChanges.undo.length, redo: current.ontologyChanges.redo.length },
+        ...mark?.(current, at, id) };
     } }));
   }
 

@@ -9,7 +9,8 @@ import { notConnected, semanticAccess, semanticState, statusPanel, submitPanel }
 export const semanticEvents = {
   'draft.scan': '扫描生成草稿', 'draft.edit': '编辑草稿', 'draft.import': '导入草稿', 'draft.adopt': '采用修订为草稿',
   'review.submitted': '提交审核', 'review.withdrawn': '审核已撤回', 'review.approve': '批准', 'review.reject': '退回',
-  'review.failed': '批准未通过检查', 'bootstrap.demo': '安装演示模型'
+  'review.failed': '批准未通过检查', 'bootstrap.demo': '安装演示模型',
+  'suggestion.created': '生成 AI 修改建议', 'suggestion.applied': '应用 AI 修改建议', 'suggestion.discarded': '丢弃 AI 修改建议'
 };
 const origins = { scan: '扫描', edit: '编辑', import: '导入', adopt: '采用', bootstrap: '演示模型', ops: '本体编辑', undo: '撤销',
   redo: '重做' };
@@ -160,7 +161,7 @@ function revisionRow(domain, data, access, actions, compare, item) {
 function historyPanel(domain, history) {
   return el('details', { class: 'expandable' }, el('summary', {}, '操作历史（最近 ' + history.length + ' 条）'),
     el('ol', { class: 'source-list' }, history.map(item => el('li', {}, el('strong', {}, semanticEvents[item.event] ?? item.event), ' · ',
-      link(semanticPath(domain.id, item.revision), hash(item.revision)), ' · ' + byline(item.actor, item.at),
+      item.revision && link(semanticPath(domain.id, item.revision), hash(item.revision)), ' · ' + byline(item.actor, item.at),
       item.reason && el('p', { class: 'sop-text' }, '意见：' + item.reason)))));
 }
 

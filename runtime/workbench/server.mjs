@@ -61,6 +61,10 @@ const messages = {
   ONTOLOGY_INVALID: [422, '本体文件或映射无法解析，请按 details 修改后重试。'],
   ONTOLOGY_OPS_INVALID: [422, '本体编辑操作未通过校验，未做任何修改。请按 details 修改后重试。'],
   ONTOLOGY_HISTORY_EMPTY: [409, '当前草稿没有可撤销或重做的本体编辑。'],
+  SUGGESTION_STALE: [409, '草稿在生成此修改建议后已变化，请重新校验或重新生成。'],
+  SUGGESTION_CLOSED: [409, '此修改建议已应用或已丢弃。'],
+  MODEL_TIMEOUT: [504, '模型响应超时，请稍后重试或缩小修改范围。'],
+  MODEL_UNAVAILABLE: [503, '模型服务暂时不可用，请稍后重试。'],
   ONTOLOGY_FORMAT_UNSUPPORTED: [422, '目前只支持导入 Turtle（.ttl）格式的本体，请转换后重试。'],
   ACCESS_SYNC_FAILED: [409, 'Lake Formation 权限同步未完成，修订未批准。请按 details 处理后重新批准。'],
   NO_DRAFT: [409, '该 Context 尚无草稿修订。'],
@@ -137,6 +141,12 @@ const semanticRoutes = [
   route('POST', 'semantic/ontology/redo', 'ontologies.write', 'semantic.ontology.redo'),
   route('GET', 'semantic/ontology/history', 'ontologies.read', 'semantic.ontology.history'),
   route('GET', 'semantic/ontology/history/:change', 'ontologies.read', 'semantic.ontology.change'),
+  route('GET', 'semantic/ontology/suggestions', 'ontologies.read', 'semantic.ontology.suggestions'),
+  route('POST', 'semantic/ontology/suggestions', 'ontologies.write', 'semantic.ontology.suggest'),
+  route('GET', 'semantic/ontology/suggestions/:suggestion', 'ontologies.read', 'semantic.ontology.suggestion'),
+  route('POST', 'semantic/ontology/suggestions/:suggestion/check', 'ontologies.write', 'semantic.ontology.suggestion.check'),
+  route('POST', 'semantic/ontology/suggestions/:suggestion/apply', 'ontologies.write', 'semantic.ontology.suggestion.apply'),
+  route('POST', 'semantic/ontology/suggestions/:suggestion/discard', 'ontologies.write', 'semantic.ontology.suggestion.discard'),
   route('GET', 'semantic/scans/:scan', 'ontologies.read', 'semantic.scan.detail'),
   route('POST', 'semantic/scans', 'ontologies.write', 'semantic.scan'),
   route('PUT', 'semantic/draft', 'ontologies.write', 'semantic.draft'),
@@ -146,7 +156,8 @@ const semanticRoutes = [
   route('POST', 'semantic/trial', 'ontologies.write', 'semantic.trial'),
   route('GET', 'semantic/trials', 'ontologies.read', 'semantic.trials')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
-  .replace(':scan', '([a-f0-9-]{36})').replace(':change', '([a-f0-9]{64})') + '$') }));
+  .replace(':scan', '([a-f0-9-]{36})').replace(':change', '([a-f0-9]{64})')
+  .replace(':suggestion', '([a-f0-9-]{36})') + '$') }));
 // The only API path that takes a query string: from (optional) and to, each one revision given once.
 const diffPath = /^\/v1\/contexts\/[a-z0-9.-]+\/semantic\/diff$/;
 function readDiffQuery(params) {
@@ -617,6 +628,8 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
           : action === 'semantic.trial' ? 64 * 1024 : action === 'semantic.ontology.ops' ? 256 * 1024 : MAX_BODY) : undefined;
         trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
           ? payload.operationId : undefined;
+        // Each suggestion is one call to the chat model.
+        if (action === 'semantic.ontology.suggest') await limit('askPerMinute', auth.identity, trace);
         if (action === 'semantic.trials') return { contextId: domainId, ...await trials.list({ domainId, grants }) };
         if (action === 'semantic.trial') {
           trace.semantic = {};
