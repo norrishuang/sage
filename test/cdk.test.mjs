@@ -240,3 +240,16 @@ test('daily quality checks run by default, publish only to the SAGE namespace an
   assert.equal(qualityPolicy(off.Workbench), undefined);
   assert.ok(!alarmsOf(off.Workbench).some(({ Properties }) => Properties.AlarmName === 'sage-prod-quality-rule-failures'));
 });
+
+test('the model relay listener forwards every relay action the semantic agent calls', () => {
+  const agent = readFileSync(new URL('../runtime/agent/semantic-agent.mjs', import.meta.url), 'utf8');
+  const actions = [...new Set([...agent.matchAll(/relay\('([a-z]+)'/g)].map(match => match[1]))];
+  assert.ok(actions.includes('bind') && actions.includes('sql'), actions.join(','));
+  const deepSeek = { model: 'deepseek-v4-flash', secretArn: 'arn:aws-cn:secretsmanager:cn-northwest-1:' + lightweight.account + ':secret:sage/deepseek-AbCdEf' };
+  for (const { stacks } of [synth({ ...lightweight, deepSeek }), synth({ ...advanced, deepSeek })]) {
+    const paths = resources(stacks.Workbench, 'AWS::ElasticLoadBalancingV2::ListenerRule')
+      .flatMap(rule => rule.Properties.Conditions).flatMap(condition => condition.PathPatternConfig?.Values ?? condition.Values ?? []);
+    assert.ok(paths.length, 'the relay listener has rules');
+    for (const action of actions) assert.ok(paths.includes('/internal/model/semantic-' + action), action + ' in ' + JSON.stringify(paths));
+  }
+});

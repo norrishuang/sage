@@ -222,9 +222,11 @@ export class WorkbenchService extends Construct {
       relay.addAction('GenerateSql', { priority: 10,
         conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/sql'])], action: elb.ListenerAction.forward([targets]),
       });
-      // Semantic-model turns: SQL generation from the approved model and optional answer phrasing.
+      // Semantic-model turns: metric binding, SQL generation from the approved model and optional answer phrasing.
+      // Every relay action of runtime/agent/semantic-agent.mjs needs its path here, or the listener answers 404.
       relay.addAction('SemanticModel', { priority: 20,
-        conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/semantic-sql', '/internal/model/semantic-answer'])],
+        conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/semantic-sql', '/internal/model/semantic-answer',
+          '/internal/model/semantic-bind'])],
         action: elb.ListenerAction.forward([targets]),
       });
     }
