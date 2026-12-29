@@ -24,11 +24,16 @@ import { clarificationOptions, conversationStore, resolveAskScope, runAskTurn, s
   semanticSummary } from './ask/turn.mjs';
 import { configureSemantic, semanticFields } from './semantic/service.mjs';
 import { createTrials } from './semantic/trial.mjs';
+import { createRules } from './semantic/rules.mjs';
+import { createEvaluations } from './semantic/evaluations.mjs';
+import { createQualityGate } from './semantic/quality-gate.mjs';
+import { createLease, createMetricPublisher, createQualitySchedule, readScheduleTime } from './semantic/quality-schedule.mjs';
 import { semanticDefaults } from './semantic/defaults.mjs';
 import { withDemoModel } from './semantic/demo.mjs';
 import { createScopedSql } from './mcp/scoped-sql.mjs';
 import { createSemanticTools } from './mcp/semantic-tools.mjs';
 import { serveUi } from './ui/static.mjs';
+import { createS3Document } from './admin/catalog-store.mjs';
 import { adminAllowed, configureAdmin, documentBodyLimit, matchAdminRoute, matchDocumentRoute } from './admin/routes.mjs';
 
 const MAX_BODY = 8192;
@@ -57,8 +62,19 @@ const messages = {
   RECONCILIATION_FAILED: [409, 'Cube 汇总与 Ontop 明细未能在同一快照对账。'],
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   SCAN_BUSY: [409, '该 Context 已有扫描正在运行，请稍后查询。'],
+  RULE_INFERENCE_BUSY: [409, '该 Context 已有规则推断正在运行，请稍后查询。'],
+  EVALUATION_BUSY: [409, '该 Context 已有标准问题评测正在运行，请稍后查询结果。'],
+  QUALITY_GATE_FAILED: [422, '发布门禁未通过：有 error 级规则违规或必选标准问题未通过，修订未批准。请由编辑者按 details 修复后重新提交。'],
+  QUALITY_GATE_PENDING: [409, '提交时启动的规则检查或标准问题仍在运行，请稍后再批准。'],
+  EVALUATION_TOO_LARGE: [422, '查询结果超过 50 行、30 列或单元格过长，不能作为预期结果。请先聚合或缩小范围。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
   ONTOLOGY_INVALID: [422, '本体文件或映射无法解析，请按 details 修改后重试。'],
+  ONTOLOGY_OPS_INVALID: [422, '本体编辑操作未通过校验，未做任何修改。请按 details 修改后重试。'],
+  ONTOLOGY_HISTORY_EMPTY: [409, '当前草稿没有可撤销或重做的本体编辑。'],
+  SUGGESTION_STALE: [409, '草稿在生成此修改建议后已变化，请重新校验或重新生成。'],
+  SUGGESTION_CLOSED: [409, '此修改建议已应用或已丢弃。'],
+  MODEL_TIMEOUT: [504, '模型响应超时，请稍后重试或缩小修改范围。'],
+  MODEL_UNAVAILABLE: [503, '模型服务暂时不可用，请稍后重试。'],
   ONTOLOGY_FORMAT_UNSUPPORTED: [422, '目前只支持导入 Turtle（.ttl）格式的本体，请转换后重试。'],
   ACCESS_SYNC_FAILED: [409, 'Lake Formation 权限同步未完成，修订未批准。请按 details 处理后重新批准。'],
   NO_DRAFT: [409, '该 Context 尚无草稿修订。'],
@@ -71,6 +87,16 @@ const messages = {
   SQL_TIMEOUT: [422, '查询超过时间限制，请缩小范围或先聚合。'],
   SQL_SCAN_LIMIT: [422, '查询超过扫描上限，请过滤分区或先聚合。'],
   SQL_FAILED: [422, 'Athena 执行该语句失败，请按 details 检查。'],
+  METRIC_NOT_FOUND: [422, '所选修订中没有该指标。'],
+  METRIC_DEFINITION_INVALID: [422, '指标定义无法编译为查询，请按 details 修改指标。'],
+  METRIC_MIXED_BASE: [422, '一次查询的多个指标须来自同一张基表，且各自的必带过滤条件可以合并。'],
+  METRIC_DIMENSION_NOT_ALLOWED: [422, '该维度不在指标允许的维度中。'],
+  METRIC_DIMENSION_UNREACHABLE: [422, '没有已声明的关系能从指标的基表到达该维度。'],
+  METRIC_AMBIGUOUS_JOIN: [422, '从指标的基表到该维度有多条关系路径，无法确定按哪条关联。'],
+  METRIC_FAN_OUT: [422, '该维度须沿一对多方向关联，会重复计数，已拒绝。'],
+  METRIC_FAN_OUT_DETECTED: [422, '关联后基表记录出现重复，结果会重复计数，已拒绝。请检查关系的基数与关联列。'],
+  METRIC_GRAIN_NOT_ALLOWED: [422, '该时间粒度不适用于此维度或指标。'],
+  METRIC_FILTER_INVALID: [422, '过滤条件或时间范围与列的类型不符。'],
   ACCESS_AMBIGUOUS: [403, '当前身份属于多个对该 Context 有权限的访问组，请联系管理员。'],
   ACCESS_UNAVAILABLE: [503, '暂时无法取得当前身份的数据角色，请稍后重试。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
@@ -90,8 +116,8 @@ const messages = {
   GLUE_UNAVAILABLE: [503, '当前无法读取 Glue 数据目录或 Lake Formation 权限，请稍后重试。'],
   INTERNAL_ERROR: [500, '请求未能完成。']
 };
-const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ONTOLOGY_INVALID', 'ONTOLOGY_FORMAT_UNSUPPORTED', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID',
-  'ACCESS_AMBIGUOUS', ...Object.keys(messages).filter(code => code.startsWith('SQL_'))];
+const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ONTOLOGY_INVALID', 'ONTOLOGY_OPS_INVALID', 'ONTOLOGY_FORMAT_UNSUPPORTED', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID',
+  'ACCESS_AMBIGUOUS', 'QUALITY_GATE_FAILED', 'QUALITY_GATE_PENDING', ...Object.keys(messages).filter(code => code.startsWith('SQL_') || code.startsWith('METRIC_'))];
 // The T4-T8 replenishment pipeline. A lightweight deployment hides these modules and their routes.
 const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
 
@@ -129,7 +155,19 @@ const semanticRoutes = [
   route('GET', 'semantic/diff', 'ontologies.read', 'semantic.diff'),
   route('GET', 'semantic/revisions/:revision', 'ontologies.read', 'semantic.revision'),
   route('GET', 'semantic/revisions/:revision/ontology[.]ttl', 'ontologies.read', 'semantic.ontology.export'),
+  route('GET', 'semantic/revisions/:revision/coverage', 'ontologies.read', 'semantic.coverage'),
   route('POST', 'semantic/ontology/import', 'ontologies.write', 'semantic.ontology.import'),
+  route('POST', 'semantic/ontology/ops', 'ontologies.write', 'semantic.ontology.ops'),
+  route('POST', 'semantic/ontology/undo', 'ontologies.write', 'semantic.ontology.undo'),
+  route('POST', 'semantic/ontology/redo', 'ontologies.write', 'semantic.ontology.redo'),
+  route('GET', 'semantic/ontology/history', 'ontologies.read', 'semantic.ontology.history'),
+  route('GET', 'semantic/ontology/history/:change', 'ontologies.read', 'semantic.ontology.change'),
+  route('GET', 'semantic/ontology/suggestions', 'ontologies.read', 'semantic.ontology.suggestions'),
+  route('POST', 'semantic/ontology/suggestions', 'ontologies.write', 'semantic.ontology.suggest'),
+  route('GET', 'semantic/ontology/suggestions/:suggestion', 'ontologies.read', 'semantic.ontology.suggestion'),
+  route('POST', 'semantic/ontology/suggestions/:suggestion/check', 'ontologies.write', 'semantic.ontology.suggestion.check'),
+  route('POST', 'semantic/ontology/suggestions/:suggestion/apply', 'ontologies.write', 'semantic.ontology.suggestion.apply'),
+  route('POST', 'semantic/ontology/suggestions/:suggestion/discard', 'ontologies.write', 'semantic.ontology.suggestion.discard'),
   route('GET', 'semantic/scans/:scan', 'ontologies.read', 'semantic.scan.detail'),
   route('POST', 'semantic/scans', 'ontologies.write', 'semantic.scan'),
   route('PUT', 'semantic/draft', 'ontologies.write', 'semantic.draft'),
@@ -137,9 +175,23 @@ const semanticRoutes = [
   route('POST', 'semantic/draft/submit', 'candidates.submit', 'semantic.submit'),
   route('POST', 'semantic/reviews', 'candidates.review', 'semantic.review'),
   route('POST', 'semantic/trial', 'ontologies.write', 'semantic.trial'),
-  route('GET', 'semantic/trials', 'ontologies.read', 'semantic.trials')
+  route('GET', 'semantic/trials', 'ontologies.read', 'semantic.trials'),
+  route('POST', 'semantic/rules/run', 'ontologies.write', 'semantic.rules.run'),
+  route('POST', 'semantic/rules/:rule/dry-run', 'ontologies.write', 'semantic.rules.dryRun'),
+  route('GET', 'semantic/rules/runs', 'ontologies.read', 'semantic.rules.runs'),
+  route('GET', 'semantic/rules/runs/:run', 'ontologies.read', 'semantic.rules.runDetail'),
+  route('POST', 'semantic/rules/infer', 'ontologies.write', 'semantic.inferRules'),
+  route('POST', 'semantic/evaluations/run', 'ontologies.write', 'semantic.evaluations.run'),
+  route('POST', 'semantic/evaluations/generate', 'ontologies.write', 'semantic.evaluations.generate'),
+  route('POST', 'semantic/evaluations/:evaluation/run', 'ontologies.write', 'semantic.evaluations.runOne'),
+  route('GET', 'semantic/evaluations/runs', 'ontologies.read', 'semantic.evaluations.runs'),
+  route('GET', 'semantic/evaluations/runs/:run', 'ontologies.read', 'semantic.evaluations.runDetail'),
+  route('GET', 'semantic/revisions/:revision/quality-gate', 'ontologies.read', 'semantic.qualityGate'),
+  route('POST', 'semantic/quality-gate/run', 'ontologies.write', 'semantic.qualityGate.run')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
-  .replace(':scan', '([a-f0-9-]{36})') + '$') }));
+  .replace(':rule', '([a-z][A-Za-z0-9]{0,63})').replace(':evaluation', '([a-z][A-Za-z0-9]{0,63})').replace(':run', '([a-f0-9-]{36})')
+  .replace(':scan', '([a-f0-9-]{36})').replace(':change', '([a-f0-9]{64})')
+  .replace(':suggestion', '([a-f0-9-]{36})') + '$') }));
 // The only API path that takes a query string: from (optional) and to, each one revision given once.
 const diffPath = /^\/v1\/contexts\/[a-z0-9.-]+\/semantic\/diff$/;
 function readDiffQuery(params) {
@@ -289,6 +341,17 @@ function resultMatchesManifest(result, manifest) {
 // Tool errors about the caller's access. They end a semantic turn with an explanation instead of a 503.
 const accessErrors = ['ACCESS_AMBIGUOUS', 'ACCESS_UNAVAILABLE', 'FORBIDDEN', 'RATE_LIMITED'];
 
+// The query_metric request of a turn answered by a metric, with only the documented fields, or null.
+function metricQueryEvidence(query) {
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const { metrics, groupBy, filters, timeRange } = isObject(query) ? query : {};
+  if (!Array.isArray(metrics) || !metrics.length || metrics.length > 16 || !metrics.every(id => typeof id === 'string' && id.length <= 64)
+    || (groupBy !== undefined && (!Array.isArray(groupBy) || groupBy.length > 16))
+    || (filters !== undefined && (!Array.isArray(filters) || filters.length > 32))
+    || (timeRange !== undefined && !isObject(timeRange)) || JSON.stringify(query).length > 8000) return null;
+  return { metrics, ...(groupBy ? { groupBy } : {}), ...(filters ? { filters } : {}), ...(timeRange ? { timeRange } : {}) };
+}
+
 // Checks an AgentCore semantic turn against the approved revision and returns only the documented fields.
 function semanticResult({ context, result }, revision, useModel) {
   const failed = result?.status === 'failed';
@@ -299,17 +362,19 @@ function semanticResult({ context, result }, revision, useModel) {
   if (context?.protocol !== 'mcp' || (!refused && (context.revision !== revision || result?.revision !== revision))
     || !['answered', 'no_records', 'failed'].includes(result.status)
     || !text(result.answer, 32_000) || !result.answer.trim()
-    || !(context.sqlProvider === 'verified-query' || (useModel && context.sqlProvider === 'deepseek'))
+    || !(context.sqlProvider === 'verified-query' || (useModel && ['deepseek', 'metric'].includes(context.sqlProvider)))
     || !Number.isInteger(context.attempts) || context.attempts < (failed ? 0 : 1) || context.attempts > 3
     || (failed ? result.sql !== null && !text(result.sql, 20_000) : !text(result.sql, 20_000))
     || !(failed && result.queryExecutionId === null) && !/^[a-f0-9-]{36}$/.test(result.queryExecutionId)
     || !Array.isArray(result.columns) || !Array.isArray(result.rows) || result.rows.length > 50
     || typeof result.truncated !== 'boolean' || (result.model !== null && !text(result.model, 200))
-    || !['tables', 'sections', 'metrics'].every(key => Array.isArray(result.evidence?.[key]))) reject('TOOL_UNAVAILABLE');
+    || !['tables', 'sections', 'metrics'].every(key => Array.isArray(result.evidence?.[key]))
+    || !(result.evidence.metricQuery === undefined || metricQueryEvidence(result.evidence.metricQuery))) reject('TOOL_UNAVAILABLE');
   const { status, answer, sql, queryExecutionId, columns, rows, truncated, evidence, model } = result;
   return { status, answer, revision, sql, queryExecutionId, columns, rows, truncated, model,
     evidence: { tables: evidence.tables, sections: evidence.sections, metrics: evidence.metrics,
-      ...(evidence.verifiedQuery ? { verifiedQuery: evidence.verifiedQuery } : {}) } };
+      ...(evidence.verifiedQuery ? { verifiedQuery: evidence.verifiedQuery } : {}),
+      ...(evidence.metricQuery ? { metricQuery: metricQueryEvidence(evidence.metricQuery) } : {}) } };
 }
 
 function guardManifest(manifest, domainId, plants, missingCode) {
@@ -379,10 +444,42 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     executor: semanticAdapters.executor, limitSql: (identity, record) => limit('sqlPerMinute', identity, record), audit: event => audit({ event: 'sage.context.tool', ...event }) });
   const trials = semantic && createTrials({ semantic, scopedSql: createScopedSql({ executor: semanticAdapters.executor, dataAccess }),
     limitSql: (identity, record) => limit('sqlPerMinute', identity, record) });
+  // Rule checks read with the service identity, so they never take the caller's data role.
+  const ruleChecks = semantic && createRules({ semantic, executor: semanticAdapters.executor,
+    limitSql: (identity, record) => limit('sqlPerMinute', identity, record) });
   // Semantic turns reach the tools through Context MCP, so the legacy flow stays in place without it.
   const semanticAsk = Boolean(mcpOrigin && semanticTools);
   const semanticRelay = semanticAsk && createSemanticRelay({ semantic, retrieval: semanticAdapters.retrieval,
     chat: semanticAdapters.chat, answerWithModel: env.SAGE_SEMANTIC_ANSWER_WITH_MODEL === 'true' });
+  // Standard questions take the Playground path: the agent's semantic turn, with the bearer of the person who runs them.
+  const evaluations = semantic && createEvaluations({ semantic,
+    scopedSql: createScopedSql({ executor: semanticAdapters.executor, dataAccess }),
+    ask: agent && semanticAsk ? async ({ domainId, revision, target, question, focus }, { bearer, scopeNames }) => {
+      const useModel = Boolean(semanticRelay);
+      const response = await agent({ action: 'semantic-turn', contextId: domainId, focus, question, scopeNames,
+        ...(target === 'draft' ? { target } : {}), useModel, requestId: randomUUID() }, bearer);
+      return { ...semanticResult(response, revision, useModel), errorCode: response.context.errorCode ?? null,
+        sqlProvider: response.context.sqlProvider };
+    } : undefined,
+    limitAsk: (identity, record) => limit('askPerMinute', identity, record),
+    limitSql: (identity, record) => limit('sqlPerMinute', identity, record),
+    audit: event => audit({ event: 'sage.semantic.evaluations', ...event }), ...semanticAdapters.evaluations });
+  // Approval requires the rules and required standard questions of the revision to have passed.
+  const qualityGate = semantic && createQualityGate({ semantic, rules: ruleChecks, evaluations,
+    limitAsk: (identity, record) => limit('askPerMinute', identity, record),
+    audit: event => audit({ event: 'sage.semantic.quality', ...event }), ...semanticAdapters.qualityGate });
+  semanticService?.setQualityGate(qualityGate);
+  // Daily rule checks of approved revisions. Every task runs the scheduler; an S3 lease lets one of them check a day.
+  const scheduleTime = readScheduleTime(env.SAGE_QUALITY_SCHEDULE_UTC);
+  const qualitySchedule = semantic && scheduleTime && (env.SAGE_SEMANTIC_BUCKET || semanticAdapters.qualitySchedule)
+    && createQualitySchedule({ time: scheduleTime, semantic, rules: ruleChecks,
+      contexts: async () => {
+        const current = await admin.effective.get({ fresh: true });
+        return [...new Set([...semanticService.domains(), ...current.managed])];
+      },
+      lease: createLease({ document: day => createS3Document({ bucket: env.SAGE_SEMANTIC_BUCKET,
+        key: 'semantic/_schedule/quality/' + day + '.json' }) }),
+      publish: createMetricPublisher(), log: audit, ...semanticAdapters.qualitySchedule });
   // Modules whose backend this deployment has. Published releases, including fixtures, have pages of their own.
   const released = Boolean(t8) || catalog.domains.some(domain => domain.activeReleaseId || domain.candidates.length);
   const modules = Object.entries({ playground: true, semantic, sources: released || t4, ontologies: released || t5,
@@ -391,7 +488,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     .map(([module]) => module);
   const pin = domain => t8?.enabled(domain.id) ? t8.pin(domain.id) : getManifest(domain.activeReleaseId);
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     const requestId = randomUUID();
     res.setHeader('x-request-id', requestId);
     res.setHeader('cache-control', 'no-store');
@@ -459,14 +556,14 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
       const { issuer, subject, grants, accessGroups } = auth.identity;
       trace.actor = { issuer, subject };
       if (url.search && !(req.method === 'GET' && diffPath.test(pathname))) reject('BAD_REQUEST');
-      const semanticRelayAction = /^\/internal\/model\/semantic-(sql|answer)$/.exec(pathname)?.[1];
+      const semanticRelayAction = /^\/internal\/model\/semantic-(sql|answer|bind)$/.exec(pathname)?.[1];
       if (mcpOrigin && semanticRelayAction) {
         trace.action = 'model.semantic-' + semanticRelayAction;
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         if (req.method !== 'POST' || !semanticRelay) reject('NOT_FOUND');
         // Relay calls come only from AgentCore within a /v1/ask turn, which is already counted.
-        const input = await readQuestion(req, ['contextId', 'question', 'revision', 'target', ...(semanticRelayAction === 'sql'
-          ? ['focus', 'previous', 'previousAttempts'] : ['columns', 'rows', 'sql', 'truncated'])], 160 * 1024);
+        const input = await readQuestion(req, ['contextId', 'question', 'revision', 'target', ...({
+          sql: ['focus', 'previous', 'previousAttempts'], bind: ['focus', 'previous'] }[semanticRelayAction] ?? ['columns', 'rows', 'sql', 'truncated'])], 160 * 1024);
         const { contextId: domainId, revision } = input;
         if (typeof domainId !== 'string' || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) reject('BAD_REQUEST');
         if (![undefined, 'approved', 'draft'].includes(input.target)) reject('BAD_REQUEST');
@@ -607,18 +704,55 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         const query = action === 'semantic.diff' ? readDiffQuery(url.searchParams) : undefined;
         const fields = semanticFields[action];
         const payload = fields ? await readBody(req, fields, ['semantic.draft', 'semantic.ontology.import'].includes(action) ? 1024 * 1024
-          : action === 'semantic.trial' ? 64 * 1024 : MAX_BODY) : undefined;
+          : action === 'semantic.trial' ? 64 * 1024 : action === 'semantic.ontology.ops' ? 256 * 1024 : MAX_BODY) : undefined;
         trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
           ? payload.operationId : undefined;
+        // Each suggestion is one call to the chat model.
+        if (action === 'semantic.ontology.suggest') await limit('askPerMinute', auth.identity, trace);
         if (action === 'semantic.trials') return { contextId: domainId, ...await trials.list({ domainId, grants }) };
         if (action === 'semantic.trial') {
           trace.semantic = {};
           return { contextId: domainId, ...await trials.run({ domainId, payload, identity: auth.identity, grants, groups: view.groups,
             record: trace.semantic }) };
         }
+        if (action.startsWith('semantic.rules.')) {
+          trace.semantic = {};
+          const input = { domainId, payload, identity: auth.identity, grants, record: trace.semantic };
+          return { contextId: domainId, ...await (action === 'semantic.rules.run' ? ruleChecks.run(input)
+            : action === 'semantic.rules.dryRun' ? ruleChecks.dryRun({ ...input, ruleId: resourceId })
+              : action === 'semantic.rules.runs' ? ruleChecks.list(input) : ruleChecks.detail({ ...input, runId: resourceId })) };
+        }
+        if (action.startsWith('semantic.qualityGate')) {
+          trace.semantic = {};
+          const actor = { issuer, subject, grants, bearer: authorization[0],
+            scopeNames: Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50)) };
+          return { contextId: domainId, ...await (action === 'semantic.qualityGate'
+            ? qualityGate.detail({ domainId, revision: resourceId })
+            : qualityGate.rerun({ domainId, payload, actor, record: trace.semantic })) };
+        }
+        if (action.startsWith('semantic.evaluations.')) {
+          trace.semantic = {};
+          // The bearer reaches only the agent, which asks the tools as this person. It is never recorded.
+          const actor = { issuer, subject, grants, bearer: authorization[0],
+            scopeNames: Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50)) };
+          const input = { domainId, payload, actor, identity: auth.identity, grants, groups: view.groups, record: trace.semantic };
+          return { contextId: domainId, ...await (action === 'semantic.evaluations.run' ? evaluations.run(input)
+            : action === 'semantic.evaluations.runOne' ? evaluations.runOne({ ...input, evaluationId: resourceId })
+              : action === 'semantic.evaluations.generate' ? evaluations.generate(input)
+                : action === 'semantic.evaluations.runs' ? evaluations.list(input) : evaluations.detail({ ...input, runId: resourceId })) };
+        }
         const result = await semantic.handle({ action, domainId, resourceId, query, actor: { issuer, subject }, payload });
+        // The submitter starts the release gate: questions run as them, since reviewers cannot ask. A replayed
+        // submission finds the gate already started and leaves it.
+        if (action === 'semantic.submit' && result.review) {
+          const gate = await qualityGate.start({ domainId, revision: result.review.revision, actor: { issuer, subject, grants,
+            bearer: authorization[0], scopeNames: Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50)) } })
+            .catch(() => null);
+          if (gate) result.review = { ...result.review, gate };
+        }
         trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision ?? result.to,
-          scanId: result.scan?.id, version: result.version, ...(result.counts ? { import: result.counts } : {}) };
+          scanId: result.scan?.id, version: result.version, ...(result.counts ? { import: result.counts } : {}),
+          ...(result.inference ? { inferenceId: result.inference.id } : {}) };
         if (action === 'semantic.ontology.export') {
           res.writeHead(200, { 'content-type': 'text/turtle; charset=utf-8',
             'content-disposition': `attachment; filename="${domainId}-${result.revision.slice(0, 12)}.ttl"` });
@@ -874,10 +1008,12 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
       } catch {
         reject('TOOL_UNAVAILABLE');
       }
-      const { sqlProvider, attempts, errorCode } = response.context;
+      const { sqlProvider, attempts, errorCode, metricFallback } = response.context;
       trace.agent = { backend: 'agentcore', invocationRequestId: response.invocationRequestId, protocol: 'mcp', revision,
         sqlProvider, attempts, queryExecutionId: result.queryExecutionId,
-        ...(/^SQL_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}) };
+        ...(/^(?:SQL|METRIC)_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}),
+        // Why a turn that tried a metric query went on to model SQL.
+        ...(typeof metricFallback === 'string' && /^[A-Z_]{1,40}$/.test(metricFallback) ? { metricFallback } : {}) };
       trace.resolution = result.status;
       return { body: { ...result, mode: 'semantic', contextId: domain.id, plant,
         ...(draft ? { draftUpdatedAt: draft.updatedAt, restrictedTables: draft.blocked } : { approvedAt }),
@@ -975,6 +1111,11 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         ...(candidate ? { candidateId } : {}), view: candidate ? 'preview' : 'published' };
     }
   });
+  if (qualitySchedule) {
+    server.on('listening', () => qualitySchedule.start());
+    server.on('close', () => { qualitySchedule.stop(); });
+  }
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

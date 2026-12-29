@@ -107,7 +107,7 @@ export function configureContext({ pin, authorize, t8, querySql, audit, extend =
           snapshotId: manifest.scope.snapshotId, dataAsOf: manifest.scope.dataAsOf };
       }));
 
-      // Semantic-model tools (list_contexts, search_context, describe_table, execute_sql).
+      // Semantic-model tools (list_contexts, search_context, describe_table, execute_sql, query_metric).
       extend(server);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       try {

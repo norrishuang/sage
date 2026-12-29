@@ -23,18 +23,18 @@ const failure = code => ({ error: { code, message: 'message', detail: 'detail' }
 const written = (sql, extra) => ({ provider: 'deepseek', model: 'test-model', revision, sql, explanation: '', answerWithModel: false, ...extra });
 
 // Serves scripted tool and relay replies behind the HTTPS endpoint the agent expects.
-async function runtime(t, { executions = [], sql = [], answer, search = context } = {}) {
-  const calls = { targets: [], search: [], execute: [], sql: [], answer: [], authorizations: new Set(), ports: new Set() };
+async function runtime(t, { executions = [], sql = [], answer, search = context, bind = [], metrics = [] } = {}) {
+  const calls = { targets: [], search: [], execute: [], sql: [], answer: [], bind: [], metric: [], authorizations: new Set(), ports: new Set() };
   const server = createServer(async (req, res) => {
     calls.authorizations.add(req.headers.authorization);
     let body = '';
     for await (const chunk of req) body += chunk;
-    const action = /semantic-(sql|answer)$/.exec(req.url)?.[1];
+    const action = /semantic-(sql|answer|bind)$/.exec(req.url)?.[1];
     if (action) {
       const input = JSON.parse(body);
       calls[action].push(input);
       calls.targets.push(input.target);
-      const reply = action === 'sql' ? sql.shift() : answer;
+      const reply = action === 'sql' ? sql.shift() : action === 'bind' ? bind.shift() : answer;
       const status = typeof reply === 'number' ? reply : reply ? 200 : 404;
       return res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200 ? reply : {}));
     }
@@ -43,11 +43,15 @@ async function runtime(t, { executions = [], sql = [], answer, search = context 
       calls.targets.push(input.target);
       if (name === 'search_context') calls.search.push(input.question);
       if (name === 'execute_sql') calls.execute.push(input.sql);
+      if (name === 'query_metric') calls.metric.push(input);
       const structuredContent = typeof value === 'function' ? value() : value;
       return { structuredContent, content: [], ...(structuredContent.error ? { isError: true } : {}) };
     });
     tool(search, 'search_context', { contextId: z.string(), question: z.string(), target: z.string().optional() });
     tool(() => executions.shift(), 'execute_sql', { contextId: z.string(), sql: z.string(), revision: z.string(), target: z.string().optional() });
+    tool(() => metrics.shift(), 'query_metric', { contextId: z.string(), revision: z.string(), metrics: z.array(z.string()),
+      groupBy: z.array(z.any()).optional(), filters: z.array(z.any()).optional(), timeRange: z.any().optional(),
+      scopeValues: z.record(z.array(z.string())).optional(), target: z.string().optional() });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await mcp.connect(transport);
     await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
@@ -81,7 +85,7 @@ test('model SQL is repaired with the structured error and answered without sendi
   assert.equal(result.model, 'test-model');
   assert.deepEqual(result.evidence, { tables: ['demo.stock'], sections: context.sections, metrics: [{ id: 'units', label: '库存', unit: '件' }] });
   assert.deepEqual([...calls.authorizations], [bearer]);
-  assert.deepEqual([...calls.ports], ['/mcp:', '/internal/model/semantic-sql:8443']);
+  assert.deepEqual([...calls.ports], ['/mcp:', '/internal/model/semantic-bind:8443', '/internal/model/semantic-sql:8443']);
 });
 
 test('repair stops after three attempts, a second cost error or a repeated statement', async t => {
@@ -278,9 +282,66 @@ test('a question about the draft names it in every tool and relay call', async t
     const { calls, run } = await runtime(t, { executions: [done()], sql: [written('SELECT good', { answerWithModel: true })],
       answer: { provider: 'deepseek', model: 'test-model', revision, answer: '80 件' } });
     assert.equal((await run(input)).result.answer, '80 件');
-    assert.deepEqual(calls.targets, Array(4).fill(expected));
+    // search_context, bind, sql, execute_sql and answer.
+    assert.deepEqual(calls.targets, Array(5).fill(expected));
   }
   const { calls, run } = await runtime(t);
   await assert.rejects(run({ target: 'other' }), /SEMANTIC_REQUEST/);
   assert.equal(calls.targets.length, 0);
+});
+
+const bound = (binding, extra) => ({ provider: 'deepseek', model: 'test-model', revision, binding, answerWithModel: false, ...extra });
+const metricDone = (scopes = { 'demo.stock': { plant: ['EAST'] } }) => ({ ...done(undefined, scopes), sql: 'SELECT "plant_id", SUM(units) AS "units" FROM compiled',
+  metrics: [{ id: 'units', label: '库存', unit: '件', column: 'units' }], parameters: {}, warnings: [] });
+
+test('a question bound to a metric is answered by query_metric without model SQL', async t => {
+  const binding = { metrics: ['units'], groupBy: ['plant_id'] };
+  const { calls, run } = await runtime(t, { bind: [bound(binding)], metrics: [metricDone()] });
+  const { context: turn, result } = await run();
+  assert.deepEqual(turn, { protocol: 'mcp', revision, sqlProvider: 'metric', attempts: 1 });
+  assert.deepEqual(calls.metric, [{ contextId: 'replenishment', revision, metrics: ['units'], groupBy: ['plant_id'], scopeValues: { plant: ['EAST'] } }]);
+  assert.deepEqual([calls.sql.length, calls.execute.length], [0, 0]);
+  assert.deepEqual(calls.bind[0].focus, { plant: ['EAST'] });
+  assert.equal(result.sql, 'SELECT "plant_id", SUM(units) AS "units" FROM compiled');
+  assert.equal(result.answer, 'plant_id EAST：库存 80 件。\n依据：《SOP》3.1。');
+  assert.deepEqual(result.evidence.metrics, [{ id: 'units', label: '库存', unit: '件' }]);
+  assert.deepEqual(result.evidence.metricQuery, binding);
+  assert.equal(result.model, 'test-model');
+  // Without a model, nothing binds a question.
+  const fixed = await runtime(t, { executions: [done()] });
+  assert.equal((await fixed.run({ useModel: false })).context.sqlProvider, 'verified-query');
+  assert.equal(fixed.calls.bind.length, 0);
+});
+
+test('no binding, a rejected binding or a metric refusal falls back to model SQL', async t => {
+  const cases = [
+    [{ bind: [bound(null, { reason: 'none' })] }, 'NO_BINDING', 1],
+    [{ bind: [bound(null, { reason: 'value' })] }, 'BINDING_REJECTED', 1],
+    [{ bind: [503] }, 'BIND_UNAVAILABLE', 1],
+    [{ bind: [bound({ metrics: ['units'] })], metrics: [failure('METRIC_FAN_OUT_DETECTED')] }, 'METRIC_FAN_OUT_DETECTED', 2],
+    [{ bind: [bound({ metrics: ['units'] })], metrics: [metricDone({ 'demo.stock': { plant: ['EAST', 'SOUTH'] } })] }, 'SQL_SCOPE_REQUIRED', 2]
+  ];
+  for (const [script, fallback, attempts] of cases) {
+    const { calls, run } = await runtime(t, { ...script, executions: [done()], sql: [written('SELECT good')] });
+    const { context: turn, result } = await run();
+    assert.deepEqual(turn, { protocol: 'mcp', revision, sqlProvider: 'deepseek', attempts, metricFallback: fallback }, fallback);
+    assert.deepEqual([result.status, result.sql, calls.execute], ['answered', 'SELECT good', ['SELECT good']]);
+    assert.equal(result.evidence.metricQuery, undefined);
+  }
+  // A Workbench without the bind action answers 404 and the turn goes on as before.
+  const old = await runtime(t, { executions: [done()], sql: [written('SELECT good')] });
+  assert.deepEqual((await old.run()).context, { protocol: 'mcp', revision, sqlProvider: 'deepseek', attempts: 1 });
+  const none = await runtime(t, { search: { ...context, metrics: [] }, executions: [done()], sql: [written('SELECT good')] });
+  await none.run();
+  assert.equal(none.calls.bind.length, 0);
+});
+
+test('access errors and a stale revision from query_metric end the turn instead of falling back', async t => {
+  const denied = await runtime(t, { bind: [bound({ metrics: ['units'] })], metrics: [failure('FORBIDDEN')], sql: [written('1')] });
+  const { context: turn, result } = await denied.run();
+  assert.deepEqual(turn, { protocol: 'mcp', revision, sqlProvider: 'metric', attempts: 1, errorCode: 'FORBIDDEN' });
+  assert.equal(result.status, 'failed');
+  assert.equal(denied.calls.sql.length, 0);
+  const stale = await runtime(t, { bind: [bound({ metrics: ['units'] })], metrics: [failure('RELEASE_STALE')] });
+  await assert.rejects(stale.run(), { message: 'MCP_RELEASE' });
 });

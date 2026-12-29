@@ -49,6 +49,8 @@ interface DomainServiceProps {
   graphSecurityGroupId?: string;
   // Conversation table and rate limits. See deploy/conversations.ts.
   conversations?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
+  // Daily rule checks and the permission to publish their failures. See deploy/quality-schedule.ts.
+  qualitySchedule?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
   // Glue database of the bundled demo model that the Workbench installs as the first approved revision.
   demo?: { domainId: string; database: string };
 }
@@ -99,6 +101,7 @@ export class WorkbenchService extends Construct {
       SAGE_OIDC_BINDINGS_JSON: oidc.bindings,
       ...(oidc.jwksCaPem ? { SAGE_OIDC_JWKS_CA_PEM: oidc.jwksCaPem } : {}),
       ...props.conversations?.taskEnvironment,
+      ...props.qualitySchedule?.taskEnvironment,
       ...(props.demo ? { SAGE_DEMO_SEMANTIC_JSON: JSON.stringify(props.demo) } : {}),
     };
     this.securityGroup = new ec2.SecurityGroup(this, 'Security', {
@@ -219,9 +222,11 @@ export class WorkbenchService extends Construct {
       relay.addAction('GenerateSql', { priority: 10,
         conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/sql'])], action: elb.ListenerAction.forward([targets]),
       });
-      // Semantic-model turns: SQL generation from the approved model and optional answer phrasing.
+      // Semantic-model turns: metric binding, SQL generation from the approved model and optional answer phrasing.
+      // Every relay action of runtime/agent/semantic-agent.mjs needs its path here, or the listener answers 404.
       relay.addAction('SemanticModel', { priority: 20,
-        conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/semantic-sql', '/internal/model/semantic-answer'])],
+        conditions: [elb.ListenerCondition.pathPatterns(['/internal/model/semantic-sql', '/internal/model/semantic-answer',
+          '/internal/model/semantic-bind'])],
         action: elb.ListenerAction.forward([targets]),
       });
     }
@@ -237,6 +242,7 @@ export class WorkbenchService extends Construct {
     if (props.semantic) this.service.node.addDependency(props.semantic.policy, ...props.semantic.permissions);
     if (props.access) this.service.node.addDependency(props.access.policy);
     if (props.conversations) this.service.node.addDependency(props.conversations.policy);
+    if (props.qualitySchedule) this.service.node.addDependency(props.qualitySchedule.policy);
     if (deepSeekPolicy) this.service.node.addDependency(deepSeekPolicy);
     this.host = `api.${namespace.namespaceName}`;
   }

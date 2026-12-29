@@ -102,3 +102,16 @@ test('MCP examples carry the contextId and the effective revision and can be cop
   const disabled = await open({ readable: false, capabilities: { mcpEndpoint: null } });
   assert.match(disabled.page.textContent, /此部署尚未启用 MCP/);
 });
+
+test('the overview shows the gate of the effective revision and the latest scheduled check', async () => {
+  const quality = { status: 'passed', blocking: [], warnings: [{ kind: 'rule', id: 'priceRange' }] };
+  const scheduledCheck = { id: 'run', revision: approved, trigger: 'schedule', at: at(28),
+    counts: { rules: 3, passed: 2, violated: 1, error: 0, blocking: 1 } };
+  const { page } = await open({ semantic: state({ approved: { ...effective, quality }, scheduledCheck }) });
+  assert.match(page.textContent, /发布门禁门禁通过 · 警告 1 项/);
+  assert.match(page.textContent, /定时检查阻断 1 条 · 违规 1，出错 0 · 2026年12月28日.*查看/);
+  const older = await open({ semantic: state({ approved: effective, scheduledCheck: { ...scheduledCheck, revision: draft,
+    counts: { ...scheduledCheck.counts, violated: 0, blocking: 0 } } }) });
+  assert.match(older.page.textContent, /定时检查无阻断 · 违规 0，出错 0（检查的是之前的生效修订）/);
+  assert.doesNotMatch(older.page.textContent, /发布门禁/);
+});

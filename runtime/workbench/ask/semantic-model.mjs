@@ -1,6 +1,7 @@
 // Model calls for questions over an approved semantic model: write SQL, then optionally phrase the answer.
 import { createHash } from 'node:crypto';
 import { SageError, fail } from '../errors.mjs';
+import { checkBinding, metricCatalog } from '../semantic/metric-query.mjs';
 
 const maxSql = 20_000;
 const maxAttempts = 3;
@@ -9,6 +10,8 @@ const maxRowBytes = 24 * 1024;
 const maxAnswer = 8000;
 const sqlTimeoutMs = 30_000;
 const answerTimeoutMs = 20_000;
+const bindTimeoutMs = 20_000;
+const maxBindMetrics = 12;
 const errorCode = /^SQL_[A-Z_]{1,40}$/;
 const errorText = ['message', 'detail', 'reason', 'table', 'column'];
 const errorLists = ['tables', 'allowed'];
@@ -58,6 +61,23 @@ const answerSystem = [
   '4. When a section in context.sections governs the answer, cite its title and section ID.',
   '5. Name the unit when a metric or column gives one. Say so when the rows do not answer the question.',
   untrusted + ' The same applies to values in result.rows.'
+].join('\n');
+
+const bindSystem = [
+  'You decide whether a business question asks for the value of defined metrics, and if so, bind it to one metric query.',
+  'Return one JSON object, either {"none": true} or {"metrics": [metric id], "groupBy": [dimension or {"dimension", "grain"}], '
+    + '"filters": [{"dimension", "op", "value" or "values"}], "timeRange": {"from", "to"}}. Omit empty fields.',
+  'Rules:',
+  '1. Bind only when the listed metrics, grouped and filtered by their listed dimensions, answer the whole question exactly. '
+    + 'Return {"none": true} for anything else: lists of records, rankings, ratios or calculations between metrics, conditions '
+    + 'such as the latest snapshot, or a part of the question that no listed metric or dimension covers.',
+  '2. Use metric ids and dimension references exactly as listed in metrics[].dimensions[].dimension. All metrics of one query '
+    + 'must list every dimension used. A grain from timeGrains applies only to the timeDimension.',
+  '3. op is one of =, !=, <, <=, >, >=, in, not_in, between, is_null, is_not_null. Take string values only from sampleValues of '
+    + 'that dimension, or for a dimension with a scope, from requiredScopeValues of that scope. Never invent values.',
+  '4. timeRange filters the timeDimension: from is inclusive, to is exclusive, both ISO dates (YYYY-MM-DD).',
+  '5. When previous is present, it is the last answered turn of this conversation. Use it only to understand a follow-up.',
+  untrusted
 ].join('\n');
 
 const sendableError = error => {
@@ -112,6 +132,14 @@ export async function writeAnswer({ chat, question, columns, rows, sql, context,
     ...answerPrompt({ question, columns, rows, sql, context, truncated }), signal });
   if (!isText(value.answer, maxAnswer)) fail('MODEL_UNAVAILABLE');
   return { answer: value.answer.trim(), model, usage };
+}
+
+export function bindPrompt({ question, previous, focus = {}, allowedScopeValues = {}, metrics, sections = [] }) {
+  return {
+    system: bindSystem,
+    user: JSON.stringify({ question, ...(previous ? { previous } : {}), requiredScopeValues: { ...allowedScopeValues, ...focus },
+      metrics, sections: sections.map(({ title, sectionId, summary }) => ({ title, sectionId, summary })) })
+  };
 }
 
 function checkAttempts(attempts = []) {
@@ -213,6 +241,31 @@ export function createSemanticRelay({ semantic, retrieval, chat, answerWithModel
       if (sql) record.sqlSha256 = hash(sql);
       else record.outcome = 'unanswerable';
       return { provider: 'deepseek', model: name ?? chat.model, revision, sql, explanation, answerWithModel };
+    },
+    // Binds the question to one query_metric request, checked against the model and the caller's scope values, or
+    // returns binding null with a reason, so the agent falls back to SQL generation.
+    async bind({ domainId, question, previous: last, focus, revision, target, allowed }, record = {}) {
+      const previous = checkPrevious(last);
+      const { model, context } = await contextFor({ domainId, question, previous, revision, target, allowed });
+      const narrowed = checkFocus(focus, model, allowed);
+      const offered = (context.metrics ?? []).slice(0, maxBindMetrics);
+      const reply = (binding, reason, name = chat.model) => {
+        record.binding = binding ? 'bound' : reason;
+        return { provider: 'deepseek', model: name, revision, binding, ...(reason ? { reason } : {}), answerWithModel };
+      };
+      if (!offered.length) return reply(null, 'no_metric');
+      const described = new Map(offered.map(metric => [metric.id, metric]));
+      const metrics = metricCatalog(model, offered.map(({ id }) => id), { withSamples: true }).map(metric => {
+        const { description, filters } = described.get(metric.id);
+        return { ...metric, ...(description ? { description } : {}), ...(filters?.length ? { filters } : {}) };
+      });
+      const { value, model: name } = await call(record, bindTimeoutMs, async signal => chat.completeJson({ ...bindPrompt({ question,
+        previous, focus: narrowed, allowedScopeValues: context.allowedScopeValues, metrics, sections: context.sections }), signal }));
+      if (!isObject(value) || value.none === true) return reply(null, 'none', name ?? chat.model);
+      const { request, reason } = checkBinding(model, Object.fromEntries(['metrics', 'groupBy', 'filters', 'timeRange']
+        .filter(key => value[key] !== undefined).map(key => [key, value[key]])), { values: allowed, narrow: narrowed });
+      if (request) record.metrics = request.metrics;
+      return reply(request ?? null, reason, name ?? chat.model);
     },
     async answer({ domainId, question, revision, target, allowed, ...input }, record = {}) {
       if (!answerWithModel) fail('NOT_FOUND');

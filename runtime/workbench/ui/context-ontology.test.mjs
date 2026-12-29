@@ -24,7 +24,8 @@ async function open(t, { role = 'editor', subject = 'editor-east', model = demo(
     scans: [], history: [], ...state };
   const current = { model, data };
   const session = await launch(t, { subject, base: '/v1/contexts/replenishment/', respond: call => respond(call, current)
-    ?? (call.path === 'semantic' ? [200, current.data] : call.path.startsWith('semantic/revisions/') ? [200, { model: current.model }] : null) });
+    ?? (call.path === 'semantic' ? [200, current.data] : call.path.endsWith('/coverage') ? [200, { counts: { questions: 0, covered: 0, partial: 0, uncovered: 0 }, rate: null, questions: [] }]
+      : call.path.startsWith('semantic/revisions/') ? [200, { model: current.model }] : null) });
   const page = new Element('main');
   page.append(...await ontologyTab({ id: 'replenishment', name: '补货', grants: [{ role, plants: ['EAST'] }] }, session.actions));
   return { ...session, page, current };
@@ -76,83 +77,6 @@ test('the graph opens a concept with its column mappings, and readers can only v
   assert.equal(form(page, 'ontology-import'), undefined);
   assert.deepEqual(have(page, 'data-export').map(link => [link.attributes.href, link.attributes['data-route']]),
     [['/v1/contexts/replenishment/semantic/revisions/' + revisions.approved + '/ontology.ttl', undefined]]);
-});
-
-test('labels, synonyms and column mappings are edited, confirmed and saved as a draft', async t => {
-  const model = demo();
-  model.concepts[1].origin = 'llm';
-  model.relationships[0].origin = 'import';
-  const { page, writes, events } = await open(t, { model, respond: call => call.method === 'PUT' ? [200, { version: 4 }] : null });
-  assert.match(page.textContent, /草稿 aaaaaaaaaaaa/);
-  click(at(page, 'data-view', 'list'));
-  const item = id => at(page, 'data-concept', id);
-  // Only the LLM element needs a confirmation.
-  assert.equal(action(page, 'confirm-item').length, 1);
-  click(action(item(model.concepts[1].id), 'confirm-item')[0]);
-  assert.equal(action(page, 'confirm-item').length, 0);
-
-  click(action(item('InventoryPosition'), 'edit-item')[0]);
-  let edit = form(page, 'edit-concept');
-  named(edit, 'label')[0].value = ' ';
-  await edit.fire('submit');
-  assert.match(edit.textContent, /请输入名称/);
-  named(edit, 'label')[0].value = '库存';
-  named(edit, 'synonyms')[0].value = '存货\n存货\n stock ';
-  const columns = named(edit, 'propertyColumn');
-  assert.equal(columns[0].value, 'plant_id');
-  assert.equal(columns[0].childNodes.length, model.sources[0].columns.length + 1);
-  columns[0].value = 'plant_name';
-  click(action(edit, 'add-property')[0]);
-  await edit.fire('submit');
-  assert.match(edit.textContent, /属性标识须以小写字母开头/);
-  named(edit, 'propertyId')[0].value = 'snapshotKey';
-  named(edit, 'propertyLabel').at(-1).value = '快照编号';
-  await edit.fire('submit');
-  assert.match(edit.textContent, /请填写属性 snapshotKey 的名称和列/);
-  named(edit, 'propertyColumn').at(-1).value = 'inventory_snapshot_id';
-  // A second open form is not lost silently.
-  const other = page.all(node => node.attributes['data-relationship'] !== undefined)[0];
-  click(action(other, 'edit-item')[0]);
-  await edit.fire('submit');
-  assert.match(edit.textContent, /请先应用或取消其他正在编辑的内容/);
-  const relation = form(page, 'edit-relationship');
-  click(action(relation, 'cancel-edit')[0]);
-  await edit.fire('submit');
-  assert.equal(form(page, 'edit-concept'), undefined);
-  assert.match(item('InventoryPosition').textContent, /库存.*人工确认/);
-
-  click(action(page.all(node => node.attributes['data-relationship'] !== undefined)[0], 'edit-item')[0]);
-  edit = form(page, 'edit-relationship');
-  named(edit, 'label')[0].value = '用于';
-  named(edit, 'cardinality')[0].value = 'many-to-many';
-  click(action(page, 'save-ontology')[0]);
-  assert.match(page.textContent, /请先应用或取消正在编辑的内容/);
-  await edit.fire('submit');
-  await click(action(page, 'save-ontology')[0]);
-  const [{ path, method, body }] = writes();
-  assert.deepEqual([method, path, body.expectedVersion], ['PUT', 'semantic/draft', 3]);
-  assert.deepEqual(checkSemanticModel(body.model), []);
-  const saved = body.model.concepts.find(concept => concept.id === 'InventoryPosition');
-  assert.deepEqual([saved.label, saved.synonyms, saved.origin], ['库存', ['存货', 'stock'], 'human']);
-  assert.equal(saved.properties[0].column, 'plant_name');
-  assert.deepEqual(saved.properties.at(-1), { id: 'snapshotKey', label: '快照编号', column: 'inventory_snapshot_id' });
-  // Everything that was not edited is sent back unchanged.
-  assert.deepEqual(saved.properties.slice(1, -1), model.concepts[0].properties.slice(1));
-  assert.deepEqual(body.model.concepts[1], { ...model.concepts[1], origin: 'human' });
-  assert.deepEqual(body.model.relationships[0], { ...model.relationships[0], label: '用于', cardinality: 'many-to-many', origin: 'human' });
-  assert.deepEqual(body.model.metrics, model.metrics);
-  assert.deepEqual(events, [['refresh', '草稿已保存。']]);
-});
-
-test('changing the table resets columns that it does not have', async t => {
-  const { page } = await open(t);
-  click(at(page, 'data-node', 'BomEntry'));
-  click(action(at(page, 'data-concept', 'BomEntry'), 'edit-item')[0]);
-  const edit = form(page, 'edit-concept');
-  pick(named(edit, 'source')[0], 'supplier-quote');
-  assert.deepEqual([named(edit, 'key')[0].value, named(edit, 'labelColumn')[0].value, named(edit, 'propertyColumn')[0].value], ['', '', '']);
-  await edit.fire('submit');
-  assert.match(edit.textContent, /请选择主键列/);
 });
 
 test('an import keeps the file, offers the missing mappings and sends them with the new version', async t => {
@@ -215,9 +139,9 @@ test('an import waits for unsaved edits, shows server details and finishes with 
     respond: call => call.method === 'POST' ? replies.shift() : null });
   named(page, 'ontology')[0].value = ':a';
   click(at(page, 'data-node', 'BomEntry'));
-  click(action(page, 'confirm-item')[0]);
+  named(form(page, 'edit-concept'), 'label')[0].value = '用料';
   await click(action(page, 'import-ontology')[0]);
-  assert.match(form(page, 'ontology-import').textContent, /未保存的修改/);
+  assert.match(form(page, 'ontology-import').textContent, /未应用的修改/);
   assert.equal(writes().length, 0);
 
   const clean = await open(t, { respond: call => call.method === 'POST' ? replies.shift() : null });

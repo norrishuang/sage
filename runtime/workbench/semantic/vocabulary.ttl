@@ -102,6 +102,23 @@ sage:dimension a owl:ObjectProperty ;
   rdfs:domain sage:Metric ;
   rdfs:range sage:Column .
 
+sage:joinedDimension a owl:DatatypeProperty ;
+  rdfs:label "joined dimension" ;
+  rdfs:comment "Dimension on another concept's table, written ConceptId.column and reached through one many-to-one path." ;
+  rdfs:domain sage:Metric .
+
+sage:measureColumn a owl:ObjectProperty ;
+  rdfs:label "measure column" ;
+  rdfs:comment "Column that the metric's aggregate reads." ;
+  rdfs:domain sage:Metric ;
+  rdfs:range sage:Column .
+
+sage:timeDimension a owl:ObjectProperty ;
+  rdfs:label "time dimension" ;
+  rdfs:comment "Date or timestamp column that time grains of the metric bucket." ;
+  rdfs:domain sage:Metric ;
+  rdfs:range sage:Column .
+
 sage:usesTable a owl:ObjectProperty ;
   rdfs:label "uses table" ;
   rdfs:comment "Table that a metric or verified query reads." ;
@@ -193,7 +210,7 @@ sage:unit a owl:DatatypeProperty ;
 
 sage:cardinality a owl:DatatypeProperty ;
   rdfs:label "cardinality" ;
-  rdfs:comment "Cardinality of a relationship, for example one-to-many." ;
+  rdfs:comment "Cardinality of a relationship read from its domain to its range: many-to-one, one-to-one or one-to-many." ;
   rdfs:domain owl:ObjectProperty .
 
 sage:expression a owl:DatatypeProperty ;
@@ -203,7 +220,22 @@ sage:expression a owl:DatatypeProperty ;
 
 sage:filter a owl:DatatypeProperty ;
   rdfs:label "filter" ;
-  rdfs:comment "Athena predicate that always applies to the metric." ;
+  rdfs:comment "Condition that always applies to the metric: an rdf:JSON structured filter or, for older metrics, an Athena predicate." ;
+  rdfs:domain sage:Metric .
+
+sage:aggregate a owl:DatatypeProperty ;
+  rdfs:label "aggregate" ;
+  rdfs:comment "Aggregate of the metric's measure: SUM, COUNT, COUNT_DISTINCT, AVG, MIN or MAX." ;
+  rdfs:domain sage:Metric .
+
+sage:timeGrain a owl:DatatypeProperty ;
+  rdfs:label "time grain" ;
+  rdfs:comment "Grain the metric may be bucketed by: day, week, month, quarter or year." ;
+  rdfs:domain sage:Metric .
+
+sage:defaultTimeGrain a owl:DatatypeProperty ;
+  rdfs:label "default time grain" ;
+  rdfs:comment "Time grain used when a question names none." ;
   rdfs:domain sage:Metric .
 
 sage:question a owl:DatatypeProperty ;

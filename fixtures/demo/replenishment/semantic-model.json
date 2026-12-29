@@ -187,6 +187,9 @@
       "source": "inventory-snapshot",
       "expression": "SUM(GREATEST(net_demand_7d_units - available_units, 0))",
       "dimensions": ["plant_id", "component_id", "snapshot_at_utc"],
+      "timeDimension": "snapshot_at_utc",
+      "timeGrains": ["day"],
+      "defaultTimeGrain": "day",
       "unit": "件",
       "origin": "human"
     },
@@ -198,7 +201,21 @@
       "source": "inventory-snapshot",
       "expression": "COUNT_IF(net_demand_7d_units > available_units)",
       "dimensions": ["plant_id", "snapshot_at_utc"],
+      "timeDimension": "snapshot_at_utc",
+      "timeGrains": ["day"],
+      "defaultTimeGrain": "day",
       "unit": "种",
+      "origin": "human"
+    },
+    {
+      "id": "lowestQuotePrice",
+      "label": "最低报价单价",
+      "description": "报价中的最低含税单价，人民币元。仅有报价不代表具备资质，比较前先确认资质。",
+      "synonyms": ["最低价", "最低报价"],
+      "source": "supplier-quote",
+      "measure": { "agg": "MIN", "column": "unit_price_cny" },
+      "dimensions": ["plant_id", "component_id", "supplier_id", "SupplierQualification.supplier_name"],
+      "unit": "元",
       "origin": "human"
     }
   ],

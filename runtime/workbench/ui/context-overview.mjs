@@ -3,7 +3,8 @@ import { contextPath } from './routes.mjs';
 import { el, facts, link, panel, plantName, roleNames, state, timestamp } from './views.mjs';
 import { actor, code, copyBlock, hash, joined, muted, table } from './parts.mjs';
 import { accessBadge } from './context-sources.mjs';
-import { accessSyncText, semanticEvents, verificationText } from './context-releases.mjs';
+import { accessSyncText, gateText, semanticEvents, verificationText } from './context-releases.mjs';
+import { scheduledText } from './context-gate.mjs';
 import { catalogEvents } from './settings.mjs';
 
 const scanStatuses = { running: '正在扫描', succeeded: '已完成', failed: '失败' };
@@ -12,7 +13,7 @@ const activityLimit = 10;
 const byline = (person, at) => [actor(person), timestamp(at)].filter(Boolean).join(' · ');
 const pointer = (item, person, at) => item && [el('div', {}, hash(item.revision)), el('small', { class: 'muted' }, byline(person, at))];
 
-function releasePanel(id, { draft, review, approved, version }) {
+function releasePanel(id, { draft, review, approved, version, scheduledCheck }) {
   const pending = draft && ![approved?.revision, review?.revision].includes(draft.revision);
   const next = review ? ['有修订等待审核。', 'releases', '前往审核'] : pending ? ['草稿有未提交审核的内容。', 'releases', '查看变更并提交']
     : !draft && !approved ? ['尚无语义模型。', 'model', '前往扫描'] : null;
@@ -21,7 +22,10 @@ function releasePanel(id, { draft, review, approved, version }) {
     ['待审核', pointer(review, review?.submittedBy, review?.submittedAt) ?? '无'],
     ['草稿', draft ? pending ? pointer(draft, draft.updatedBy, draft.updatedAt) : '与' + (review ? '待审核' : '生效') + '修订一致' : '无'],
     ['草稿版本', String(version)],
-    ['EXPLAIN 校验', verificationText(approved?.verification)], ['Lake Formation 同步', accessSyncText(approved?.access)]]),
+    ['发布门禁', gateText(approved?.quality)],
+    ['EXPLAIN 校验', verificationText(approved?.verification)], ['Lake Formation 同步', accessSyncText(approved?.access)],
+    ['定时检查', scheduledCheck && [scheduledText(scheduledCheck, approved), ' · ', timestamp(scheduledCheck.at), ' ',
+      link(contextPath(id, 'quality'), '查看')]]]),
   next && muted(next[0]), next && link(contextPath(id, next[1]), next[2], 'button'));
 }
 

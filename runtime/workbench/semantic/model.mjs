@@ -2,6 +2,9 @@
 import { readFileSync } from 'node:fs';
 import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
+import { ruleErrors, ruleFits } from './rule-check.mjs';
+import { comparableTypes, joinPaths, metricContext, metricProblems, parseReference } from './metric-definition.mjs';
+import { evaluationErrors } from './evaluation-check.mjs';
 
 const ajv = new Ajv2020({ allErrors: true, strictRequired: false, strictTypes: false });
 addFormats(ajv);
@@ -31,6 +34,19 @@ function indexById(items = [], kind, errors) {
   return index;
 }
 
+const describeMetricProblem = (metric, { field, index, message }) =>
+  `metric ${metric.id} ${field}${index === undefined ? '' : '[' + index + ']'} ${message}`;
+
+// Join pairs whose column types cannot be compared, for example a bigint key matched to a string.
+function joinTypeProblems(sources, from, to, relationship) {
+  const column = (concept, name) => concept && sources.get(concept.source)?.columns.find(item => item.name === name);
+  return relationship.join.flatMap(pair => {
+    const [left, right] = [column(from, pair.from), column(to, pair.to)];
+    return left && right && !comparableTypes(left.type, right.type)
+      ? [`joins ${pair.from} (${left.type}) with ${pair.to} (${right.type}) of incompatible types`] : [];
+  });
+}
+
 export function checkSemanticModel(model) {
   if (!validateShape(model)) {
     return validateShape.errors.map(error => `${error.instancePath || '/'} ${error.message}`);
@@ -43,6 +59,8 @@ export function checkSemanticModel(model) {
   const metrics = indexById(model.metrics, 'metric', errors);
   indexById(model.verifiedQueries, 'verified query', errors);
   indexById(model.documents, 'document', errors);
+  indexById(model.rules, 'rule', errors);
+  indexById(model.evaluations, 'evaluation', errors);
 
   const columnsOf = new Map([...sources].map(([id, source]) => [id, new Set(source.columns.map(column => column.name))]));
   const tables = new Map();
@@ -78,9 +96,15 @@ export function checkSemanticModel(model) {
     if (!to) errors.push(`relationship ${relationship.id} ends at unknown concept ${relationship.to}`);
     if (from) requireColumns(`relationship ${relationship.id}`, from.source, relationship.join.map(pair => pair.from));
     if (to) requireColumns(`relationship ${relationship.id}`, to.source, relationship.join.map(pair => pair.to));
+    for (const message of joinTypeProblems(sources, from, to, relationship)) errors.push(`relationship ${relationship.id} ${message}`);
   }
+  const metricLookups = metricContext(model);
   for (const metric of model.metrics ?? []) {
-    requireColumns(`metric ${metric.id}`, metric.source, metric.dimensions ?? []);
+    if (!sources.has(metric.source)) {
+      errors.push(`metric ${metric.id} references unknown source ${metric.source}`);
+      continue;
+    }
+    for (const problem of metricProblems(metricLookups, metric)) errors.push(describeMetricProblem(metric, problem));
   }
   for (const query of model.verifiedQueries ?? []) {
     for (const source of query.sources) if (!sources.has(source)) errors.push(`verified query ${query.id} references unknown source ${source}`);
@@ -100,6 +124,8 @@ export function checkSemanticModel(model) {
       sections.add(section.id);
     }
   }
+  errors.push(...ruleErrors(model));
+  errors.push(...evaluationErrors(model));
   const iris = new Map();
   for (const item of [model.domain, ...model.concepts, ...model.relationships ?? [], ...model.concepts.flatMap(concept =>
     (concept.properties ?? []).map(({ id, iri }) => ({ id: concept.id + '.' + id, iri })))].filter(entry => entry.iri)) {
@@ -107,6 +133,36 @@ export function checkSemanticModel(model) {
     iris.set(item.iri, item.id);
   }
   return errors;
+}
+
+// Column references of a metric that need a join path.
+const joinedReferences = metric => [...metric.dimensions ?? [], ...(metric.filters ?? []).map(filter => filter?.column)]
+  .map(parseReference).filter(reference => reference?.concept);
+
+// A new relationship can give a metric reference a second path. Removes unconfirmed relationships that removable
+// accepts until each reference keeps one path, preferring the path made of confirmed relationships.
+function settlePaths(model, concepts, relationships, removable) {
+  const loose = relationship => removable(relationship) && !confirmed(relationship);
+  for (let round = 0; relationships && round < 64; round++) {
+    const byId = new Map(relationships.map(relationship => [relationship.id, relationship]));
+    const context = metricContext({ sources: model.sources, concepts, relationships });
+    const extra = new Set();
+    for (const metric of model.metrics ?? []) {
+      for (const { concept } of joinedReferences(metric)) {
+        const { paths } = joinPaths(context, metric.source, concept, { limit: 16 });
+        if (paths.length < 2) continue;
+        const ids = path => path.map(hop => hop.relationship);
+        const kept = paths.find(path => !ids(path).some(id => loose(byId.get(id)))) ?? paths[0];
+        for (const path of paths.filter(path => path !== kept)) {
+          const droppable = ids(path).filter(id => loose(byId.get(id)) && !ids(kept).includes(id));
+          if (droppable.length) extra.add(droppable[0]);
+        }
+      }
+    }
+    if (!extra.size) break;
+    relationships = relationships.filter(relationship => !extra.has(relationship.id));
+  }
+  return relationships;
 }
 
 // Drops the elements that removable accepts and whose tables, columns, metrics or concepts the model no longer has.
@@ -119,13 +175,20 @@ export function dropDangling(model, removable = () => true) {
     .map(concept => concept.properties && removable(concept)
       ? { ...concept, properties: concept.properties.filter(property => has(concept.source, [property.column])) } : concept);
   const sourceOf = new Map(concepts.map(concept => [concept.id, concept.source]));
-  const metrics = keep(model.metrics, metric => has(metric.source, metric.dimensions ?? []));
+  const sources = new Map(model.sources.map(source => [source.id, source]));
+  const conceptsById = new Map(concepts.map(concept => [concept.id, concept]));
+  const relationships = settlePaths(model, concepts, keep(model.relationships, relationship => {
+    const { from, to, join } = relationship;
+    return has(sourceOf.get(from), join.map(pair => pair.from)) && has(sourceOf.get(to), join.map(pair => pair.to))
+      && !joinTypeProblems(sources, conceptsById.get(from), conceptsById.get(to), relationship).length;
+  }), removable);
+  const context = metricContext({ sources: model.sources, concepts, relationships });
+  const metrics = keep(model.metrics, metric => !metricProblems(context, metric).length);
   const metricIds = new Set(metrics?.map(metric => metric.id));
-  const parts = { concepts, metrics,
-    relationships: keep(model.relationships, ({ from, to, join }) => has(sourceOf.get(from), join.map(pair => pair.from))
-      && has(sourceOf.get(to), join.map(pair => pair.to))),
+  const parts = { concepts, metrics, relationships,
     verifiedQueries: keep(model.verifiedQueries, query => query.sources.every(id => columns.has(id))
       && (query.metrics ?? []).every(id => metricIds.has(id))),
+    rules: keep(model.rules, rule => ruleFits(rule, has)),
     documents: model.documents?.map(document => document.concepts
       ? { ...document, concepts: document.concepts.filter(id => sourceOf.has(id)) } : document) };
   return { ...model, ...Object.fromEntries(Object.entries(parts).filter(([, value]) => value !== undefined)) };

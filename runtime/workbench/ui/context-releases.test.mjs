@@ -19,7 +19,7 @@ const revisions = [
     verification: { status: 'failed', queries: 2, errors: ['verified query gmv: ' + attack] } },
   { revision: effective, source: 'scan', author: person('editor-east'), createdAt: day(20), current: ['approved'], updatedAt: day(20),
     submittedBy: person('editor-east'), submittedAt: day(20), reviewedBy: person('reviewer-east'), reviewedAt: day(20), decision: 'approve',
-    reason: '口径一致', verification: passed, access: synced },
+    reason: '口径一致', verification: passed, access: synced, quality: { status: 'passed', blocking: [], warnings: [] } },
   { revision: old, source: 'import', author: person('editor-east'), createdAt: day(10), current: [], updatedAt: day(11), decision: 'reject',
     reviewedBy: person('reviewer-east'), reviewedAt: day(11), reason: attack }
 ];
@@ -38,21 +38,32 @@ function semantic(overrides = {}) {
     history: [{ event: 'review.approve', revision: effective, actor: person('reviewer-east'), at: day(20), reason: '口径一致' }], ...overrides };
 }
 
-async function open(t, { subject = 'reviewer-east', role = 'reviewer', data = semantic(), list = revisions, respond = () => null } = {}) {
+const failedGate = { revision: draft, status: 'failed', checkedAt: day(23), startedAt: day(23), startedBy: person('editor-east'),
+  rules: { status: 'failed', blocks: true, checks: 2, required: 1, runId: 'r', trigger: 'submit', at: day(23),
+    counts: { rules: 2, passed: 0, violated: 2, error: 0, blocking: 1 } },
+  evaluations: { status: 'passed', blocks: true, checks: 1, required: 1, runId: 'e', trigger: 'submit', at: day(23),
+    counts: { evaluations: 1, passed: 1, failed: 0, error: 0, unchecked: 0, blocking: 0 } },
+  blocking: [{ kind: 'rule', id: 'quoteKeyUnique', label: attack, severity: 'error', outcome: 'violated', violations: 2 }],
+  warnings: [{ kind: 'rule', id: 'priceRange', label: '价格非负', severity: 'warning', outcome: 'violated', violations: 1 }] };
+const gatePath = 'semantic/revisions/' + draft + '/quality-gate';
+
+async function open(t, { subject = 'reviewer-east', role = 'reviewer', data = semantic(), list = revisions, respond = () => null,
+  gate = failedGate } = {}) {
   const session = await launch(t, { subject, base: '/v1/contexts/replenishment/', respond: (call, calls) => respond(call, calls)
     ?? (call.path === 'semantic' ? [200, data] : call.path === 'semantic/revisions' ? [200, { revisions: list }]
+      : call.path === gatePath ? [200, { gate }]
       : call.path.startsWith('semantic/diff?') ? [200, { changes }] : null) });
   const page = new Element('main');
   const domain = { id: 'replenishment', name: '补货', grants: [{ role, plants: ['EAST'] }] };
-  page.append(...(await releasesTab(domain, { issuer: 'idp', subject }, session.actions)).flat(Infinity).filter(Boolean));
+  page.append(...(await releasesTab(domain, { issuer: 'idp', subject }, session.actions, { pollMs: 5 })).flat(Infinity).filter(Boolean));
   return { ...session, page, row: revision => page.all(node => node.attributes['data-revision'] === revision)[0],
     diffs: () => session.calls.filter(call => call.path.startsWith('semantic/diff')).map(call => Object.fromEntries(new URLSearchParams(call.path.split('?')[1]))) };
 }
 
 test('the revision list shows origin, people, reason and check results, and the draft is compared with the effective revision', async t => {
   const { page, row, diffs } = await open(t);
-  assert.match(row(effective).textContent, /已生效扫描editor-east.*已批准reviewer-east.*意见：口径一致通过 · 2 条查询已同步 · 新建 1，授予 3/);
-  assert.match(row(draft).textContent, /草稿待审核编辑editor-east.*等待审核未通过 · 2 条中 1 条有误/);
+  assert.match(row(effective).textContent, /已生效扫描editor-east.*已批准reviewer-east.*意见：口径一致门禁通过通过 · 2 条查询已同步 · 新建 1，授予 3/);
+  assert.match(row(draft).textContent, /草稿待审核编辑editor-east.*等待审核—未通过 · 2 条中 1 条有误/);
   assert.match(row(old).textContent, /导入.*已退回/);
   assert.deepEqual(diffs(), [{ from: effective, to: draft }]);
   const section = kind => page.all(node => node.attributes['data-diff'] === kind)[0];
@@ -136,4 +147,28 @@ test('reviewers see the latest trials, and whether they still match the pending 
   assert.match(text, /指标 hidden.*不显示数据行/);
   assert.ok(text.includes(attack));
   assert.equal(page.all('img').length, 0);
+});
+
+test('the review shows the release gate with each blocking item; editors rerun it and reviewers cannot', async t => {
+  const reviewer = await open(t);
+  const blocking = reviewer.page.all(node => 'data-gate-blocking' in node.attributes)[0];
+  assert.match(reviewer.page.all(node => node.attributes['data-gate'] === 'failed')[0].textContent,
+    /门禁未通过.*业务规则有阻断 阻断项 1 \/ 共 2 · 通过 0，违规 2，出错 0 · 提交时.*标准问题通过 阻断项 1 \/ 共 1/);
+  assert.match(blocking.textContent, /规则 <img src=x onerror=alert\(1\)> quoteKeyUnique · 违规 · 2 行 在质量页查看/);
+  assert.equal(blocking.all('a')[0].attributes.href, '/contexts/replenishment/quality');
+  assert.match(reviewer.page.all(node => 'data-gate-warnings' in node.attributes)[0].textContent, /priceRange · 违规 · 1 行/);
+  assert.equal(reviewer.page.all(node => ['img', 'script'].includes(node.tag)).length, 0);
+  assert.equal(action(reviewer.page, 'rerun-gate').length, 0);
+  assert.match(reviewer.page.textContent, /审核者不能跳过门禁/);
+
+  // An editor reruns it; the pending gate is read again until it settles.
+  const passedGate = { ...failedGate, status: 'passed', rules: { ...failedGate.rules, status: 'passed' }, blocking: [], warnings: [] };
+  const pendingGate = { ...failedGate, status: 'pending', rules: { ...failedGate.rules, status: 'running', counts: undefined, at: undefined },
+    blocking: [] };
+  let reads = 0;
+  const editor = await open(t, { subject: 'editor-east', role: 'editor', respond: call => call.path === 'semantic/quality-gate/run'
+    ? [200, { gate: pendingGate }] : call.path === gatePath && reads++ > 0 ? [200, { gate: passedGate }] : null });
+  await click(action(editor.page, 'rerun-gate')[0]);
+  await until(() => editor.page.all(node => node.attributes['data-gate'] === 'passed').length);
+  assert.deepEqual(editor.writes().map(({ path, body }) => [path, body]), [['semantic/quality-gate/run', { revision: draft }]]);
 });

@@ -97,25 +97,35 @@ function svg(tag, props = {}, ...children) {
   return node;
 }
 
-// note returns the second line of a concept. select is called with the id of the chosen concept.
-export function graph(concepts, relationships, { selected, select, note }) {
+const pressable = (label, pressed, choose) => ({ role: 'button', tabindex: 0, 'aria-pressed': String(pressed), 'aria-label': label,
+  onclick: choose, onkeydown: event => {
+    if (![' ', 'Enter'].includes(event.key)) return;
+    event.preventDefault();
+    choose();
+  } });
+
+// note returns the second line of a concept. select is called with the id of the chosen concept. With selectEdge,
+// relationships can be chosen too: by their label, or by a wide invisible line along their path.
+export function graph(concepts, relationships, { selected, select, note, selectedEdge, selectEdge }) {
   const plan = layout(concepts, relationships);
   const items = new Map(concepts.map(concept => [concept.id, concept]));
+  const edgeLabel = edge => selectEdge ? svg('g', { class: 'ontology-edge-choice', 'data-edge-choice': edge.id,
+    ...pressable(edge.label, edge.id === selectedEdge, () => selectEdge(edge.id)) },
+  svg('title', {}, edge.label), svg('path', { class: 'ontology-hit', d: edge.path }),
+  svg('text', { class: 'ontology-edge', x: edge.x, y: edge.y - 4 }, shorten(edge.label, 18)))
+    : svg('text', { class: 'ontology-edge', x: edge.x, y: edge.y - 4 }, svg('title', {}, edge.label), shorten(edge.label, 18));
   return el('div', { class: 'ontology-graph' }, svg('svg', { viewBox: `0 0 ${plan.width} ${plan.height}`, width: plan.width, height: plan.height,
     role: 'group', 'aria-label': '概念关系图' },
   svg('defs', {}, svg('marker', { id: 'ontology-arrow', viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 8, markerHeight: 8, orient: 'auto' },
     svg('path', { d: 'M0 0L8 4L0 8z' }))),
-  plan.edges.map(edge => svg('path', { d: edge.path, 'marker-end': 'url(#ontology-arrow)', 'data-edge': edge.id })),
-  plan.edges.map(edge => svg('text', { class: 'ontology-edge', x: edge.x, y: edge.y - 4 }, svg('title', {}, edge.label), shorten(edge.label, 18))),
+  plan.edges.map(edge => svg('path', { d: edge.path, 'marker-end': 'url(#ontology-arrow)', 'data-edge': edge.id,
+    'data-selected': edge.id === selectedEdge ? 'true' : null })),
+  plan.edges.map(edgeLabel),
   plan.nodes.map(node => {
     const concept = items.get(node.id);
     const choose = () => select(node.id);
-    return svg('g', { 'data-node': node.id, 'data-origin': concept.origin, role: 'button', tabindex: 0, 'aria-pressed': String(node.id === selected),
-      'aria-label': concept.label, onclick: choose, onkeydown: event => {
-        if (![' ', 'Enter'].includes(event.key)) return;
-        event.preventDefault();
-        choose();
-      } }, svg('title', {}, concept.label), svg('rect', { x: node.x, y: node.y, width: node.width, height: node.height, rx: 8 }),
+    return svg('g', { 'data-node': node.id, 'data-origin': concept.origin, ...pressable(concept.label, node.id === selected, choose) },
+      svg('title', {}, concept.label), svg('rect', { x: node.x, y: node.y, width: node.width, height: node.height, rx: 8 }),
     svg('text', { x: node.x + node.width / 2, y: node.y + 20 }, shorten(concept.label, 22)),
     svg('text', { class: 'ontology-note', x: node.x + node.width / 2, y: node.y + 36 }, shorten(note(concept), 26)));
   })));

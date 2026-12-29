@@ -1564,6 +1564,109 @@ test('ontology import and export follow the roles, the size limit and the draft 
   assert.ok(traces.some(trace => trace.action === 'semantic.ontology.export' && trace.semantic?.revision === revision));
 });
 
+test('ontology edits, undo, redo and history follow the roles and return operation details', async t => {
+  let state = { sequence: 0, version: 0, draft: null, review: null, approved: null, scans: [], history: [], operations: {} };
+  const artifacts = new Map();
+  const store = { load: async () => ({ state: structuredClone(state), etag: String(state.sequence) }),
+    save: async (scope, etag, next) => { state = structuredClone(next); return true; },
+    putArtifact: async (scope, kind, id, value) => { artifacts.set(kind + id, value); return value; },
+    getArtifact: async (scope, kind, id) => artifacts.get(kind + id) ?? null };
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const settings = { ...env, SAGE_SEMANTIC_DOMAINS_JSON: JSON.stringify({ replenishment: { databases: ['sage_demo'] } }) };
+  const { request, traces } = await service(t, { env: settings, semanticDependencies: { store } });
+  const path = '/v1/contexts/replenishment/semantic';
+  await request(path + '/draft', { subject: 'editor-east', method: 'PUT', body: { operationId: 'draft', expectedVersion: 0, model } });
+  const ops = [{ op: 'addSynonym', target: { concept: 'BomEntry' }, synonym: '用料' }];
+  const body = { operationId: 'ops', expectedVersion: 1, ops };
+  const editing = (subject, input = body) => request(path + '/ontology/ops', { subject, body: input });
+  error(await editing(undefined), 401, 'UNAUTHENTICATED');
+  for (const subject of ['planner-east', 'reviewer-east']) error(await editing(subject), 403, 'FORBIDDEN');
+  error(await editing('editor-east', { ...body, extra: 1 }), 400, 'BAD_REQUEST');
+  const bad = await editing('editor-east', { ...body, ops: [{ op: 'deleteConcept', id: 'Nobody' }] });
+  assert.deepEqual([bad.status, bad.data.error.code, bad.data.error.details], [422, 'ONTOLOGY_OPS_INVALID',
+    ['/ops/0 deleteConcept: concept Nobody does not exist']]);
+
+  const edited = await editing('editor-east');
+  assert.deepEqual([edited.status, edited.data.contextId, edited.data.version, edited.data.draft.via, edited.data.change.summary],
+    [200, 'replenishment', 2, 'ops', ['为 BomEntry 添加同义词「用料」']]);
+  assert.ok(traces.some(trace => trace.action === 'semantic.ontology.ops' && trace.semantic?.revision === edited.data.draft.revision));
+  const history = await request(path + '/ontology/history', { subject: 'reviewer-east' });
+  assert.deepEqual([history.status, history.data.undo.map(item => item.change)], [200, [edited.data.change.id]]);
+  const change = await request(path + '/ontology/history/' + edited.data.change.id, { subject: 'reviewer-east' });
+  assert.deepEqual(change.data.change.ops, ops);
+  error(await request(path + '/ontology/history', { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  error(await request(path + '/ontology/history/xyz', { subject: 'reviewer-east' }), 404, 'NOT_FOUND');
+
+  error(await request(path + '/ontology/undo', { subject: 'reviewer-east', body: { operationId: 'u', expectedVersion: 2 } }), 403, 'FORBIDDEN');
+  const undone = await request(path + '/ontology/undo', { subject: 'editor-east', body: { operationId: 'u', expectedVersion: 2 } });
+  assert.deepEqual([undone.status, undone.data.draft.via, undone.data.history], [200, 'undo', { undo: 0, redo: 1 }]);
+  error(await request(path + '/ontology/undo', { subject: 'editor-east', body: { operationId: 'u2', expectedVersion: 3 } }), 409, 'ONTOLOGY_HISTORY_EMPTY');
+  const redone = await request(path + '/ontology/redo', { subject: 'editor-east', body: { operationId: 'r', expectedVersion: 3 } });
+  assert.deepEqual([redone.status, redone.data.draft.revision], [200, edited.data.draft.revision]);
+});
+
+test('AI ontology suggestions follow the roles, report model failures and apply picked items', async t => {
+  let state = { sequence: 0, version: 0, draft: null, review: null, approved: null, scans: [], history: [], operations: {} };
+  const artifacts = new Map();
+  const store = { load: async () => ({ state: structuredClone(state), etag: String(state.sequence) }),
+    save: async (scope, etag, next) => { state = structuredClone(next); return true; },
+    putArtifact: async (scope, kind, id, value) => { artifacts.set(kind + id, value); return value; },
+    getArtifact: async (scope, kind, id) => artifacts.get(kind + id) ?? null };
+  const answers = [];
+  const chat = { model: 'fake-model', completeJson: async () => {
+    const next = answers.shift();
+    if (next instanceof Error) throw next;
+    return { value: next, usage: {}, model: 'fake-model' };
+  } };
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const settings = { ...env, SAGE_SEMANTIC_DOMAINS_JSON: JSON.stringify({ replenishment: { databases: ['sage_demo'] } }) };
+  const { request, traces } = await service(t, { env: settings, semanticDependencies: { store, chat } });
+  const path = '/v1/contexts/replenishment/semantic/ontology/suggestions';
+  await request('/v1/contexts/replenishment/semantic/draft', { subject: 'editor-east', method: 'PUT',
+    body: { operationId: 'draft', expectedVersion: 0, model } });
+  const body = { operationId: 's1', expectedVersion: 1, intent: '为物料清单补充同义词' };
+  const suggest = (subject, input = body) => request(path, { subject, body: input });
+  error(await suggest(undefined), 401, 'UNAUTHENTICATED');
+  for (const subject of ['planner-east', 'reviewer-east']) error(await suggest(subject), 403, 'FORBIDDEN');
+  error(await suggest('editor-east', { ...body, extra: 1 }), 400, 'BAD_REQUEST');
+  answers.push(new SageError('MODEL_TIMEOUT'), new SageError('MODEL_UNAVAILABLE'));
+  error(await suggest('editor-east'), 504, 'MODEL_TIMEOUT');
+  error(await suggest('editor-east'), 503, 'MODEL_UNAVAILABLE');
+
+  answers.push({ rationale: '补充同义词', changes: [{ op: { op: 'addSynonym', target: { concept: 'BomEntry' }, synonym: '用料' }, reason: '常用叫法' },
+    { op: { op: 'deleteConcept', id: 'Nobody' } }] });
+  const created = await suggest('editor-east');
+  assert.deepEqual([created.status, created.data.contextId, created.data.suggestion.status, created.data.suggestion.items.map(item => item.valid)],
+    [200, 'replenishment', 'pending', [true, false]]);
+  const { id } = created.data.suggestion;
+  assert.ok(traces.some(trace => trace.action === 'semantic.ontology.suggest' && trace.status === 200));
+  const listed = await request(path, { subject: 'reviewer-east' });
+  assert.deepEqual([listed.status, listed.data.suggestions.map(item => item.id)], [200, [id]]);
+  assert.equal((await request(path + '/' + id, { subject: 'reviewer-east' })).data.suggestion.items.length, 2);
+  error(await request(path, { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  error(await request(path + '/nope', { subject: 'reviewer-east' }), 404, 'NOT_FOUND');
+
+  const apply = (subject, items) => request(path + '/' + id + '/apply', { subject, body: { operationId: 'a', expectedVersion: 1, items } });
+  error(await apply('reviewer-east', [0]), 403, 'FORBIDDEN');
+  const refused = await apply('editor-east', [0, 1]);
+  assert.deepEqual([refused.status, refused.data.error.code], [422, 'ONTOLOGY_OPS_INVALID']);
+  assert.match(refused.data.error.details[0], /^\/items\/1 did not pass the checks: deleteConcept: concept Nobody does not exist/);
+  const applied = await apply('editor-east', [0]);
+  assert.deepEqual([applied.status, applied.data.version, applied.data.suggestion.status, applied.data.change.summary],
+    [200, 2, 'applied', ['为 BomEntry 添加同义词「用料」']]);
+  error(await request(path + '/' + id + '/discard', { subject: 'editor-east', body: { operationId: 'd' } }), 409, 'SUGGESTION_CLOSED');
+
+  answers.push({ rationale: '', changes: [{ op: { op: 'addSynonym', target: { concept: 'SupplierQuote' }, synonym: '报价单' } }] });
+  const second = (await suggest('editor-east', { ...body, operationId: 's2', expectedVersion: 2 })).data.suggestion;
+  await request('/v1/contexts/replenishment/semantic/ontology/undo', { subject: 'editor-east', body: { operationId: 'u', expectedVersion: 2 } });
+  error(await request(path + '/' + second.id + '/apply', { subject: 'editor-east', body: { operationId: 'a2', expectedVersion: 3, items: [0] } }),
+    409, 'SUGGESTION_STALE');
+  const checked = await request(path + '/' + second.id + '/check', { subject: 'editor-east', body: { operationId: 'c', expectedVersion: 3 } });
+  assert.deepEqual([checked.status, checked.data.suggestion.stale], [200, false]);
+  const discarded = await request(path + '/' + second.id + '/discard', { subject: 'editor-east', body: { operationId: 'd' } });
+  assert.deepEqual([discarded.status, discarded.data.suggestion.status], [200, 'discarded']);
+});
+
 test('approved semantic models answer through AgentCore and MCP, and other domains keep the legacy flow', async t => {
   const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
   const revision = 'c'.repeat(64);
@@ -1586,7 +1689,14 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   } };
   const prompts = [];
   const replies = [];
-  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+  // Metric bindings have a queue of their own. Without one the model finds no metric for the question.
+  const bindings = [];
+  const binds = [];
+  const chat = { model: 'deepseek-test', async completeJson({ system, user }) {
+    if (/bind it to one metric query/.test(system)) {
+      binds.push(user);
+      return { value: bindings.shift() ?? { none: true }, usage: { total_tokens: 1 }, model: 'deepseek-test' };
+    }
     prompts.push(user);
     return { value: replies.shift(), usage: { total_tokens: 1 }, model: 'deepseek-test' };
   } };
@@ -1629,7 +1739,8 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   assert.match(JSON.parse(prompts[1]).previousAttempts[0].error.detail, /column missing/);
   const turn = traces.find(trace => trace.requestId === data.requestId);
   assert.deepEqual(turn.agent, { backend: 'agentcore', invocationRequestId: 'agent-semantic', protocol: 'mcp', revision,
-    sqlProvider: 'deepseek', attempts: 2, queryExecutionId });
+    sqlProvider: 'deepseek', attempts: 2, queryExecutionId, metricFallback: 'NO_BINDING' });
+  assert.ok(binds.length && traces.some(trace => trace.action === 'model.semantic-bind' && trace.model.binding === 'none'));
   const relayed = traces.filter(trace => trace.action === 'model.semantic-sql');
   assert.deepEqual(relayed.map(trace => trace.model.outcome), ['accepted', 'accepted']);
   assert.equal(relayed[1].model.sqlSha256, createHash('sha256').update(statement).digest('hex'));
@@ -1641,6 +1752,24 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   assert.equal(fixed.data.context.sqlProvider, 'verified-query');
   assert.equal(fixed.data.sql, model.verifiedQueries[0].sql);
   assert.equal(prompts.length, 2);
+  // A question bound to a defined metric is compiled, not written by the model, and runs under the caller scope.
+  bindings.push({ metrics: ['shortageUnits'], groupBy: ['plant_id'] });
+  const deterministic = await ask('华东工厂缺口件数是多少？');
+  assert.equal(deterministic.status, 200, JSON.stringify(deterministic.data));
+  assert.deepEqual(deterministic.data.context, { protocol: 'mcp', revision, sqlProvider: 'metric', attempts: 1 });
+  assert.match(deterministic.data.sql, /SUM\(GREATEST\(net_demand_7d_units - available_units, 0\)\)[\s\S]*"plant_id" IN \('EAST'\)/);
+  assert.equal(executions.at(-1).sql, deterministic.data.sql);
+  assert.deepEqual(deterministic.data.evidence.metricQuery, { metrics: ['shortageUnits'], groupBy: [{ dimension: 'plant_id' }] });
+  assert.deepEqual(deterministic.data.evidence.metrics.map(({ id }) => id), ['shortageUnits']);
+  assert.equal(traces.find(trace => trace.requestId === deterministic.data.requestId).agent.sqlProvider, 'metric');
+  assert.equal(prompts.length, 2);
+  // A hallucinated dimension is rejected by the Workbench and the turn falls back to model SQL.
+  bindings.push({ metrics: ['shortageUnits'], groupBy: ['supplier_id'] });
+  replies.push({ sql: statement, explanation: '' });
+  const fallback = await ask('华东工厂缺口件数按供应商');
+  assert.deepEqual([fallback.data.context.sqlProvider, fallback.data.sql], ['deepseek', statement]);
+  assert.equal(traces.find(trace => trace.requestId === fallback.data.requestId).agent.metricFallback, 'BINDING_REJECTED');
+  prompts.length = 2;
   const quality = await ask(south, 'planner-south');
   assert.equal(quality.data.mode, 'fixture');
 
@@ -1722,11 +1851,15 @@ test('editors trial a draft and ask against it without touching the effective re
   const executor = { validate: async () => {}, async execute(sql, options) {
     executions.push({ sql, ...options });
     if (/broken/.test(sql)) throw Object.assign(new SageError('SQL_INVALID'), { detail: 'line 1: broken' });
-    return { columns: [{ name: 'units', type: 'bigint' }], rows: [{ units: 80 }], truncated: false, queryExecutionId, bytesScanned: 10, executionMs: 5,
+    // A compiled metric trial returns its dimension and metric columns.
+    const metricTrial = /AS "shortage_units"/.test(sql);
+    return { columns: metricTrial ? [{ name: 'plant_id', type: 'varchar' }, { name: 'shortage_units', type: 'bigint' }] : [{ name: 'units', type: 'bigint' }],
+      rows: [metricTrial ? { plant_id: 'EAST', shortage_units: 80 } : { units: 80 }], truncated: false, queryExecutionId, bytesScanned: 10, executionMs: 5,
       check: { tables: ['sage_demo.inventory_snapshot'], scopes: { 'sage_demo.inventory_snapshot': { plant: ['EAST'] } } } };
   } };
   const prompts = [];
-  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+  const chat = { model: 'deepseek-test', async completeJson({ system, user }) {
+    if (/bind it to one metric query/.test(system)) return { value: { none: true }, usage: {}, model: 'deepseek-test' };
     prompts.push(JSON.parse(user));
     return { value: { sql: "SELECT 1 AS units WHERE 'EAST' = 'EAST'", explanation: '' }, usage: {}, model: 'deepseek-test' };
   } };
@@ -1757,7 +1890,7 @@ test('editors trial a draft and ask against it without touching the effective re
   const trial = (body, subject = 'editor-east') => request(base + '/trial', { subject, body: { revision: draft, ...body } });
   const metric = await trial({ kind: 'metric', id: 'shortageUnits', dimensions: ['plant_id'] });
   assert.equal(metric.status, 200, JSON.stringify(metric.data));
-  assert.deepEqual([metric.data.contextId, metric.data.queryExecutionId, metric.data.bytesScanned, metric.data.rows], ['replenishment', queryExecutionId, 10, [{ units: 80 }]]);
+  assert.deepEqual([metric.data.contextId, metric.data.queryExecutionId, metric.data.bytesScanned, metric.data.rows], ['replenishment', queryExecutionId, 10, [{ plant_id: 'EAST', shortage_units: 80 }]]);
   assert.match(executions[0].sql, /"plant_id" IN \('EAST'\)/);
   assert.deepEqual([executions[0].maxRows, executions[0].grants], [50, { plant: ['EAST'] }]);
   const failed = await trial({ kind: 'sql', sql: 'SELECT broken' });
@@ -1768,7 +1901,7 @@ test('editors trial a draft and ask against it without touching the effective re
   error(await trial({ kind: 'sql', sql: 'x'.repeat(70_000) }), 413, 'BODY_TOO_LARGE');
   error(await request(base + '/trials', { subject: 'planner-east' }), 403, 'FORBIDDEN');
   const { trials } = (await request(base + '/trials', { subject: 'reviewer-east' })).data;
-  assert.deepEqual(trials.map(({ id, current, rows }) => [id, current, rows]), [['shortageUnits', ['draft', 'approved'], [{ units: 80 }]]]);
+  assert.deepEqual(trials.map(({ id, current, rows }) => [id, current, rows]), [['shortageUnits', ['draft', 'approved'], [{ plant_id: 'EAST', shortage_units: 80 }]]]);
   const recorded = traces.find(trace => trace.action === 'semantic.trial' && trace.status === 200);
   assert.deepEqual([recorded.semantic.revision, recorded.semantic.queryExecutionId, recorded.rateLimit ?? recorded.semantic.rateLimit.kind], [draft, queryExecutionId, 'sqlPerMinute']);
 
@@ -1916,7 +2049,8 @@ test('a lightweight deployment starts with the demo model, shared conversations 
         scopes: { 'sage_lite_demo.inventory_snapshot': { plant: [/'([A-Z]+)'/.exec(sql)[1]] } } } };
   } };
   const prompts = [];
-  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+  const chat = { model: 'deepseek-test', async completeJson({ system, user }) {
+    if (/bind it to one metric query/.test(system)) return { value: { none: true }, usage: {}, model: 'deepseek-test' };
     prompts.push(JSON.parse(user));
     return { value: { sql: statement(prompts.at(-1).requiredScopeValues.plant[0]), explanation: '' }, usage: {}, model: 'deepseek-test' };
   } };

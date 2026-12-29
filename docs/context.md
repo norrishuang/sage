@@ -16,10 +16,42 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 | `search_context` | `contextId`、`question` | `context`（Context 的名称与描述），与问题相关的表和列（类型、角色、描述、同义词、非敏感样例值）、join 路径、指标表达式、已验证查询、SOP 条款、权限列、`allowedScopeValues`、SQL 方言与规则，以及 `revision`。 |
 | `describe_table` | `contextId`、`table` | 一张表的全部列与关系。 |
 | `execute_sql` | `contextId`、`sql`、可选 `revision` | 列定义、最多 1000 行结果、`truncated`、Athena `queryExecutionId`、扫描字节数，以及服务端核对的表和范围。 |
+| `query_metric` | `contextId`、`metrics`，可选 `groupBy`、`filters`、`timeRange`、`limit`、`scopeValues`、`dry`、`revision` | 由确定性指标编译器生成的 `sql`、指标列（`metrics`）、`parameters`、`warnings`，以及与 `execute_sql` 相同的结果字段。`dry` 为 `true` 时只编译不执行。 |
 
-`search_context`、`describe_table` 与 `execute_sql` 的结果都带有 `contextId` 和 `revision`。三者默认使用已批准的修订。具有 `ontologies.write` 权限的编辑者可传入 `"target": "draft"` 查询当前草稿，规则见[试算与草稿试问](#试算与草稿试问)。
+`search_context`、`describe_table`、`execute_sql` 与 `query_metric` 的结果都带有 `contextId` 和 `revision`。它们默认使用已批准的修订。具有 `ontologies.write` 权限的编辑者可传入 `"target": "draft"` 查询当前草稿，规则见[试算与草稿试问](#试算与草稿试问)。
 
-推荐流程：`search_context` → Agent 按返回的表、join 和指标写一条 Athena（Trino）SELECT → `execute_sql`，并传入 `revision`。若返回 `RELEASE_STALE`，重新调用 `search_context`。
+推荐流程：`search_context` → 问题能由返回的指标回答时调用 `query_metric`；否则 Agent 按返回的表、join 和指标写一条 Athena（Trino）SELECT → `execute_sql`。两者都传入 `revision`。若返回 `RELEASE_STALE`，重新调用 `search_context`。
+
+## 确定性指标查询
+
+`query_metric` 不经过大模型写 SQL：服务端用确定性指标编译器（`semantic/metric-compiler.mjs`）把指标、维度、过滤和时间范围编译成一条语句，只按语义模型中声明的关系、沿多对一方向关联，并在每张读取的表上按调用者的维度取值追加权限列过滤。编译出的语句与 `execute_sql` 一样经过 `EXPLAIN` 检查、以调用者的访问组角色执行，计入同一 SQL 频率限制并写入审计（`mcp.query_metric`，含指标 ID 与 Athena 执行 ID）。`dry` 预览不执行，也不计入频率限制。
+
+请求字段：
+
+- `metrics`：1 至 16 个指标 ID，须来自同一张基表。
+- `groupBy`：维度引用（本表列名，或经关系到达的 `概念.列`），时间维度可写成 `{ "dimension": "snapshot_at_utc", "grain": "day" }`。
+- `filters`：`{ dimension, op, value | values }`，`op` 为 `=`、`!=`、`<`、`<=`、`>`、`>=`、`in`、`not_in`、`between`、`is_null`、`is_not_null`。取值只能是字符串或数字，按列类型以字面量转义。
+- `timeRange`：`{ from?, to? }`，作用于指标的时间维度，`from` 含、`to` 不含。
+- `limit`：默认 100，最多 1000。
+- `scopeValues`：把行级权限维度收窄到允许取值中的一部分，例如 `{ "plant": ["EAST"] }`，不能扩大。
+
+`search_context` 返回的每个指标带有 `query`：可用维度列表（每项含引用、所在表、列、类型，经关系到达的标 `joined`，权限列标 `scope`）、时间维度与可用粒度。
+
+维度取值超出调用者权限时（`scopeValues` 或对权限列的 `=`、`in` 过滤）返回 `SQL_SCOPE_REQUIRED` 与 `allowed`，不会静默返回空结果。`target: "draft"` 的权限与 `execute_sql` 相同；草稿中未确认行级权限而被排除的关联表返回 `SQL_TABLE_FORBIDDEN`。编译或执行被拒绝时返回以下代码，`detail` 指出出问题的指标、维度或过滤：
+
+| 代码 | 含义 |
+| --- | --- |
+| `METRIC_NOT_FOUND` | 修订中没有该指标 |
+| `METRIC_DEFINITION_INVALID` | 指标定义无法编译 |
+| `METRIC_MIXED_BASE` | 多个指标不在同一基表，或必带过滤无法合并 |
+| `METRIC_DIMENSION_NOT_ALLOWED` | 维度不在每个指标的允许维度中 |
+| `METRIC_DIMENSION_UNREACHABLE` | 没有声明的关系能到达该维度 |
+| `METRIC_AMBIGUOUS_JOIN` | 到达该维度的关系路径不止一条 |
+| `METRIC_FAN_OUT` | 需要沿一对多方向关联，会重复计数 |
+| `METRIC_FAN_OUT_DETECTED` | 执行后发现基表记录被重复关联，结果已拒绝 |
+| `METRIC_GRAIN_NOT_ALLOWED` | 时间粒度不适用 |
+| `METRIC_FILTER_INVALID` | 过滤或时间范围与列类型不符 |
+| `BAD_REQUEST` | 请求结构不符合上述字段 |
 
 ## SQL 执行规则
 
@@ -47,7 +79,13 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 
 ## Playground 问答
 
-`Playground → AgentCore → search_context → 模型生成 SQL → execute_sql（失败时带错误修正，最多重试两次）→ 回答`
+`Playground → AgentCore → search_context → 指标绑定 → query_metric → 回答`
+
+`绑定失败或指标查询被拒绝时：→ 模型生成 SQL → execute_sql（失败时带错误修正）→ 回答`
+
+配置模型且 `search_context` 返回了指标时，AgentCore 先请 Workbench 模型中转（`/internal/model/semantic-bind`）把问题绑定为一次 `query_metric` 请求：`{ metrics, groupBy, filters, timeRange }`，问题不能完全由指标回答时模型返回 `{ "none": true }`。Workbench 校验绑定中的每个指标与维度都存在于模型且被所有指标允许，字符串过滤值须为该列的样例值，权限列取值须在调用者（及所选范围）允许的取值中，并且请求能够编译；不满足时返回空绑定并在审计中记录原因（`none`、`no_metric`、`metric`、`dimension`、`value`、`shape` 或 `METRIC_*`）。绑定通过后 AgentCore 调用 `query_metric`，范围收窄到所选的维度取值。绑定为空、部分匹配、编译或执行返回 `METRIC_*` / `SQL_*` 错误、结果超出所选范围时，回到模型生成 SQL；访问错误与 `RATE_LIMITED` 直接结束本轮。一轮的查询次数（指标查询计为一次）仍最多三次，时间上限不变。
+
+响应的 `context.sqlProvider` 为 `metric`（确定性指标）、`deepseek`（模型生成 SQL）或 `verified-query`（已审核查询）。指标回答的 `evidence.metricQuery` 为执行的绑定，`evidence.metrics` 为所查指标，`sql` 为编译出的语句。审计记录 `agent.sqlProvider`，回退时 `agent.metricFallback` 记录原因（`NO_BINDING`、`BINDING_REJECTED`、`BIND_UNAVAILABLE`、`METRIC_*` 或 `SQL_*`）。Playground 显示“确定性指标”或“模型生成 SQL”，并在“查看依据”中列出指标 ID，在“查看编译 SQL”中显示语句。
 
 配置模型后，SQL 由模型生成。未配置模型或问答请求传入 `"useModel": false` 时，AgentCore 选用与问题最匹配的已验证查询，同样经 `execute_sql` 执行。回答默认由结果行确定性生成；部署配置 `semantic.answerWithModel` 为 `true` 时，才把结果行（最多 100 行）发送给模型组织回答。发送给模型的内容为问题、表结构与描述、指标口径、SOP 摘要和非敏感列的样例值，用户 access token 不会发送给模型。启用前按组织的数据出境规则核对。
 
@@ -55,7 +93,7 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 
 审核前可用两种方式核对口径，两者都需要该 Context 的 `ontologies.write` 权限，都不改变生效修订：
 
-- **试算**：`POST /v1/contexts/:id/semantic/trial`，请求体为 `{ revision, kind, id?, sql?, dimensions? }`。`kind` 为 `metric`、`verifiedQuery` 或 `sql`。前两种用 `id` 指定修订中的指标或查询，`dimensions` 可从指标已声明的维度中选取，省略时使用全部维度。语句经过与 `execute_sql` 相同的检查和身份执行，计入同一 SQL 频率限制，最多返回 50 行，并返回扫描量与 Athena 执行 ID。失败时返回 `SQL_*` 错误，`details` 为 `{ field, message }` 列表。
+- **试算**：`POST /v1/contexts/:id/semantic/trial`，请求体为 `{ revision, kind, id?, sql?, dimensions? }`。`kind` 为 `metric`、`verifiedQuery` 或 `sql`。前两种用 `id` 指定修订中的指标或查询，`dimensions` 可从指标已声明的维度中选取。指标试算由确定性指标编译器（`semantic/metric-compiler.mjs`）生成语句：只按已声明的关系、沿多对一方向关联，经关系到达的维度（`概念.列`）须显式选取，省略 `dimensions` 时只按指标自身表上的维度分组；歧义路径、一对多方向和关联后出现重复计数分别返回 `METRIC_AMBIGUOUS_JOIN`、`METRIC_FAN_OUT` 和 `METRIC_FAN_OUT_DETECTED`。语句经过与 `execute_sql` 相同的检查和身份执行，计入同一 SQL 频率限制，最多返回 50 行，并返回扫描量与 Athena 执行 ID。失败时返回 `SQL_*` 或 `METRIC_*` 错误，`details` 为 `{ field, message }` 列表。
 - **草稿试问**：`POST /v1/ask` 同时传入 `contextId` 与 `"target": "draft"`。响应的 `view` 为 `draft`，`revision` 为回答所用的草稿修订，`restrictedTables` 列出未参与回答的表。
 
 每个指标和已验证查询保留最近一次试算，由 `GET /v1/contexts/:id/semantic/trials`（`ontologies.read`）返回，并显示在发布页。保存内容最多 10 行，仅在查看者的授权覆盖该次试算读取的全部维度取值时显示数据行。临时 SQL 的结果不保存。

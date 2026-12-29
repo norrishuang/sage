@@ -10,6 +10,7 @@ import { documentsTab } from './documents.mjs';
 import { overviewTab } from './context-overview.mjs';
 import { releasesTab } from './context-releases.mjs';
 import { ontologyTab } from './context-ontology.mjs';
+import { qualityTab } from './context-quality.mjs';
 import { modelTab, semanticAccess, semanticState } from './semantic.mjs';
 
 const idPattern = /^[a-z][a-z0-9-]{0,63}$/;
@@ -189,6 +190,7 @@ export async function contextPage({ id, tab }, identity, admin, actionsFor, { re
     model: () => modelTab(member, actions, revision, { pollMs }),
     ontology: () => ontologyTab(member, actions),
     releases: () => releasesTab(member, identity, actions),
+    quality: () => qualityTab(member, actions, { pollMs }),
     access: () => accessTab(catalog, record, admin),
     ask: () => ask(member),
     settings: () => settingsTab(catalog, record, admin)

@@ -6,6 +6,7 @@ import { createCatalogScanner } from '../scan/catalog.mjs';
 import { applyProfile, createProfiler } from '../scan/profile.mjs';
 import { graphIri, createGraphStore } from './graph-store.mjs';
 import { draftModel, induceModel } from './induce.mjs';
+import { induceRules } from './induce-rules.mjs';
 import { createChatModel } from './llm.mjs';
 import { modelToTurtle } from './rdf.mjs';
 
@@ -30,6 +31,7 @@ export function semanticDefaults(env) {
     profiler: profiler && { profileSource: profiler.profileSource, applyProfile },
     draftModel,
     induceModel: input => induceModel({ maxSources: 30, ...input }),
+    induceRules: input => induceRules({ maxSources: 30, ...input }),
     // Only table metadata, column statistics and permitted sample values reach the model endpoint.
     chat: model && apiKey ? createChatModel({ baseUrl, model, apiKey, timeoutMs: 240_000, maxTokens: 8192,
       ...(/^deepseek-/.test(model) && !baseUrl ? { extraBody: { thinking: { type: 'disabled' } } } : {}) }) : undefined,
