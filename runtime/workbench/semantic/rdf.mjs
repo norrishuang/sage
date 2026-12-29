@@ -52,6 +52,21 @@ const scalar = {
   }
 };
 
+// Sorts object keys so equal values always serialize to the same text.
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value !== null && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort(byCodeUnit).map(key => [key, canonical(value[key])])) : value;
+const jsonType = prefixes.rdf + 'JSON';
+// Legacy filters are SQL text; structured filters are rdf:JSON literals.
+const filter = {
+  write: value => typeof value === 'string' ? literal(value) : literal(JSON.stringify(canonical(value)), namedNode(jsonType)),
+  read(object) {
+    const value = string.read(object);
+    if (object.datatype?.value !== jsonType) return value;
+    try { return JSON.parse(value); } catch { return invalidGraph(); }
+  },
+  order: canonical
+};
+
 const description = ['description', term('rdfs:comment'), text];
 const label = ['label', term('rdfs:label'), text];
 const origin = ['origin', sage('origin'), string];
@@ -72,8 +87,8 @@ const shapes = {
   property: { types: [term('owl:DatatypeProperty')], fields: [label, description], lists: [synonyms] },
   relationship: { types: [term('owl:ObjectProperty')], fields: [label, description, own('cardinality'), origin],
     lists: [synonyms] },
-  metric: { types: [sage('Metric')], fields: [label, description, own('expression'), unit, origin],
-    lists: [synonyms, ['filters', sage('filter'), string]] },
+  metric: { types: [sage('Metric')], fields: [label, description, own('expression'), own('defaultTimeGrain'), unit, origin],
+    lists: [synonyms, ['filters', sage('filter'), filter], ['timeGrains', sage('timeGrain'), string]] },
   query: { types: [sage('VerifiedQuery')], fields: [own('question', text), description, own('sql'), origin] },
   document: { types: [sage('Document')], fields: [own('kind'), ['title', term('rdfs:label'), text], own('version'), own('uri')] },
   section: { types: [sage('DocumentSection')], fields: [['title', term('rdfs:label'), text], own('summary', text)] }
@@ -132,7 +147,7 @@ export function modelToQuads(model, { baseIri }) {
     const order = {};
     for (const [field, predicate, codec] of lists) {
       if (!item[field]) continue;
-      order[field] = item[field];
+      order[field] = codec.order ? item[field].map(codec.order) : item[field];
       for (const value of item[field]) add(subject, predicate, codec.write(value));
     }
     for (const [field, [predicate, values, target]] of Object.entries(references)) {
@@ -198,10 +213,16 @@ export function modelToQuads(model, { baseIri }) {
     }
   }
   for (const metric of model.metrics ?? []) {
-    const subject = member(iri.metric(metric.id), metric.id, metric, shapes.metric, {
-      dimensions: [sage('dimension'), metric.dimensions, name => iri.column(metric.source, name)]
-    });
+    const column = name => namedNode(iri.column(metric.source, name));
+    const subject = member(iri.metric(metric.id), metric.id, metric, shapes.metric, { dimensions: [null, metric.dimensions] });
     add(subject, sage('usesTable'), namedNode(iri.table(metric.source)));
+    // A dimension on another concept's table is kept as written, because the column alone does not name the concept.
+    for (const name of metric.dimensions ?? []) {
+      add(subject, ...name.includes('.') ? [sage('joinedDimension'), literal(name)] : [sage('dimension'), column(name)]);
+    }
+    if (metric.measure) add(subject, sage('aggregate'), literal(metric.measure.agg));
+    if (metric.measure?.column) add(subject, sage('measureColumn'), column(metric.measure.column));
+    if (metric.timeDimension) add(subject, sage('timeDimension'), column(metric.timeDimension));
   }
   for (const query of model.verifiedQueries ?? []) {
     member(iri.query(query.id), query.id, query, shapes.query, {
@@ -352,10 +373,18 @@ export function quadsToModel(quads, { baseIri, domainId }) {
     }),
     metrics: elements('metrics', metrics, (subject, id, order) => {
       const table = one(subject, sage('usesTable'));
+      const names = columns.get(table.value);
+      const joined = objects(subject, sage('joinedDimension')).map(string.read);
+      if (!joined.every(name => name.includes('.'))) invalidGraph();
+      const aggregate = optional(subject, sage('aggregate'));
+      const measureColumn = optionalRef(names, optional(subject, sage('measureColumn')));
+      if (measureColumn && !aggregate) invalidGraph();
       return {
         ...literals(subject, shapes.metric, order),
         source: resolve(tables, table),
-        dimensions: arrange(order, 'dimensions', resolveAll(columns.get(table.value), subject, sage('dimension')))
+        measure: aggregate && defined({ agg: string.read(aggregate), column: measureColumn }),
+        dimensions: arrange(order, 'dimensions', [...resolveAll(names, subject, sage('dimension')), ...joined]),
+        timeDimension: optionalRef(names, optional(subject, sage('timeDimension')))
       };
     }),
     verifiedQueries: elements('verifiedQueries', membersOf(shapes.query), (subject, id, order) => ({

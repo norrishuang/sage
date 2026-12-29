@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { permits } from '../authz/identity.mjs';
 import { fail, SageError } from '../errors.mjs';
 import { tableKey } from './draft-guard.mjs';
+import { filterSql, metricExpression, parseReference } from './metric-definition.mjs';
 
 export const trialRows = 50;
 // What is kept with the semantic state. The caller gets the complete result.
@@ -19,16 +20,24 @@ const quoted = name => '"' + name + '"';
 const literal = value => "'" + String(value).replaceAll("'", "''") + "'";
 
 // The metric as Athena runs it. grants: the allowed values per scope of the model.
-export function metricSql(metric, source, { dimensions = metric.dimensions ?? [], grants = {} } = {}) {
+// Trials read the metric's own table only: dimensions and filters on joined tables wait for the metric compiler.
+const ownColumn = reference => !parseReference(reference)?.concept;
+
+export function metricSql(metric, source, { dimensions = (metric.dimensions ?? []).filter(ownColumn), grants = {} } = {}) {
   const table = tableKey(source);
   const scoped = Object.entries(source.rowScopes ?? {}).map(([scope, column]) => {
     const values = Object.hasOwn(grants, scope) ? grants[scope] : [];
     if (!values.length) throw Object.assign(new SageError('SQL_SCOPE_REQUIRED'), { table, column, allowed: [] });
     return quoted(column) + ' IN (' + values.map(literal).join(', ') + ')';
   });
-  const filters = [...(metric.filters ?? []).map(filter => '(' + filter + ')'), ...scoped];
+  const typeOf = name => source.columns.find(column => column.name === name)?.type;
+  const filters = [...(metric.filters ?? []).map(filter => {
+    if (typeof filter === 'string') return '(' + filter + ')';
+    if (!ownColumn(filter.column) || !typeOf(filter.column)) fail('NOT_IMPLEMENTED');
+    return '(' + filterSql(filter, typeOf(filter.column), quoted(filter.column)) + ')';
+  }), ...scoped];
   const columns = dimensions.map(quoted);
-  return ['SELECT ' + [...columns, metric.expression + ' AS value'].join(', '),
+  return ['SELECT ' + [...columns, metricExpression(metric) + ' AS value'].join(', '),
     'FROM ' + quoted(source.database) + '.' + quoted(source.table),
     ...(filters.length ? ['WHERE ' + filters.join(' AND ')] : []),
     ...(columns.length ? ['GROUP BY ' + columns.join(', ')] : []), 'LIMIT ' + trialRows].join('\n');
@@ -39,7 +48,7 @@ function definition(model, kind, id) {
   const element = model?.[elements[kind]]?.find(item => item.id === id);
   if (!element) return null;
   const source = kind === 'metric' && model.sources.find(item => item.id === element.source);
-  const parts = kind === 'metric' ? [source && tableKey(source), element.expression, element.filters ?? []] : [element.sql];
+  const parts = kind === 'metric' ? [source && tableKey(source), metricExpression(element), element.filters ?? []] : [element.sql];
   return createHash('sha256').update(JSON.stringify([kind, ...parts])).digest('hex');
 }
 
@@ -90,7 +99,7 @@ export function createTrials({ semantic, scopedSql, limitSql = async () => {}, n
     if (payload.dimensions?.some(item => !element.dimensions?.includes(item))) fail('BAD_REQUEST');
     await limitSql(identity, record);
 
-    const dimensions = kind === 'metric' ? payload.dimensions ?? element.dimensions ?? [] : undefined;
+    const dimensions = kind === 'metric' ? payload.dimensions ?? (element.dimensions ?? []).filter(ownColumn) : undefined;
     const outcome = { kind, ...(id ? { id } : {}), revision, at: now().toISOString(),
       by: { issuer: identity.issuer, subject: identity.subject }, ...(dimensions ? { dimensions } : {}) };
     let sql = kind === 'metric' ? undefined : element?.sql ?? payload.sql;

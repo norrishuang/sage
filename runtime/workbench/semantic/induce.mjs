@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { SageError } from '../errors.mjs';
 import { checkSemanticModel, confirmed, validateSemanticModel } from './model.mjs';
+import { comparableTypes, metricContext, metricProblems, resolveReference } from './metric-definition.mjs';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clip = (value, length) => String(value).slice(0, length);
@@ -43,6 +44,7 @@ export function draftModel({ domain, sources, scopes = [] }) {
   });
 
   const columnsOf = new Map(sources.map(source => [source.id, new Set(source.columns.map(column => column.name))]));
+  const typeOf = (sourceId, name) => sources.find(source => source.id === sourceId).columns.find(column => column.name === name).type;
   const used = new Set();
   const isKey = (concept, column) => concept.key.length === 1 && concept.key[0] === column;
   for (const [i, from] of model.concepts.entries()) {
@@ -51,6 +53,7 @@ export function draftModel({ domain, sources, scopes = [] }) {
       if (i === j || !isKey(to, column) || !column.endsWith('_id') || !columnsOf.get(from.source).has(column)) continue;
       // Tables sharing one key match in both directions. Keep one of them.
       if (isKey(from, column) && i > j) continue;
+      if (!comparableTypes(typeOf(from.source, column), typeOf(to.source, column))) continue;
       if (model.relationships.length === 1024) break;
       model.relationships.push({
         id: uniqueId(from.id[0].toLowerCase() + from.id.slice(1) + 'To' + to.id, used),
@@ -176,15 +179,19 @@ Return exactly one JSON object, without Markdown, using these optional keys:
 - "domain": {"description", "aliases": [string]}
 - "columns": [{"source": source id, "name": column name, "description", "synonyms": [string], "role": "identifier"|"dimension"|"measure"|"time"|"attribute"}]
 - "concepts": [{"id", "source": source id, "label", "description", "synonyms": [string], "key": [column], "labelColumn": column, "properties": [{"id", "label", "column", "description", "synonyms": [string]}]}]
-- "relationships": [{"id", "label", "description", "from": concept id, "to": concept id, "cardinality": "one-to-one"|"one-to-many"|"many-to-one"|"many-to-many", "join": [{"from": column of the from concept's source, "to": column of the to concept's source}]}]
-- "metrics": [{"id", "label", "description", "synonyms": [string], "source": source id, "expression", "filters": [string], "dimensions": [column], "unit"}]
+- "relationships": [{"id", "label", "description", "from": concept id, "to": concept id, "cardinality": "many-to-one"|"one-to-one"|"one-to-many", "join": [{"from": column of the from concept's source, "to": column of the to concept's source}]}]
+- "metrics": [{"id", "label", "description", "synonyms": [string], "source": source id, "measure": {"agg": "SUM"|"COUNT"|"COUNT_DISTINCT"|"AVG"|"MIN"|"MAX", "column": column of the source}, "expression", "filters": [filter], "dimensions": [column reference], "timeDimension": column of the source, "timeGrains": ["day"|"week"|"month"|"quarter"|"year"], "defaultTimeGrain", "unit"}]
 - "verifiedQueries": [{"id", "question", "description", "sql", "sources": [every source id the SQL reads], "metrics": [metric id]}]
 
 Rules:
 - Use only the source ids, column names and concept ids given in the input. Omit what you do not know or would not change.
 - To change an existing element, repeat its id. Never rename an id. Elements marked "locked" were written by people: do not return them.
 - Add a concept only for a business entity that no existing concept represents. Concept ids match ^[A-Z][A-Za-z0-9]{0,63}$. Property, relationship and metric ids match ^[a-z][A-Za-z0-9]{0,63}$. Verified query ids match ^[a-z][a-z0-9-]{0,63}$. Do not use an id listed in "reservedIds".
-- A metric expression is one Athena aggregate expression over bare column names of its source, without a table name, subquery or comment. Filters are boolean expressions under the same limits.
+- Cardinality reads from "from" to "to": "many-to-one" when each row of the from concept's source matches at most one row of the to concept's source, "one-to-many" for the reverse, "one-to-one" when both hold. Do not propose many-to-many; join columns of a pair have compatible types.
+- Give a metric either "measure" or "expression", never both. Use "measure" when the metric is one aggregate of one column of its source; COUNT without "column" counts rows, SUM and AVG need a numeric column. Use "expression" only when the aggregate needs arithmetic or conditions: one Athena aggregate expression over bare column names of its source, without a table name, subquery or comment.
+- A column reference is a column name of the metric's source, or "ConceptId.column" for a column of another concept's source. That concept must be reachable from a concept of the metric's source through exactly one chain of at most 4 relationships, each followed from its many side ("many-to-one" from "from" to "to", "one-to-many" from "to" to "from", "one-to-one" either way).
+- "dimensions" lists the column references a metric may be grouped by. "timeDimension" is a date or timestamp column of the metric's source; "timeGrains" lists the grains it may be bucketed by and "defaultTimeGrain" is one of them.
+- A filter always applies to the metric. Add one only when the metadata or documents require it. A filter is {"column": column reference, "op": "="|"!="|"<"|"<="|">"|">=", "value"}, {"column", "op": "in"|"not_in", "values": [1 to 100 values]}, {"column", "op": "between", "values": [low, high]} or {"column", "op": "is_null"|"is_not_null"}. Values are JSON numbers for numeric columns, strings for string columns, booleans for boolean columns, "YYYY-MM-DD" for date columns and "YYYY-MM-DD HH:MM:SS" for timestamp columns. Only a metric with "expression" may instead use Athena boolean expressions as filters.
 - Verified query SQL is one Athena SELECT without comments or a semicolon. Write every table as "database"."table", exactly as listed.
 - Keep the facts in existing descriptions. Do not invent business rules that the metadata and documents do not support.
 - Labels are at most 200 characters, synonyms at most 100, units at most 32.
@@ -310,6 +317,48 @@ function applyOutput(model, output, reserved) {
   };
   const byId = (section, id) => model[section]?.find(item => item.id === id);
 
+  // Checks the measure, each dimension and the time fields of a metric one by one, and drops the invalid ones so the
+  // rest of the metric survives. Filters are not dropped: a metric without one of its filters means something else.
+  function checkMetricParts(candidate, existing, raw) {
+    const context = metricContext(model);
+    const id = clip(candidate.id ?? '(missing id)', 64);
+    const part = (kind, name, reasons) => reasons.length ? (reject(kind, `${id}.${clip(name, 128)}`, reasons), false)
+      : (accept(kind, `${id}.${clip(name, 128)}`, false), true);
+    const problemsOf = (fields, metric) => metricProblems(context, { source: candidate.source, ...metric })
+      .filter(problem => fields.includes(problem.field)).map(problem => problem.message);
+    if (candidate.measure !== undefined && !part('metric measure', 'measure', problemsOf(['measure'], { measure: candidate.measure }))) {
+      delete candidate.measure;
+      if (candidate.expression === undefined && existing?.expression !== undefined) candidate.expression = existing.expression;
+    }
+    if (candidate.measure !== undefined) delete candidate.expression;
+    if (Array.isArray(candidate.dimensions)) {
+      const seen = new Set();
+      candidate.dimensions = candidate.dimensions.filter(dimension => {
+        const target = resolveReference(context, candidate.source, dimension);
+        const key = target.error ? null : target.source + '.' + target.column.name;
+        const ok = part('metric dimension', String(dimension), target.error ? [target.error]
+          : seen.has(key) ? ['repeats another dimension'] : []);
+        if (ok) seen.add(key);
+        return ok;
+      });
+      if (!candidate.dimensions.length) delete candidate.dimensions;
+    }
+    if (candidate.timeDimension !== undefined
+      && !part('metric time', 'timeDimension', problemsOf(['timeDimension'], { timeDimension: candidate.timeDimension }))) {
+      delete candidate.timeDimension;
+    }
+    const timed = { timeDimension: candidate.timeDimension };
+    if (Array.isArray(candidate.timeGrains)) {
+      candidate.timeGrains = [...new Set(candidate.timeGrains)].filter(grain =>
+        part('metric time', 'timeGrains.' + grain, problemsOf(['timeGrains'], { ...timed, timeGrains: [grain] })));
+      if (!candidate.timeGrains.length) delete candidate.timeGrains;
+    }
+    if (candidate.defaultTimeGrain !== undefined && !part('metric time', 'defaultTimeGrain', problemsOf(['defaultTimeGrain'],
+      { ...timed, timeGrains: candidate.timeGrains, defaultTimeGrain: candidate.defaultTimeGrain }))) {
+      delete candidate.defaultTimeGrain;
+    }
+  }
+
   if (output.domain !== undefined && output.domain !== null) {
     const raw = isObject(output.domain) ? output.domain : {};
     // The domain has no origin, so existing text counts as written by a person.
@@ -384,20 +433,33 @@ function applyOutput(model, output, reserved) {
     const next = { ...existing ?? pick(raw, ['id']), ...picked };
     merge('relationship', 'relationships', raw, { existing, next, errors: candidate => {
       const ends = model.concepts.filter(concept => [candidate.from, candidate.to].includes(concept.id));
-      return probe(model, { sources: ends.map(concept => concept.source), relationships: [candidate],
+      const errors = probe(model, { sources: ends.map(concept => concept.source), relationships: [candidate],
         ...(ends.length && { concepts: ends }) });
+      if (errors.length) return errors;
+      if (candidate.cardinality === 'many-to-many') return ['many-to-many is not supported: declare it many-to-one from the many side'];
+      // A new path can make a metric reference ambiguous, people's metrics included.
+      const context = metricContext({ ...model, relationships: [...(model.relationships ?? []).filter(item => item !== existing), candidate] });
+      const broken = (model.metrics ?? []).find(metric => metricProblems(context, metric).length);
+      return broken ? [`would give metric ${broken.id} a second join path or remove its only one`] : [];
     } });
   });
 
   each('metrics', raw => {
     const existing = byId('metrics', raw.id);
-    const next = { ...existing ?? pick(raw, ['id']),
-      ...pick(raw, ['label', 'description', 'source', 'expression', 'filters', 'dimensions', 'unit']), ...withTerms(existing, raw) };
+    const next = { ...existing ?? pick(raw, ['id']), ...pick(raw, ['label', 'description', 'source', 'measure', 'expression',
+      'filters', 'dimensions', 'timeDimension', 'timeGrains', 'defaultTimeGrain', 'unit']), ...withTerms(existing, raw) };
+    // A metric has one aggregate form: the one the model returns replaces the stored one. Given both, a valid measure wins.
+    const given = field => raw[field] !== undefined && raw[field] !== null;
+    if (given('measure') && !given('expression')) delete next.expression;
+    else if (given('expression') && !given('measure')) delete next.measure;
     merge('metric', 'metrics', raw, { existing, next, errors: candidate => {
-      const errors = probe(model, { sources: [candidate.source], metrics: [candidate] });
+      if (sources.has(candidate.source)) checkMetricParts(candidate, existing, raw);
+      const errors = probe(model, { sources: model.sources.map(source => source.id), concepts: model.concepts,
+        ...(model.relationships && { relationships: model.relationships }), metrics: [candidate] });
       if (errors.length) return errors;
       const columns = new Set(sources.get(candidate.source).columns.map(column => column.name));
-      return [['expression', candidate.expression], ...(candidate.filters ?? []).map(filter => ['filter', filter])]
+      return [['expression', candidate.expression], ...(candidate.filters ?? []).filter(filter => typeof filter === 'string')
+        .map(filter => ['filter', filter])].filter(([, sql]) => sql !== undefined)
         .flatMap(([label, sql]) => checkExpression(sql, columns).map(error => `${label}: ${error}`));
     } });
   });

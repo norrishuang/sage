@@ -30,7 +30,8 @@ const full = {
           sampleValues: ['1', 1, true, 'true', false, -2.5, 1e21, 1e-7, 1, '', '中'] },
         { name: 'area', type: 'struct<a:int,b:array<string>>', partitionKey: false, unit: '', sampleValues: [], synonyms: [] }
       ] },
-    { id: 'a-items', kind: 'glue-table', database: 'db', table: 'items', rowScopes: {}, columns: [{ name: 'z', type: 'int' }] }
+    { id: 'a-items', kind: 'glue-table', database: 'db', table: 'items', rowScopes: {}, columns: [{ name: 'z', type: 'string' },
+      { name: 'w', type: 'struct<a:int, b:array<string>>' }, { name: 'n', type: 'int' }, { name: 'at', type: 'date' }] }
   ],
   concepts: [
     { id: 'Order', label: 'Order', source: 'z-orders', key: ['z', 'area'], iri: 'https://schema.org/Order', properties: [] },
@@ -38,9 +39,15 @@ const full = {
       properties: [{ id: 'z', label: 'Z', column: 'z', description: 'd', synonyms: ['y', 'x'] }] }
   ],
   relationships: [{ id: 'contains', label: 'contains', from: 'Order', to: 'Item', cardinality: 'many-to-many',
-    join: [{ from: 'z', to: 'z' }, { from: 'area', to: 'z' }, { from: 'z', to: 'z' }] }],
+    join: [{ from: 'z', to: 'z' }, { from: 'area', to: 'w' }, { from: 'z', to: 'z' }] },
+  { id: 'itemOrder', label: 'order', from: 'Item', to: 'Order', cardinality: 'many-to-one', join: [{ from: 'z', to: 'z' }] }],
   metrics: [{ id: 'total', label: 'Total', source: 'z-orders', expression: 'COUNT(*)', dimensions: [],
-    filters: ["z <> 'x'", "area = 'a'", "z <> 'x'"] }],
+    filters: ["z <> 'x'", "area = 'a'", "z <> 'x'"] },
+  { id: 'items', label: 'Items', source: 'a-items', measure: { agg: 'SUM', column: 'n' }, dimensions: ['Order.z', 'z', 'Order.area'],
+    filters: [{ op: 'in', column: 'Order.z', values: ['a', '{"x":1}'] }, { column: 'n', op: 'between', values: [-1.5, 2] },
+      { column: 'z', op: 'is_not_null' }, { column: 'n', op: 'between', values: [-1.5, 2] }],
+    timeDimension: 'at', timeGrains: ['month', 'day'], defaultTimeGrain: 'day' },
+  { id: 'rows', label: 'Rows', source: 'a-items', measure: { agg: 'COUNT' }, timeDimension: 'at' }],
   verifiedQueries: [{ id: 'q', question: '', sql: 'SELECT 1', sources: ['z-orders', 'a-items'], metrics: [] }],
   documents: [{ id: 'd', kind: 'glossary', title: 'D', concepts: ['Order', 'Item'],
     sections: [{ id: '2', title: 'two', summary: '' }, { id: '1.a', title: 'one' }] },

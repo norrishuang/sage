@@ -92,6 +92,20 @@ test('scope values are quoted, and a caller without values gets no statement', (
   assert.throws(() => metricSql(metric, source, { grants: {} }), { code: 'SQL_SCOPE_REQUIRED', table: stock, column: 'plant_id' });
 });
 
+test('structured metrics render their measure and typed filters; joined parts wait for the compiler', () => {
+  const model = demo();
+  const source = model.sources[3];
+  const metric = { ...model.metrics.find(item => item.id === 'lowestQuotePrice'),
+    filters: [{ column: 'supplier_id', op: 'in', values: ["S'1", 'S2'] }, { column: 'unit_price_cny', op: '>', value: 0 }] };
+  assert.equal(metricSql(metric, source, { grants: { plant: ['EAST'] } }), [
+    'SELECT "plant_id", "component_id", "supplier_id", MIN("unit_price_cny") AS value',
+    'FROM "sage_demo"."supplier_quote"',
+    `WHERE ("supplier_id" IN ('S''1', 'S2')) AND ("unit_price_cny" > 0) AND "plant_id" IN ('EAST')`,
+    'GROUP BY "plant_id", "component_id", "supplier_id"', 'LIMIT 50'].join('\n'));
+  metric.filters.push({ column: 'SupplierQualification.valid_to', op: '>=', value: '2026-01-01' });
+  assert.throws(() => metricSql(metric, source, { grants: { plant: ['EAST'] } }), { code: 'NOT_IMPLEMENTED' });
+});
+
 test('verified queries and ad-hoc SQL run under the caller scope, and only elements keep their result', async () => {
   const { calls, save, run, list } = setup();
   const revision = await save(demo());
@@ -172,6 +186,7 @@ test('a draft cannot widen what its editor may read', async () => {
   tampered.sources.push({ ...tampered.sources[0], id: 'payroll', database: 'hr', table: 'payroll' });
   tampered.concepts = tampered.concepts.filter(({ source }) => source === 'inventory-snapshot').map(({ relationships: _, ...concept }) => concept);
   delete tampered.relationships;
+  tampered.metrics = tampered.metrics.filter(({ source }) => source === 'inventory-snapshot');
   tampered.documents = [];
   tampered.verifiedQueries = [];
   const revision = await save(tampered);

@@ -1,6 +1,7 @@
 // Deterministic lexical and graph retrieval over an approved semantic model. Pure functions, no I/O.
 // Lexical: BM25 over concepts, columns, metrics, verified queries and document sections, with weighted fields.
 // Graph: hits vote for tables, and relationships supply the join paths between the selected tables.
+import { filterText, metricExpression } from '../semantic/metric-definition.mjs';
 
 // Field weights act as term frequency. A strong field is evidence on its own. In the other fields, one shared
 // Chinese bigram is too accidental to count as a match.
@@ -333,9 +334,10 @@ const renderJoin = (index, { relationship, from, to }) => ({
   cardinality: relationship.cardinality, relationship: relationship.id, label: relationship.label
 });
 const renderMetric = (index, metric) => compact({
-  id: metric.id, label: metric.label, description: metric.description, expression: metric.expression,
-  source: tableName(index.sources.get(metric.source)), dimensions: metric.dimensions ?? [], unit: metric.unit,
-  filters: metric.filters ?? [], origin: metric.origin
+  id: metric.id, label: metric.label, description: metric.description, expression: metricExpression(metric),
+  measure: metric.measure, source: tableName(index.sources.get(metric.source)), dimensions: metric.dimensions ?? [],
+  timeDimension: metric.timeDimension, timeGrains: metric.timeGrains, defaultTimeGrain: metric.defaultTimeGrain, unit: metric.unit,
+  filters: (metric.filters ?? []).map(filterText), origin: metric.origin
 });
 const renderQuery = ({ id, question, sql, sources, origin }) => compact({ id, question, sql, sources, origin });
 const renderSection = ({ document, item }) => compact({
@@ -374,8 +376,11 @@ function requiredColumns(index, tables, edges, metrics, queries, hits) {
       required.get(to).add(pair.to);
     }
   }
-  for (const { source, expression, filters = [], dimensions = [] } of metrics) {
-    for (const word of [...wordsIn([expression, ...filters].join(' ')), ...dimensions]) required.get(source)?.add(word);
+  for (const metric of metrics) {
+    const { source, filters = [], dimensions = [], timeDimension } = metric;
+    const own = [...dimensions, ...filters.map(filter => filter?.column), timeDimension].filter(name => name && !name.includes('.'));
+    const text = [metricExpression(metric), ...filters.filter(filter => typeof filter === 'string')].join(' ');
+    for (const word of [...wordsIn(text), ...own]) required.get(source)?.add(word);
   }
   for (const { sql, sources } of queries) for (const id of sources) for (const word of wordsIn(sql)) required.get(id)?.add(word);
   for (const { kind, sources: [id], column } of hits) if (kind === 'column') required.get(id)?.add(column);

@@ -37,7 +37,7 @@ const good = {
   }, { id: 'Component', source: 'inventory-snapshot', label: '组件', key: ['component_id'], labelColumn: 'component_name' }],
   relationships: demo.relationships.slice(0, 1).map(({ origin, ...item }) =>
     ({ ...item, from: 'InventorySnapshot', to: 'BillOfMaterials' })),
-  metrics: demo.metrics.map(({ origin, ...item }) => item),
+  metrics: demo.metrics.slice(0, 2).map(({ origin, ...item }) => item),
   verifiedQueries: demo.verifiedQueries.map(({ origin, ...item }) => ({ ...item, sql: item.sql + ';' }))
 };
 
@@ -233,4 +233,51 @@ test('draft concepts use one key column named after the table, else the first id
   ];
   const model = draftModel({ domain: { id: 'demo', name: 'demo' }, sources });
   assert.deepEqual(model.concepts.map(concept => concept.key), [['supplier_quote_id'], ['bom_entry_id']]);
+});
+
+test('structured metric parts are checked one by one and invalid parts are dropped and reported', async () => {
+  const quoteToQualification = { id: 'quoteQualification', label: '资质', from: 'SupplierQuote', to: 'SupplierQualification',
+    cardinality: 'many-to-one', join: ['plant_id', 'component_id', 'supplier_id'].map(name => ({ from: name, to: name })) };
+  const first = {
+    relationships: [quoteToQualification, { ...quoteToQualification, id: 'crossed', to: 'InventorySnapshot', cardinality: 'many-to-many',
+      join: [{ from: 'plant_id', to: 'plant_id' }] }],
+    metrics: [
+      { id: 'lowestPrice', label: '最低单价', source: 'supplier-quote', measure: { agg: 'MIN', column: 'unit_price_cny' },
+        dimensions: ['supplier_id', 'SupplierQualification.supplier_name', 'BillOfMaterials.product_id', 'ghost'],
+        filters: [{ column: 'unit_price_cny', op: '>', value: 0 }], timeDimension: 'supplier_id', timeGrains: ['day'] },
+      { id: 'maxPrice', label: '最高单价', source: 'supplier-quote', measure: { agg: 'SUM', column: 'supplier_id' },
+        expression: 'MAX(unit_price_cny)', dimensions: ['supplier_id'] },
+      { id: 'badFilter', label: 'x', source: 'supplier-quote', measure: { agg: 'COUNT' },
+        filters: [{ column: 'unit_price_cny', op: '=', value: 'cheap' }], dimensions: ['supplier_id'] },
+      { id: 'snapshots', label: '快照数', source: 'inventory-snapshot', measure: { agg: 'COUNT_DISTINCT', column: 'snapshot_at_utc' },
+        timeDimension: 'snapshot_at_utc', timeGrains: ['day', 'hour'], defaultTimeGrain: 'month' }
+    ]
+  };
+  // The repair round proposes a second path to SupplierQualification, which would make lowestPrice ambiguous.
+  const second = { relationships: [{ ...quoteToQualification, id: 'quoteQualification2', join: [{ from: 'plant_id', to: 'plant_id' }] }] };
+  const chat = fakeChat(first, second);
+  const { model, report } = await induceModel({ draft: draft(), chat });
+  assert.match(chat.requests[0].system, /"measure": \{"agg"/);
+  assert.match(chat.requests[0].system, /ConceptId\.column/);
+  assert.deepEqual(checkSemanticModel(model), []);
+  const metric = id => model.metrics.find(item => item.id === id);
+  assert.deepEqual(metric('lowestPrice'), { id: 'lowestPrice', label: '最低单价', source: 'supplier-quote',
+    measure: { agg: 'MIN', column: 'unit_price_cny' }, dimensions: ['supplier_id', 'SupplierQualification.supplier_name'],
+    filters: [{ column: 'unit_price_cny', op: '>', value: 0 }], origin: 'llm' });
+  assert.deepEqual([metric('maxPrice').expression, 'measure' in metric('maxPrice')], ['MAX(unit_price_cny)', false]);
+  assert.equal(metric('badFilter'), undefined);
+  assert.deepEqual([metric('snapshots').timeGrains, 'defaultTimeGrain' in metric('snapshots')], [['day'], false]);
+  assert.deepEqual(model.relationships.map(item => item.id), ['quoteQualification']);
+  const dropped = Object.fromEntries(report.dropped.map(item => [item.kind + ':' + item.id, item.reason]));
+  assert.deepEqual(Object.keys(dropped).sort(), [
+    'metric dimension:lowestPrice.BillOfMaterials.product_id', 'metric dimension:lowestPrice.ghost', 'metric measure:maxPrice.measure',
+    'metric time:lowestPrice.timeDimension', 'metric time:lowestPrice.timeGrains.day', 'metric time:snapshots.defaultTimeGrain',
+    'metric time:snapshots.timeGrains.hour', 'metric:badFilter', 'relationship:crossed', 'relationship:quoteQualification2'
+  ]);
+  assert.match(dropped['metric dimension:lowestPrice.BillOfMaterials.product_id'], /no many-to-one path/);
+  assert.match(dropped['metric measure:maxPrice.measure'], /SUM needs a numeric column/);
+  assert.match(dropped['metric:badFilter'], /value "cheap" does not fit unit_price_cny/);
+  assert.match(dropped['relationship:crossed'], /many-to-many is not supported/);
+  assert.match(dropped['relationship:quoteQualification2'], /would give metric lowestPrice a second join path/);
+  assert.equal(report.accepted.metrics, 3);
 });

@@ -279,10 +279,14 @@ test('describeTable returns all columns and relationships', () => {
 
 test('metric lookups', () => {
   const index = buildIndex(demo);
-  assert.deepEqual(ids(listMetrics(index)), ['shortageUnits', 'shortComponentCount']);
+  assert.deepEqual(ids(listMetrics(index)), ['shortageUnits', 'shortComponentCount', 'lowestQuotePrice']);
   const metric = getMetric(index, 'shortageUnits');
   assert.equal(metric.expression, 'SUM(GREATEST(net_demand_7d_units - available_units, 0))');
   assert.equal(metric.source, 'sage_demo.inventory_snapshot');
   assert.equal(metric.origin, 'human');
   assert.equal(getMetric(index, 'missing'), null);
+  const structured = getMetric(index, 'lowestQuotePrice');
+  assert.deepEqual([structured.expression, structured.measure, structured.dimensions.at(-1)],
+    ['MIN("unit_price_cny")', { agg: 'MIN', column: 'unit_price_cny' }, 'SupplierQualification.supplier_name']);
+  assert.deepEqual([getMetric(index, 'shortageUnits').timeDimension, getMetric(index, 'shortageUnits').timeGrains], ['snapshot_at_utc', ['day']]);
 });
