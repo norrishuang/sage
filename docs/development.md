@@ -39,7 +39,7 @@ npm run check   # tsc、镜像布局检查、Agent 与 Workbench 单元测试
 | `scan/` | Glue 表结构扫描、Athena 抽样画像与列角色推断 | 新增 |
 | `admin/` | 自管理 Context、数据源、授权的状态与路由，Glue 浏览与 Lake Formation 权限检查，按请求生效的目录与授权 | 新增 |
 | `documents/` | Context 文档的修订存储与章节提取 | 新增 |
-| `semantic/` | 语义模型 Schema 与引用校验、初稿生成与 LLM 本体推导、RDF 映射与 RDF4J 图存储、扫描到审批的状态机（`service.mjs`）、指标与查询试算（`trial.mjs`）、未批准修订的数据权限（`draft-guard.mjs`） | 新增 |
+| `semantic/` | 语义模型 Schema 与引用校验、初稿生成与 LLM 本体推导、RDF 映射与 RDF4J 图存储、扫描到审批的状态机（`service.mjs`）、指标与查询试算（`trial.mjs`）、未批准修订的数据权限（`draft-guard.mjs`）；结构化指标规则与确定性编译（`metric-definition.mjs`、`metric-compiler.mjs`、`metric-query.mjs`）；本体编辑操作、AI 建议与能力问题覆盖（`ontology-ops.mjs`、`ontology-suggest.mjs`、`coverage.mjs`）；业务规则、规则推断、标准问题、发布门禁与定时检查（`rules.mjs`、`induce-rules.mjs`、`evaluations.mjs`、`quality-gate.mjs`、`quality-schedule.mjs`） | 新增 |
 
 | CDK 文件 | 栈或构造 | 原文件 |
 | --- | --- | --- |
@@ -51,6 +51,7 @@ npm run check   # tsc、镜像布局检查、Agent 与 Workbench 单元测试
 | `deploy/supply.ts` | `SupplyStack` | `t9-data.ts` |
 | `deploy/workbench.ts` | `WorkbenchService` | `domains.ts` |
 | `deploy/semantic.ts` | 语义扫描的 Athena 工作组、Glue 与 Lake Formation 授权 | 新增 |
+| `deploy/quality-schedule.ts` | 定时质量检查的 CloudWatch 指标权限与告警 | 新增 |
 
 ## 仓库布局
 
