@@ -110,9 +110,9 @@ test('a stale suggestion must be checked again before it applies, and unsaved ed
   area = at(page, 'data-suggestion', id);
   assert.equal(action(area, 'check-suggestion').length, 0);
   // An unsaved edit in the editor would be lost on reload, so applying waits for it.
-  click(page.all(node => node.attributes['data-node'] === 'BomEntry')[0]);
-  click(action(page, 'confirm-item')[0] ?? action(page, 'edit-item')[0]);
+  await click(at(page, 'data-node', 'BomEntry'));
+  named(at(page, 'data-form', 'edit-concept'), 'label')[0].value = '物料清单（改）';
   await click(action(area, 'apply-suggestion')[0]);
-  assert.match(area.textContent, /未保存的修改/);
+  assert.match(area.textContent, /未应用的修改/);
   assert.equal(writes().length, 1);
 });
