@@ -486,3 +486,22 @@ test('a Context without a dimension works end to end, and access changes sync La
   assert.deepEqual([synced.at(-1).grants, synced.at(-1).tables.map(({ table }) => table), archived.access.errors], [[], ['orders'], []]);
   assert.equal((await request('/v1/admin/contexts/ecommerce/access/sync', { subject: 'admin', method: 'POST' })).status, 200);
 });
+
+test('a Context created on one Workbench task is usable at once on another task', async t => {
+  const lake = lakeFormation();
+  const s3 = fakeS3();
+  const options = { env: { ...env, SAGE_SEMANTIC_BUCKET: 'state', SAGE_WORKBENCH_ROLE_ARN: roleArn },
+    adminDependencies: { s3, glue: lake.glue, lakeformation: lake.lakeformation } };
+  const first = await service(t, options);
+  const second = await service(t, options);
+  // Warm the second task's cache before the Context exists.
+  assert.equal((await second.request('/v1/admin/catalog', { subject: 'admin' })).status, 200);
+  const created = await first.request('/v1/admin/contexts', { subject: 'admin', body: { operationId: 'c', expectedVersion: 0,
+    context: { id: 'finance', name: '财务', scope: null, plants: [] } } });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const uploaded = await second.request('/v1/contexts/finance/documents', { subject: 'admin', body: { operationId: 'd',
+    document: { kind: 'glossary', title: '财务术语', text: '# 1 收入\n确认收入的口径。' } } });
+  assert.equal(uploaded.status, 200, JSON.stringify(uploaded.data));
+  // An identity without a grant is still refused after the fresh read.
+  assert.equal((await second.request('/v1/contexts/finance/documents', { subject: 'planner-east' })).status, 403);
+});

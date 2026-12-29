@@ -444,6 +444,14 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
       if (auth.status === 'unavailable') reject('IDENTITY_UNAVAILABLE');
       if (auth.status !== 'authenticated') reject('UNAUTHENTICATED');
       view = await admin.effective.get();
+      // Another Workbench task may have just created this Context or changed its grants. When the request names a
+      // Context that the cached view does not know or does not grant to this identity, read the catalog once more
+      // before deciding, so a recent change is not refused. This can only add what the store already holds.
+      const named = /^\/v1\/(?:admin\/)?contexts\/([a-z][a-z0-9-]{0,63})(?:\/|$)/.exec(url.pathname)?.[1];
+      if (named && admin.effective.managed && (!view.catalog.domains.some(({ id }) => id === named)
+        || ![...auth.identity.grants, ...view.grantsFor(auth.identity)].some(grant => grant.domainId === named))) {
+        view = await admin.effective.get({ fresh: true }).catch(() => view);
+      }
       catalog = view.catalog;
       if (view.status !== 'static') trace.catalog = { version: view.version, status: view.status };
       const staticGrants = auth.identity.grants;
