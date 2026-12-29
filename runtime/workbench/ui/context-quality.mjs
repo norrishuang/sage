@@ -3,9 +3,10 @@
 import { notConnected, semanticState } from './semantic.mjs';
 import { rulesSection } from './context-rules.mjs';
 import { evaluationsSection } from './context-evaluations.mjs';
+import { scheduleSection } from './context-gate.mjs';
 
 // section({ domain, actions, data, pollMs }) returns the nodes of one section.
-export const qualitySections = [rulesSection,
+export const qualitySections = [scheduleSection, rulesSection,
   ({ domain, actions, pollMs }) => evaluationsSection({ member: domain }, actions, pollMs === undefined ? {} : { pollMs })];
 
 export async function qualityTab(domain, actions, { sections = qualitySections, pollMs } = {}) {

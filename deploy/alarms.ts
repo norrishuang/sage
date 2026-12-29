@@ -5,16 +5,19 @@ import {
 import { Construct } from 'constructs';
 import { freshName } from './fresh-config.js';
 import type { WorkbenchService } from './workbench.js';
+import { qualityFailureMetric } from './quality-schedule.js';
 
 interface WorkbenchAlarmProps {
   workbench: WorkbenchService;
   conversations: dynamodb.ITable;
   sqlWorkgroupName: string;
   topicArn?: string;
+  // The Workbench runs daily rule checks and publishes their failures.
+  qualityChecks?: boolean;
 }
 
 export function workbenchAlarms(scope: Construct, props: WorkbenchAlarmProps) {
-  const { workbench: { service, targets, unhealthyAlarm }, conversations, sqlWorkgroupName, topicArn } = props;
+  const { workbench: { service, targets, unhealthyAlarm }, conversations, sqlWorkgroupName, topicArn, qualityChecks } = props;
   const period = Duration.minutes(5);
   const operations = [dynamodb.Operation.GET_ITEM, dynamodb.Operation.PUT_ITEM, dynamodb.Operation.UPDATE_ITEM,
     dynamodb.Operation.DELETE_ITEM, dynamodb.Operation.TRANSACT_WRITE_ITEMS];
@@ -41,6 +44,9 @@ export function workbenchAlarms(scope: Construct, props: WorkbenchAlarmProps) {
     { id: 'FailedContextSql', name: 'context-sql-failed-queries', threshold: 5, comparisonOperator: atLeast, evaluationPeriods: 1,
       metric: new cloudwatch.Metric({ namespace: 'AWS/Athena', metricName: 'TotalExecutionTime', statistic: 'SampleCount', period,
         dimensionsMap: { WorkGroup: sqlWorkgroupName, QueryState: 'FAILED', QueryType: 'DML' } }) },
+    // An error rule of an approved revision failed its daily check. The log line names the Context and the rules.
+    ...(qualityChecks ? [{ id: 'QualityRuleFailures', name: 'quality-rule-failures', threshold: 0, comparisonOperator: above,
+      evaluationPeriods: 1, metric: qualityFailureMetric() }] : []),
   ]).map(({ id, name, ...options }) => new cloudwatch.Alarm(scope, id, {
     ...options, alarmName: freshName(scope, name), treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
   }))];

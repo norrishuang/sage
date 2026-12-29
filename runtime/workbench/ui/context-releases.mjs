@@ -5,6 +5,7 @@ import { actor, badge, button, confirmation, field, hash, muted, table, textArea
 import { writer } from './writer.mjs';
 import { readTrials, trialsPanel } from './context-trial.mjs';
 import { notConnected, semanticAccess, semanticState, statusPanel, submitPanel } from './semantic.mjs';
+import { gatePanel, gateStatuses } from './context-gate.mjs';
 
 export const semanticEvents = {
   'draft.scan': '扫描生成草稿', 'draft.edit': '编辑草稿', 'draft.import': '导入草稿', 'draft.adopt': '采用修订为草稿',
@@ -31,6 +32,12 @@ export function verificationText(result) {
   if (result.status === 'skipped') return '未执行（未配置 Athena 校验）';
   return result.status === 'passed' ? '通过 · ' + result.queries + ' 条查询'
     : '未通过 · ' + result.queries + ' 条中 ' + result.errors.length + ' 条有误';
+}
+
+export function gateText(result) {
+  if (!result) return null;
+  return (gateStatuses[result.status]?.[0] ?? result.status) + (result.blocking?.length ? ' · 阻断 ' + result.blocking.length + ' 项' : '')
+    + (result.warnings?.length ? ' · 警告 ' + result.warnings.length + ' 项' : '');
 }
 
 export function accessSyncText(result) {
@@ -117,14 +124,14 @@ function reviewPanel(domain, identity, data, access, actions) {
     const text = reason.value.trim();
     if (decision === 'reject' && !text) return control.warn('请填写退回理由，说明需要修改的内容。');
     return control.send('semantic/reviews', { revision: review.revision, decision, ...(text ? { reason: text } : {}) }, {
-      conflict, pending: decision === 'approve' ? '正在校验查询并同步 Lake Formation 权限…' : undefined,
+      conflict, pending: decision === 'approve' ? '正在检查发布门禁、校验查询并同步 Lake Formation 权限…' : undefined,
       onSuccess: () => actions.refresh(notice)
     });
   };
   return panel('审核待审修订', facts([['待审修订', hash(review.revision)], ['提交人', actor(review.submittedBy)],
     ['提交时间', timestamp(review.submittedAt)],
     ['比较基准', approved ? hash(approved.revision) : '尚无生效修订，全部内容计为新增']]),
-  muted('批准前会用 Athena EXPLAIN 校验全部已验证查询，并同步 Lake Formation 权限。任何一项未完成时，修订不会生效。'),
+  muted('批准前会先检查发布门禁（启用规则与必选标准问题须在此修订上通过），再用 Athena EXPLAIN 校验全部已验证查询，并同步 Lake Formation 权限。任何一项未完成时，修订不会生效。'),
   link(semanticPath(domain.id, review.revision), '查看待审核的完整模型'),
   access.review && own && muted('提交人不能审核自己的提交。请由另一名审核者评审。'),
   access.review && !own && el('div', {}, el('div', { class: 'semantic-field' }, field('审核意见（退回时必填）', reason)),
@@ -150,6 +157,7 @@ function revisionRow(domain, data, access, actions, compare, item) {
     el('td', {}, item.submittedAt ? byline(item.submittedBy, item.submittedAt) : '—'),
     el('td', {}, item.decision ? [badge(...decisions[item.decision]), el('div', {}, el('small', {}, byline(item.reviewedBy, item.reviewedAt)))]
       : current.includes('review') ? '等待审核' : '—', item.reason && el('p', {}, '意见：' + item.reason)),
+    el('td', {}, checkCell(gateText(item.quality), item.quality?.blocking?.map(entry => entry.kind + ' ' + entry.id + '：' + entry.outcome))),
     el('td', {}, checkCell(verificationText(item.verification), item.verification?.errors)),
     el('td', {}, checkCell(accessSyncText(item.access), item.access?.errors)),
     el('td', {}, el('div', { class: 'semantic-actions' },
@@ -165,7 +173,8 @@ function historyPanel(domain, history) {
       item.reason && el('p', { class: 'sop-text' }, '意见：' + item.reason)))));
 }
 
-export async function releasesTab(domain, identity, actions) {
+// options.pollMs: how often a pending release gate is read again.
+export async function releasesTab(domain, identity, actions, { pollMs } = {}) {
   const data = await semanticState(actions);
   if (!data) return notConnected();
   const [{ revisions }, trials] = await Promise.all([actions.read('semantic/revisions'), readTrials(actions)]);
@@ -174,9 +183,10 @@ export async function releasesTab(domain, identity, actions) {
   const compare = comparePanel(revisions, data, actions);
   await compare.ready;
   const page = { unsaved: () => null, done: notice => actions.refresh(notice) };
-  return [statusPanel(data), submitPanel(data, access, actions, page), reviewPanel(domain, identity, data, access, actions),
+  const gate = await gatePanel(domain, data, access, actions, pollMs === undefined ? {} : { pollMs });
+  return [statusPanel(data), submitPanel(data, access, actions, page), gate, reviewPanel(domain, identity, data, access, actions),
     trialsPanel(trials, data), compare.node,
-    panel('修订列表', table(['修订', '来源', '提交', '审核', 'EXPLAIN 校验', 'Lake Formation 同步', '操作'],
+    panel('修订列表', table(['修订', '来源', '提交', '审核', '发布门禁', 'EXPLAIN 校验', 'Lake Formation 同步', '操作'],
       revisions.map(item => revisionRow(domain, data, access, actions, compare, item))),
     data.history.length > 0 && historyPanel(domain, data.history))].filter(Boolean);
 }

@@ -22,14 +22,19 @@ export function listRevisions({ history, scans, draft, review, approved }) {
       else delete item.scanId;
     }
   };
-  const submitted = (revision, submittedBy, submittedAt) => Object.assign(row(revision), { submittedBy, submittedAt,
-    reviewedBy: null, reviewedAt: null, decision: null, reason: null, verification: null, access: null });
+  const submitted = (revision, submittedBy, submittedAt) => {
+    const item = Object.assign(row(revision), { submittedBy, submittedAt,
+      reviewedBy: null, reviewedAt: null, decision: null, reason: null, verification: null, access: null });
+    // The release gate result of an earlier submission says nothing about this one.
+    delete item.quality;
+    return item;
+  };
 
   // A scan result that did not become the draft is still a stored revision that an editor can adopt.
   for (const scan of scans) {
     if (scan.revision && scan.status === 'succeeded') created(scan.revision, 'scan', scan.startedBy, scan.finishedAt, scan.id);
   }
-  for (const { event, revision, actor, at, reason, scanId, verification, access } of history) {
+  for (const { event, revision, actor, at, reason, scanId, verification, access, quality } of history) {
     if (!revision) continue;
     const [group, name] = event.split('.');
     const item = row(revision);
@@ -44,6 +49,7 @@ export function listRevisions({ history, scans, draft, review, approved }) {
     else if (['approve', 'reject'].includes(name)) Object.assign(item, { decision: name, reviewedBy: actor, reviewedAt: at, reason: reason ?? null });
     if (verification) item.verification = verification;
     if (access) item.access = access;
+    if (quality) item.quality = quality;
   }
   // The history keeps a limited number of events, so the current pointers fill in what it no longer has.
   if (draft) {
@@ -61,6 +67,7 @@ export function listRevisions({ history, scans, draft, review, approved }) {
       if (!item.decision) Object.assign(item, { decision: 'approve', reviewedBy: approved.approvedBy, reviewedAt: approved.approvedAt });
       item.verification ??= approved.verification ?? null;
       item.access ??= approved.access ?? null;
+      if (approved.quality) item.quality ??= approved.quality;
     }
   }
   const pointers = Object.entries({ draft, review, approved });

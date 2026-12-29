@@ -153,9 +153,9 @@ for (const [mode, { stacks, directory }] of Object.entries({ lightweight: light,
   test(`${mode}: the Workbench has alarms with namespaced names`, () => {
     const alarms = alarmsOf(stacks.Workbench);
     assert.deepEqual(alarms.map(({ Properties }) => Properties.AlarmName).filter(Boolean).sort(), [
-      'context-sql-failed-queries', 'conversation-table-throttles', 'workbench-cpu', 'workbench-memory',
+      'context-sql-failed-queries', 'conversation-table-throttles', 'quality-rule-failures', 'workbench-cpu', 'workbench-memory',
       'workbench-response-time-p95', 'workbench-target-5xx'].map(name => 'sage-prod-' + name));
-    assert.equal(alarms.length, 7, 'and the existing healthy-host alarm');
+    assert.equal(alarms.length, 8, 'and the existing healthy-host alarm');
   });
 }
 
@@ -206,6 +206,9 @@ console.log(JSON.stringify(cases.map((config: unknown) => {
       'arn:aws-cn:sns:cn-northwest-1:444455556666:sage', topic + '.fifo', 7]
       .map(alarmTopicArn => [{ ...lightweight, alarmTopicArn }, /alarmTopicArn/]),
     [{ ...lightweight, demo: { enabled: 'yes' } }, /demo\.enabled/],
+    [{ ...lightweight, qualityChecks: { enabled: false } }, null], [{ ...lightweight, qualityChecks: { timeUtc: '23:59' } }, null],
+    ...['24:00', '7:00', '07:5', ' 07:00', 7].map(timeUtc => [{ ...lightweight, qualityChecks: { timeUtc } }, /qualityChecks\.timeUtc/]),
+    [{ ...lightweight, qualityChecks: { enabled: 'no' } }, /qualityChecks\.enabled/], [{ ...lightweight, qualityChecks: true }, /qualityChecks/],
     [without(advanced, 'vocbenchBaseIri'), /vocbenchBaseIri/], [without(advanced, 'inventorySnapshots'), /inventorySnapshots/],
     [{ ...advanced, oidc: { ...advanced.oidc, roles: { someone: ['editor'] } } }, /VocBench reviewer/],
   ];
@@ -216,4 +219,24 @@ console.log(JSON.stringify(cases.map((config: unknown) => {
     if (expected) assert.match(messages[index] ?? 'accepted', expected, JSON.stringify(config).slice(0, 80));
     else assert.equal(messages[index], null);
   });
+});
+
+const qualityPolicy = template => resources(template, 'AWS::IAM::Policy').find(({ Properties }) => Properties.PolicyName === 'sage-quality-metrics');
+
+test('daily quality checks run by default, publish only to the SAGE namespace and alarm on failures', () => {
+  for (const { stacks } of [light, full]) {
+    assert.equal(environment(stacks.Workbench).SAGE_QUALITY_SCHEDULE_UTC, '18:00');
+    assert.deepEqual(qualityPolicy(stacks.Workbench).Properties.PolicyDocument.Statement, [{ Action: 'cloudwatch:PutMetricData',
+      Effect: 'Allow', Resource: '*', Condition: { StringEquals: { 'cloudwatch:namespace': 'SAGE' } } }]);
+    const alarm = alarmsOf(stacks.Workbench).find(({ Properties }) => Properties.AlarmName === 'sage-prod-quality-rule-failures');
+    assert.deepEqual([alarm.Properties.Namespace, alarm.Properties.MetricName, alarm.Properties.Statistic, alarm.Properties.Period,
+      alarm.Properties.Threshold, alarm.Properties.ComparisonOperator, alarm.Properties.TreatMissingData, alarm.Properties.Dimensions],
+    ['SAGE', 'QualityRuleFailures', 'Sum', 86400, 0, 'GreaterThanThreshold', 'notBreaching', undefined]);
+  }
+  const { stacks: moved } = synth({ ...lightweight, qualityChecks: { timeUtc: '03:30' } });
+  assert.equal(environment(moved.Workbench).SAGE_QUALITY_SCHEDULE_UTC, '03:30');
+  const { stacks: off } = synth({ ...lightweight, qualityChecks: { enabled: false } });
+  assert.equal(environment(off.Workbench).SAGE_QUALITY_SCHEDULE_UTC, undefined);
+  assert.equal(qualityPolicy(off.Workbench), undefined);
+  assert.ok(!alarmsOf(off.Workbench).some(({ Properties }) => Properties.AlarmName === 'sage-prod-quality-rule-failures'));
 });

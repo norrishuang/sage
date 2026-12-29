@@ -279,3 +279,19 @@ test('a failing section leaves the others on the tab', async t => {
   assert.equal(nodes.length, 2);
   assert.equal(nodes[1], '版本 0');
 });
+
+test('the latest scheduled check heads the tab, and scheduled and gate runs are named in the history', async t => {
+  const scheduled = { ...runSummary('70000000-0000-4000-8000-000000000007', revisions.approved,
+    { rules: 2, passed: 1, violated: 1, error: 0, blocking: 1 }), trigger: 'schedule', by: null };
+  const { page } = await open(t, { role: 'reviewer', subject: 'reviewer-east', state: { scheduledCheck: scheduled },
+    respond: call => call.path === 'semantic/rules/runs' ? [200, { runs: [scheduled, { ...scheduled, id: runId, trigger: 'submit' }] }]
+      : call.path === 'semantic/rules/runs/' + scheduled.id ? [200, { run: { ...scheduled, results: [] } }] : null });
+  const [first] = page.all(node => node.tag === 'section');
+  assert.match(first.textContent, /^定时检查.*最近一次有阻断.*结果阻断 1 条 · 违规 1，出错 0修订cccccccccccc请编辑者/);
+  assert.doesNotMatch(page.textContent, /服务暂时不可用/);
+  assert.match(page.textContent, /定时检查 · 系统 · 修订/);
+  assert.match(page.textContent, /提交审核时 · 系统/);
+  // Without a scheduled run the section is left out.
+  const plain = await open(t);
+  assert.doesNotMatch(plain.page.all(node => node.tag === 'section')[0].textContent, /^定时检查/);
+});

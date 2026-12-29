@@ -45,7 +45,8 @@ npm run deploy -- .sage-local/production.json
 | `oidc.roles` 授权对象 | 角色名字符串授予演示域 `replenishment / EAST`。授予自有 Context 时写成 `{ "role": "editor", "domainId": "sales", "scopes": ["NORTH"] }`。 |
 | `demo` | `{ "enabled": true }` 为默认值：部署写入补货演示数据，工作台启动时把演示语义模型安装为首个已批准修订。设为 `false` 则不写入演示数据。 |
 | `rateLimits` | 可选。每个用户每分钟的 Playground 提问数 `askPerMinute`（默认 20）与 MCP `execute_sql` 次数 `sqlPerMinute`（默认 60）。超出时返回 `429 RATE_LIMITED`。 |
-| `alarmTopicArn` | 可选。同账号宁夏的 SNS 主题，接收工作台 5XX、响应时间、CPU 与内存、会话表限流、健康目标数及 Context SQL 失败告警。 |
+| `alarmTopicArn` | 可选。同账号宁夏的 SNS 主题，接收工作台 5XX、响应时间、CPU 与内存、会话表限流、健康目标数、Context SQL 失败及每日质量检查失败告警。 |
+| `qualityChecks` | 可选。每日质量检查：`enabled`（默认 `true`）与 `timeUtc`（`HH:MM`，UTC，默认 `"18:00"`，即北京时间 02:00）。工作台每天在该时间后以服务身份对每个 Context 的生效修订运行全部启用规则；多个任务通过状态桶 `semantic/_schedule/quality/<日期>.json` 的条件写租约保证每天只运行一次。结果出现在“质量”页与概览页；有 error 级规则未通过时写入结构化日志 `sage.semantic.quality.schedule`，并向 CloudWatch 命名空间 `SAGE` 发布 `QualityRuleFailures`（按 `ContextId` 维度和不带维度各一份），触发告警 `<namespace>-quality-rule-failures`。任务角色只获得限定在 `SAGE` 命名空间的 `cloudwatch:PutMetricData`。标准问题需要提问人的身份，不做定时运行。设为 `{ "enabled": false }` 关闭。 |
 | `accessGroups`、`oidc.groupsClaim` | 可选，推荐。把企业 IdP 组映射为 SAGE 访问组，例如 `{ "id": "east-planners", "idpGroups": ["sage-east-planners"], "grants": [{ "role": "planner", "domainId": "replenishment", "scopes": ["EAST"] }] }`。`groupsClaim` 为 JWT 中组列表的声明名，默认 `groups`。每个访问组部署一个数据角色和一个专属 Athena 工作组，见下文“按用户组的数据权限”。 |
 | `semantic` | 可选。`domains[]` 为每个 Context 列出要扫描的 Glue 数据库（`databases`）和行级权限列（`scopes`，例如 `{ "id": "region", "label": "区域", "column": "region_code" }`）。未在 Lake Formation 注册的表数据位置写入 `dataLocations`（S3 桶或前缀 ARN）。`model` 可指定兼容 OpenAI 接口的模型和 `baseUrl`，省略时沿用 `deepSeek`。`answerWithModel` 为 `true` 时允许 Playground 把查询结果行发送给模型组织回答，默认关闭。省略整个 `semantic` 时扫描演示数据库。 |
 
@@ -101,7 +102,7 @@ Context 是工作台的一级对象：每个 Context 汇集一项业务的数据
 4. **授权**（“访问控制”页）：为访问组或 OIDC 主体分配 Context 角色（例如 `planner`、`editor`、`reviewer`、`admin`）和可见的维度取值。保存授权、调整维度取值或归档后，立即按当前生效的语义修订同步 Lake Formation；失败项标为“未生效”，可以重试，授权本身不回滚。新建的 Context 与授权在所有工作台任务上立即生效。
 5. **扫描**（“语义模型”页）：编辑者发起扫描。服务读取 Glue 表结构，用 Athena 抽样统计非空数、近似去重数和低基数非敏感列的样例值；配置模型后，把表结构、统计值、允许的样例值和文档章节发送给模型，生成概念、关系、指标、已验证查询和业务描述，逐项校验，无效内容丢弃并记入扫描报告。模型单次等待 240 秒，超时自动重试一次；仍失败时保存不含 LLM 内容的扫描结果，扫描报告显示错误码，可以稍后重新扫描。人工确认和导入的内容不会被扫描覆盖。
 6. **本体**（“本体”页）：可以导入 Turtle（OWL/RDFS 类、属性与关系），导入内容视为人工确认；无法映射到数据表的类列为“待映射”。当前草稿或已批准修订可以导出为 Turtle。
-7. **试运行与发布**：在“语义模型”页对草稿试运行指标或已验证查询，查看 SQL、结果和证据；数据 Agent 也可以用 `execute_sql` 的 `target: "draft"` 试运行草稿（需要同时具备问答与本体编辑权限，例如 `editor`）；草稿可读的表和行级权限列以已批准修订和 Context 配置为准，草稿自身不能扩大权限。编辑者提交后由另一名审核者批准。批准前用 Athena `EXPLAIN` 编译每条已验证查询；配置访问组时同步 Lake Formation 权限。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，并立即成为该 Context 的 MCP 工具与 Playground 使用的上下文。“发布”页列出全部修订，可以比较任意两个修订，回滚同样需要审核。
+7. **试运行与发布**：在“语义模型”页对草稿试运行指标或已验证查询，查看 SQL、结果和证据；数据 Agent 也可以用 `execute_sql` 的 `target: "draft"` 试运行草稿（需要同时具备问答与本体编辑权限，例如 `editor`）；草稿可读的表和行级权限列以已批准修订和 Context 配置为准，草稿自身不能扩大权限。编辑者提交后由另一名审核者批准。提交时自动启动发布门禁：以服务身份对该修订运行全部启用规则，并以提交人的身份经 Playground 链路提问启用的标准问题。批准前须有该修订已完成的规则运行（无 error 级规则未通过）和标准问题运行（无必选问题未通过），否则返回 `422 QUALITY_GATE_FAILED` 及明细，检查仍在运行时返回 `409 QUALITY_GATE_PENDING`；warning 级规则与非必选问题只记录。审核者不能跳过或重新运行门禁，由编辑者在“发布”页重新运行或修改后重新提交。门禁通过后用 Athena `EXPLAIN` 编译每条已验证查询；配置访问组时同步 Lake Formation 权限。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，并立即成为该 Context 的 MCP 工具与 Playground 使用的上下文。“发布”页列出全部修订，可以比较任意两个修订，回滚同样需要审核。
 
 部署配置中的 `semantic.domains`、`domains` 与 `scopeValues` 仍然有效（配置键名保持不变），这些 Context 在工作台显示为只读。
 
