@@ -25,6 +25,7 @@ import { clarificationOptions, conversationStore, resolveAskScope, runAskTurn, s
 import { configureSemantic, semanticFields } from './semantic/service.mjs';
 import { createTrials } from './semantic/trial.mjs';
 import { createRules } from './semantic/rules.mjs';
+import { createEvaluations } from './semantic/evaluations.mjs';
 import { semanticDefaults } from './semantic/defaults.mjs';
 import { withDemoModel } from './semantic/demo.mjs';
 import { createScopedSql } from './mcp/scoped-sql.mjs';
@@ -59,6 +60,8 @@ const messages = {
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   SCAN_BUSY: [409, '该 Context 已有扫描正在运行，请稍后查询。'],
   RULE_INFERENCE_BUSY: [409, '该 Context 已有规则推断正在运行，请稍后查询。'],
+  EVALUATION_BUSY: [409, '该 Context 已有标准问题评测正在运行，请稍后查询结果。'],
+  EVALUATION_TOO_LARGE: [422, '查询结果超过 50 行、30 列或单元格过长，不能作为预期结果。请先聚合或缩小范围。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
   ONTOLOGY_INVALID: [422, '本体文件或映射无法解析，请按 details 修改后重试。'],
   ONTOLOGY_OPS_INVALID: [422, '本体编辑操作未通过校验，未做任何修改。请按 details 修改后重试。'],
@@ -171,9 +174,14 @@ const semanticRoutes = [
   route('POST', 'semantic/rules/:rule/dry-run', 'ontologies.write', 'semantic.rules.dryRun'),
   route('GET', 'semantic/rules/runs', 'ontologies.read', 'semantic.rules.runs'),
   route('GET', 'semantic/rules/runs/:run', 'ontologies.read', 'semantic.rules.runDetail'),
-  route('POST', 'semantic/rules/infer', 'ontologies.write', 'semantic.inferRules')
+  route('POST', 'semantic/rules/infer', 'ontologies.write', 'semantic.inferRules'),
+  route('POST', 'semantic/evaluations/run', 'ontologies.write', 'semantic.evaluations.run'),
+  route('POST', 'semantic/evaluations/generate', 'ontologies.write', 'semantic.evaluations.generate'),
+  route('POST', 'semantic/evaluations/:evaluation/run', 'ontologies.write', 'semantic.evaluations.runOne'),
+  route('GET', 'semantic/evaluations/runs', 'ontologies.read', 'semantic.evaluations.runs'),
+  route('GET', 'semantic/evaluations/runs/:run', 'ontologies.read', 'semantic.evaluations.runDetail')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
-  .replace(':rule', '([a-z][A-Za-z0-9]{0,63})').replace(':run', '([a-f0-9-]{36})')
+  .replace(':rule', '([a-z][A-Za-z0-9]{0,63})').replace(':evaluation', '([a-z][A-Za-z0-9]{0,63})').replace(':run', '([a-f0-9-]{36})')
   .replace(':scan', '([a-f0-9-]{36})').replace(':change', '([a-f0-9]{64})')
   .replace(':suggestion', '([a-f0-9-]{36})') + '$') }));
 // The only API path that takes a query string: from (optional) and to, each one revision given once.
@@ -422,6 +430,19 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
   const semanticAsk = Boolean(mcpOrigin && semanticTools);
   const semanticRelay = semanticAsk && createSemanticRelay({ semantic, retrieval: semanticAdapters.retrieval,
     chat: semanticAdapters.chat, answerWithModel: env.SAGE_SEMANTIC_ANSWER_WITH_MODEL === 'true' });
+  // Standard questions take the Playground path: the agent's semantic turn, with the bearer of the person who runs them.
+  const evaluations = semantic && createEvaluations({ semantic,
+    scopedSql: createScopedSql({ executor: semanticAdapters.executor, dataAccess }),
+    ask: agent && semanticAsk ? async ({ domainId, revision, target, question, focus }, { bearer, scopeNames }) => {
+      const useModel = Boolean(semanticRelay);
+      const response = await agent({ action: 'semantic-turn', contextId: domainId, focus, question, scopeNames,
+        ...(target === 'draft' ? { target } : {}), useModel, requestId: randomUUID() }, bearer);
+      return { ...semanticResult(response, revision, useModel), errorCode: response.context.errorCode ?? null,
+        sqlProvider: response.context.sqlProvider };
+    } : undefined,
+    limitAsk: (identity, record) => limit('askPerMinute', identity, record),
+    limitSql: (identity, record) => limit('sqlPerMinute', identity, record),
+    audit: event => audit({ event: 'sage.semantic.evaluations', ...event }), ...semanticAdapters.evaluations });
   // Modules whose backend this deployment has. Published releases, including fixtures, have pages of their own.
   const released = Boolean(t8) || catalog.domains.some(domain => domain.activeReleaseId || domain.candidates.length);
   const modules = Object.entries({ playground: true, semantic, sources: released || t4, ontologies: released || t5,
@@ -663,6 +684,17 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
           return { contextId: domainId, ...await (action === 'semantic.rules.run' ? ruleChecks.run(input)
             : action === 'semantic.rules.dryRun' ? ruleChecks.dryRun({ ...input, ruleId: resourceId })
               : action === 'semantic.rules.runs' ? ruleChecks.list(input) : ruleChecks.detail({ ...input, runId: resourceId })) };
+        }
+        if (action.startsWith('semantic.evaluations.')) {
+          trace.semantic = {};
+          // The bearer reaches only the agent, which asks the tools as this person. It is never recorded.
+          const actor = { issuer, subject, grants, bearer: authorization[0],
+            scopeNames: Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50)) };
+          const input = { domainId, payload, actor, identity: auth.identity, grants, groups: view.groups, record: trace.semantic };
+          return { contextId: domainId, ...await (action === 'semantic.evaluations.run' ? evaluations.run(input)
+            : action === 'semantic.evaluations.runOne' ? evaluations.runOne({ ...input, evaluationId: resourceId })
+              : action === 'semantic.evaluations.generate' ? evaluations.generate(input)
+                : action === 'semantic.evaluations.runs' ? evaluations.list(input) : evaluations.detail({ ...input, runId: resourceId })) };
         }
         const result = await semantic.handle({ action, domainId, resourceId, query, actor: { issuer, subject }, payload });
         trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision ?? result.to,

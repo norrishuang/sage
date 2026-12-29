@@ -4,6 +4,7 @@ import Ajv2020 from 'ajv/dist/2020.js';
 import addFormats from 'ajv-formats';
 import { ruleErrors, ruleFits } from './rule-check.mjs';
 import { comparableTypes, joinPaths, metricContext, metricProblems, parseReference } from './metric-definition.mjs';
+import { evaluationErrors } from './evaluation-check.mjs';
 
 const ajv = new Ajv2020({ allErrors: true, strictRequired: false, strictTypes: false });
 addFormats(ajv);
@@ -59,6 +60,7 @@ export function checkSemanticModel(model) {
   indexById(model.verifiedQueries, 'verified query', errors);
   indexById(model.documents, 'document', errors);
   indexById(model.rules, 'rule', errors);
+  indexById(model.evaluations, 'evaluation', errors);
 
   const columnsOf = new Map([...sources].map(([id, source]) => [id, new Set(source.columns.map(column => column.name))]));
   const tables = new Map();
@@ -123,6 +125,7 @@ export function checkSemanticModel(model) {
     }
   }
   errors.push(...ruleErrors(model));
+  errors.push(...evaluationErrors(model));
   const iris = new Map();
   for (const item of [model.domain, ...model.concepts, ...model.relationships ?? [], ...model.concepts.flatMap(concept =>
     (concept.properties ?? []).map(({ id, iri }) => ({ id: concept.id + '.' + id, iri })))].filter(entry => entry.iri)) {

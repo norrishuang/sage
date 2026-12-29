@@ -70,6 +70,8 @@ test('the 质量 tab is a Context tab for model readers, and its modules are ser
 test('editors see every rule with status, severity, source and latest result on the draft', async t => {
   const { page, calls } = await open(t);
   assert.match(page.textContent, /草稿 aaaaaaaaaaaa。共 3 条规则，启用 1 条，待定 1 条/);
+  // Standard questions are the second section of the tab.
+  assert.ok(page.all(node => node.tag === 'section' && node.textContent.startsWith('标准问题')).length);
   assert.equal(have(page, 'data-rule').length, 3);
   const unique = at(page, 'data-rule', 'quoteKeyUnique');
   assert.match(unique.textContent, /报价编号唯一.*唯一.*错误.*启用.*人工确认/);

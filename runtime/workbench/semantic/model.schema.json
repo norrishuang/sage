@@ -72,6 +72,12 @@
       "type": "array",
       "maxItems": 256,
       "items": { "$ref": "#/$defs/rule" }
+    },
+    "evaluations": {
+      "description": "Standard questions of the Context and their expected results. Active questions with an expected result are asked through the same agent as the Playground and compared with the structured result, as a regression check.",
+      "type": "array",
+      "maxItems": 128,
+      "items": { "$ref": "#/$defs/evaluation" }
     }
   },
   "$defs": {
@@ -430,6 +436,99 @@
             }
           }
         },
+        "origin": { "$ref": "#/$defs/origin" }
+      }
+    },
+    "cell": {
+      "type": ["string", "number", "boolean", "null"],
+      "maxLength": 1000
+    },
+    "evaluation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "question", "required", "status"],
+      "properties": {
+        "id": { "$ref": "#/$defs/camelId" },
+        "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "description": { "$ref": "#/$defs/longText" },
+        "scopeValues": {
+          "description": "The row-level dimension values the question is asked for, like the scope a Playground user selects. Absent: every value the person who runs it may read.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_-]{0,31}$" }
+        },
+        "expected": {
+          "description": "What a correct answer returns. Without it the question is not a regression check.",
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "value"],
+              "properties": {
+                "kind": { "const": "value" },
+                "column": {
+                  "description": "The result column that holds the value, matched case-insensitively. Absent: the result has one column.",
+                  "type": "string", "minLength": 1, "maxLength": 128
+                },
+                "value": { "$ref": "#/$defs/cell" }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "columns", "rows"],
+              "properties": {
+                "kind": { "const": "rows" },
+                "columns": {
+                  "description": "The compared result columns, matched case-insensitively. Other result columns are ignored.",
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 30,
+                  "items": { "type": "string", "minLength": 1, "maxLength": 128 }
+                },
+                "rows": {
+                  "type": "array",
+                  "maxItems": 50,
+                  "items": { "type": "array", "maxItems": 30, "items": { "$ref": "#/$defs/cell" } }
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind"],
+              "properties": {
+                "kind": { "const": "refusal" },
+                "errorCode": {
+                  "description": "The error code of the refusal, for example SQL_REJECTED or NO_QUERY. Absent: any refusal.",
+                  "type": "string", "pattern": "^[A-Z][A-Z_]{1,40}$"
+                }
+              }
+            }
+          ]
+        },
+        "compare": {
+          "description": "exact: equal values, rows in order. tolerance: numbers within tolerance, rows in order. unordered: rows in any order, numbers within tolerance when one is given. Default: exact for a value, unordered for rows.",
+          "enum": ["exact", "tolerance", "unordered"]
+        },
+        "tolerance": {
+          "description": "A number passes when it is within abs of the expected one, or within rel times its magnitude.",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "abs": { "type": "number", "minimum": 0 },
+            "rel": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        "required": { "description": "Whether a failure blocks the release.", "type": "boolean" },
+        "status": {
+          "description": "pending: waits for a person to confirm the expected result. Only active questions run by default.",
+          "enum": ["pending", "active", "disabled"]
+        },
+        "verifiedQuery": { "description": "The verified query the expected result was taken from.", "$ref": "#/$defs/slug" },
         "origin": { "$ref": "#/$defs/origin" }
       }
     },

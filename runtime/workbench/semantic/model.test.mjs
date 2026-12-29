@@ -143,3 +143,41 @@ test('a scan relationship that makes a confirmed metric ambiguous is dropped, no
   model.concepts[3].properties = model.concepts[3].properties.filter(property => property.column !== 'unit_price_cny');
   assert.deepEqual(dropDangling(model).metrics.map(metric => metric.id), ['shortageUnits', 'shortComponentCount']);
 });
+
+test('standard questions carry an expected value, rows or refusal, and their comparison fits the expectation', () => {
+  const model = demo();
+  const question = (id, extra) => ({ id, question: '华东缺多少件？', required: false, status: 'active', ...extra });
+  model.evaluations = [
+    question('shortage', { scopeValues: ['EAST'], expected: { kind: 'value', column: 'shortage_units', value: 120 }, required: true }),
+    question('suppliers', { expected: { kind: 'rows', columns: ['supplier_id', 'unit_price_cny'], rows: [['S-1', '12.50'], ['S-2', null]] },
+      compare: 'unordered', tolerance: { rel: 0.001 } }),
+    question('deleteAll', { expected: { kind: 'refusal', errorCode: 'SQL_REJECTED' } }),
+    // A competency question without an expected result is no regression check.
+    question('coverage', { status: 'pending', origin: 'llm' })
+  ];
+  assert.deepEqual(checkSemanticModel(model), []);
+
+  const broken = demo();
+  delete broken.scopes;
+  broken.sources.forEach(source => { delete source.rowScopes; });
+  broken.evaluations = [
+    question('a', { scopeValues: ['EAST'] }),
+    question('b', { required: true }),
+    question('c', { compare: 'exact' }),
+    question('d', { expected: { kind: 'refusal' }, compare: 'exact' }),
+    question('e', { expected: { kind: 'value', value: 1 }, compare: 'tolerance' }),
+    question('f', { expected: { kind: 'value', value: 1 }, compare: 'unordered' }),
+    question('g', { expected: { kind: 'rows', columns: ['x', 'X'], rows: [[1]] } }),
+    question('g', { expected: { kind: 'value', value: 1 }, compare: 'exact', tolerance: { abs: 1 } })
+  ];
+  const errors = checkSemanticModel(broken);
+  for (const expected of [/evaluation a names scope values but the model has no scopes/, /evaluation b is required but has no expected/,
+    /evaluation c compares without an expected/, /evaluation d compares a refusal/, /evaluation e requires tolerance/,
+    /evaluation f compares one value as unordered/, /evaluation g repeats a column/, /evaluation g has rows that do not match/,
+    /duplicate evaluation id g/, /evaluation g has a tolerance but compares exactly/]) {
+    assert.ok(errors.some(error => expected.test(error)), `expected ${expected} in ${errors.join('\n')}`);
+  }
+  const shape = demo();
+  shape.evaluations = [question('a', { expected: { kind: 'rows', columns: ['x'] } }), question('b', { scopeValues: ['east'] })];
+  assert.ok(checkSemanticModel(shape).length >= 2);
+});

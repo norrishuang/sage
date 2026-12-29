@@ -2,9 +2,11 @@
 // once; a section that fails shows its error and leaves the others in place.
 import { notConnected, semanticState } from './semantic.mjs';
 import { rulesSection } from './context-rules.mjs';
+import { evaluationsSection } from './context-evaluations.mjs';
 
 // section({ domain, actions, data, pollMs }) returns the nodes of one section.
-export const qualitySections = [rulesSection];
+export const qualitySections = [rulesSection,
+  ({ domain, actions, pollMs }) => evaluationsSection({ member: domain }, actions, pollMs === undefined ? {} : { pollMs })];
 
 export async function qualityTab(domain, actions, { sections = qualitySections, pollMs } = {}) {
   const data = await semanticState(actions);
