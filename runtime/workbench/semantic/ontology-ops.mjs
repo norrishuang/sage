@@ -22,6 +22,7 @@
 //   { op: "addSynonym" | "removeSynonym", target: { concept } | { concept, property } | { relationship }, synonym }
 // cardinality is one-to-one, one-to-many, many-to-one or many-to-many. Every element an operation touches gets
 // origin "human", so a later scan keeps it.
+import { metricContext, parseReference, resolveReference } from './metric-definition.mjs';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -93,8 +94,50 @@ export const references = [
         document.concepts = renamed(document.concepts, renames);
         if (!document.concepts.length) delete document.concepts;
       }
+    } },
+  // Metric dimensions and structured filters may name a column of another concept's table as "Concept.column". A
+  // dimension that loses its concept is dropped; a filter cannot be, because dropping it would widen the metric.
+  { target: 'concept', owner: 'metric dimension',
+    find: model => (model.metrics ?? []).flatMap(metric => (metric.dimensions ?? []).map(parseReference).filter(Boolean)
+      .map(({ concept }) => ({ owner: metric.id, id: concept }))),
+    rewrite(model, renames) {
+      for (const metric of model.metrics ?? []) {
+        if (!metric.dimensions) continue;
+        // A dimension whose concept is gone stays for unreachableDimensions, which drops it with a warning.
+        metric.dimensions = [...new Set(metric.dimensions.map(item => renamedReference(item, renames) ?? item))];
+      }
+    } },
+  { target: 'concept', owner: 'metric filter', required: true,
+    find: model => (model.metrics ?? []).flatMap(metric => (metric.filters ?? []).map(filter => parseReference(filter?.column))
+      .filter(Boolean).map(({ concept }) => ({ owner: metric.id, id: concept }))),
+    rewrite(model, renames) {
+      for (const metric of model.metrics ?? []) {
+        for (const filter of metric.filters ?? []) {
+          if (typeof filter?.column === 'string') filter.column = renamedReference(filter.column, renames) ?? filter.column;
+        }
+      }
     } }
 ];
+
+// A deleted or changed relationship can leave a metric dimension on another concept without a single many-to-one
+// path. The dimension is dropped with a warning; a structured filter in the same state fails validation instead.
+function unreachableDimensions(model, warn) {
+  const context = metricContext(model);
+  for (const metric of model.metrics ?? []) {
+    if (!metric.dimensions?.length) continue;
+    const kept = metric.dimensions.filter(item => !parseReference(item)?.concept || !resolveReference(context, metric.source, item).error);
+    if (kept.length === metric.dimensions.length) continue;
+    warn(`指标 ${metric.id} 去掉了无法关联的维度 ${metric.dimensions.filter(item => !kept.includes(item)).join('、')}`);
+    metric.dimensions = kept;
+  }
+}
+
+function renamedReference(text, renames) {
+  const parsed = parseReference(text);
+  if (!parsed || !renames.has(parsed.concept)) return text;
+  const into = renames.get(parsed.concept);
+  return into ? into + '.' + parsed.column : null;
+}
 
 // --- Checks ---
 class Problem extends Error {
@@ -385,7 +428,9 @@ export function applyOperations(model, ops, { references: handlers = references 
   ops.forEach((op, index) => {
     const at = `/ops/${index} ${op.op}: `;
     try {
-      summary.push(apply[op.op](working, op, { handlers, warn: text => warnings.push(`第 ${index + 1} 项：${text}`) }));
+      const warn = text => warnings.push(`第 ${index + 1} 项：${text}`);
+      summary.push(apply[op.op](working, op, { handlers, warn }));
+      unreachableDimensions(working, warn);
       const errors = checkSemanticModel(working);
       if (errors.length) reject(...errors);
     } catch (error) {

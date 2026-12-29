@@ -18,6 +18,12 @@ export function unconfirmed(model) {
     ...['metrics', 'verifiedQueries'].flatMap(kind => model[kind] ?? [])].filter(item => item.origin === 'llm').length;
 }
 
+// Mirrors semantic/metric-definition.mjs, which the browser cannot load.
+const metricExpression = item => item.expression ?? (!item.measure ? undefined : item.measure.agg === 'COUNT_DISTINCT'
+  ? `COUNT(DISTINCT ${item.measure.column})` : `${item.measure.agg}(${item.measure.column ?? '*'})`);
+const filterText = filter => typeof filter === 'string' ? filter
+  : [filter.column, filter.op, ...'value' in filter ? [JSON.stringify(filter.value)] : [], ...filter.values ? [JSON.stringify(filter.values)] : []].join(' ');
+
 const lines = value => [...new Set(value.split('\n').map(item => item.trim()).filter(Boolean))];
 
 // Each control reads one key of the element. An undefined value removes the key.
@@ -57,6 +63,12 @@ const control = {
   }
 };
 const required = build => (...args) => ({ ...build(...args), required: true });
+// Structured metric parts are shown and kept as they are; their editor is a later step.
+const keptWhen = (structured, label, show, build) => (item, model) => structured(item)
+  ? { key: structured(item), label, node: field(label, el('div', {}, show(item).map(text => el('div', {}, code(text))))),
+    read: () => item[structured(item)] }
+  : build(item, model);
+const objectFilters = item => item.filters?.some(filter => typeof filter !== 'string') && 'filters';
 const description = control.area('description', '描述', { maxlength: 4000 });
 const synonyms = control.lines('synonyms', '同义词');
 const unit = control.text('unit', '单位', { maxlength: 32 });
@@ -65,10 +77,12 @@ const forms = {
   source: [description, control.area('grain', '粒度（一行代表什么）', { maxlength: 4000, rows: 2 })],
   column: [description, synonyms, control.select('role', '角色', columnRoles), unit, control.select('sensitivity', '敏感级别', sensitivities)],
   metric: [required(control.text('label', '名称', { maxlength: 200 })), description, synonyms,
-    required(control.area('expression', '聚合表达式', { maxlength: 1000, spellcheck: 'false' })),
-    control.lines('filters', '过滤条件', { spellcheck: 'false' }),
-    control.checks('dimensions', '维度', (model, item) => (model.sources.find(({ id }) => id === item.source)?.columns ?? [])
-      .map(({ name }) => [name, name])), unit],
+    keptWhen(item => item.measure && 'measure', '度量（结构化）', item => [metricExpression(item)],
+      required(control.area('expression', '聚合表达式', { maxlength: 1000, spellcheck: 'false' }))),
+    keptWhen(objectFilters, '过滤条件（结构化）', item => item.filters.map(filterText),
+      control.lines('filters', '过滤条件', { spellcheck: 'false' })),
+    control.checks('dimensions', '维度', (model, item) => [...(model.sources.find(({ id }) => id === item.source)?.columns ?? [])
+      .map(({ name }) => name), ...(item.dimensions ?? []).filter(name => name.includes('.'))].map(name => [name, name])), unit],
   verifiedQuery: [required(control.area('question', '问题', { maxlength: 4000, rows: 2 })), description,
     required(control.area('sql', 'SQL', { maxlength: 8000, rows: 8, spellcheck: 'false' })),
     required(control.checks('sources', '来源表', model => model.sources.map(source => [source.id, tableName(source)]))),
@@ -180,9 +194,11 @@ const tabs = {
   metrics: ['指标', (model, editor, trials, actions) => model.metrics?.length ? model.metrics.map(item =>
     trialled('metric', item, model, editor, trials, actions, () => [
       el('div', {}, el('strong', {}, item.label), ' ', code(item.id), ' ', originBadge(item.origin)),
-      item.description && el('p', {}, item.description), el('pre', { class: 'ontology-code' }, item.expression),
+      item.description && el('p', {}, item.description), el('pre', { class: 'ontology-code' }, metricExpression(item)),
       facts([['来源表', code(item.source)], ['单位', item.unit], ['维度', joined(item.dimensions)],
-        ['过滤条件', item.filters?.length ? item.filters.map(filter => el('div', {}, code(filter))) : null],
+        ['时间维度', item.timeDimension && code(item.timeDimension)], ['时间粒度', joined(item.timeGrains)],
+        ['默认粒度', item.defaultTimeGrain],
+        ['过滤条件', item.filters?.length ? item.filters.map(filter => el('div', {}, code(filterText(filter)))) : null],
         ['同义词', joined(item.synonyms)]])])) : muted('暂无指标。')],
   verifiedQueries: ['已验证查询', (model, editor, trials, actions) => model.verifiedQueries?.length ? model.verifiedQueries.map(item =>
     trialled('verifiedQuery', item, model, editor, trials, actions, () => [

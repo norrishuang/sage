@@ -195,7 +195,7 @@ test('rescans keep human-owned elements of the current draft', () => {
   const merged = overlayHuman(fresh, current);
   assert.equal(merged.sources[0].columns[6].description, current.sources[0].columns[6].description);
   assert.equal(merged.sources[0].columns[5].description, undefined);
-  assert.deepEqual(merged.metrics.map(metric => metric.id), ['shortageUnits', 'shortComponentCount']);
+  assert.deepEqual(merged.metrics.map(metric => metric.id), ['shortageUnits', 'shortComponentCount', 'lowestQuotePrice']);
   assert.equal(merged.verifiedQueries.length, 2);
 });
 

@@ -94,7 +94,9 @@ test('a merge turns the label into a synonym and moves relationships, properties
   assert.equal(by(model.concepts, 'SupplierQuote'), undefined);
   // supplier_qualification has neither quote_version nor unit_price_cny.
   assert.deepEqual(kept.properties.map(item => item.id), ['supplier', 'validFrom', 'validTo']);
-  assert.equal(warnings.length, 2);
+  assert.equal(warnings.length, 3);
+  // The quote table no longer reaches SupplierQualification through one many-to-one path, so the dimension goes.
+  assert.match(warnings[2], /lowestQuotePrice 去掉了无法关联的维度 SupplierQualification\.supplier_name/);
   assert.deepEqual([by(model.relationships, 'quotedBy').from, by(model.relationships, 'quotedBy').to], ['SupplierQualification', 'SupplierQualification']);
   assert.deepEqual(model.documents[0].concepts, ['InventoryPosition', 'BomEntry', 'SupplierQualification']);
 
@@ -301,4 +303,18 @@ test('without a draft a change starts from the approved revision and withdraws n
   // Undoing withdraws the submission, like any draft change, and returns to the approved content.
   const undone = await call('semantic.ontology.undo', { operationId: 'u', expectedVersion: 1 });
   assert.deepEqual([undone.draft.revision, store.state().review], [approved, null]);
+});
+
+test('metric references to other concepts follow merges, drop lost dimensions and keep filters from widening', () => {
+  const model = demo();
+  const metric = by(model.metrics, 'lowestQuotePrice');
+  metric.filters = [{ column: 'SupplierQualification.supplier_name', op: '!=', value: '停用供应商' }];
+  assert.deepEqual(checkSemanticModel(model), []);
+  assert.throws(() => apply([{ op: 'deleteConcept', id: 'SupplierQualification', cascade: true }], model),
+    error => error.code === 'ONTOLOGY_OPS_INVALID' && /used by metric filter lowestQuotePrice/.test(error.details.join(' ')));
+
+  delete metric.filters;
+  const { model: deleted, warnings } = apply([{ op: 'deleteConcept', id: 'SupplierQualification', cascade: true }], model);
+  assert.deepEqual(by(deleted.metrics, 'lowestQuotePrice').dimensions, ['plant_id', 'component_id', 'supplier_id']);
+  assert.ok(warnings.some(text => /SupplierQualification\.supplier_name/.test(text)));
 });

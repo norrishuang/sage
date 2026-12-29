@@ -397,6 +397,26 @@ test('metrics and verified queries are edited in structured forms and marked as 
     ['缺口是多少？', ['shortageUnits'], 'human', model.verifiedQueries[0].sql]);
 });
 
+test('structured metric parts are shown and kept when the metric form is applied', async t => {
+  const model = demo();
+  const metric = model.metrics.find(item => item.id === 'lowestQuotePrice');
+  metric.filters = [{ column: 'supplier_id', op: 'in', values: ['S1'] }];
+  const { page, writes } = await openPage(t, { models: { [hashes.draft]: model }, respond: call => call.path === 'draft' ? [200, {}] : null });
+  click(page.all(node => node.attributes['data-tab'] === 'metrics')[0]);
+  const card = () => page.all(node => node.attributes['data-element'] === 'lowestQuotePrice')[0];
+  assert.match(card().textContent, /MIN\(unit_price_cny\)/);
+  assert.match(card().textContent, /supplier_id in \["S1"\]/);
+  click(action(card(), 'edit-item')[0]);
+  const form = card().all(node => node.tag === 'form')[0];
+  assert.equal(form.all(node => node.attributes.name === 'expression').length, 0);
+  assert.equal(form.all(node => node.attributes.name === 'filters').length, 0);
+  named(form, 'label').value = '最低价';
+  form.fire('submit');
+  await click(action(page, 'save-draft')[0]);
+  const saved = writes()[0].body.model.metrics.find(item => item.id === 'lowestQuotePrice');
+  assert.deepEqual(saved, { ...metric, label: '最低价', origin: 'human' });
+});
+
 test('trials run on the saved revision, show the evidence and explain failures', async t => {
   const replies = [[200, trialled], [422, { error: { code: 'SQL_INVALID', details: [{ field: 'detail', message: 'line 1:8 <b>' }] } }]];
   const { page, writes } = await openPage(t, { models: { [hashes.draft]: demo() }, respond: call => call.path === 'trial' ? replies.shift()
