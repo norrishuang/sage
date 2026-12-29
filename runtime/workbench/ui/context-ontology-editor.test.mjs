@@ -61,6 +61,7 @@ function backend(model, { version = 3, approved = false } = {}) {
           draft: state.version > 3 || !approved ? { revision: revision(state.version), version: state.version } : null,
           approved: approved ? { revision: 'c'.repeat(64) } : null }];
       }
+      if (path.endsWith('/coverage')) return [200, { counts: { questions: 0, covered: 0, partial: 0, uncovered: 0 }, rate: null, questions: [] }];
       if (path.startsWith('semantic/revisions/')) return [200, { model: state.model }];
       if (path === 'semantic/ontology/history') {
         return [200, { revision: revision(state.version), version: state.version, undo: state.undo.toReversed(), redo: state.redo.toReversed() }];

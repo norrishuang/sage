@@ -150,6 +150,7 @@ const semanticRoutes = [
   route('GET', 'semantic/diff', 'ontologies.read', 'semantic.diff'),
   route('GET', 'semantic/revisions/:revision', 'ontologies.read', 'semantic.revision'),
   route('GET', 'semantic/revisions/:revision/ontology[.]ttl', 'ontologies.read', 'semantic.ontology.export'),
+  route('GET', 'semantic/revisions/:revision/coverage', 'ontologies.read', 'semantic.coverage'),
   route('POST', 'semantic/ontology/import', 'ontologies.write', 'semantic.ontology.import'),
   route('POST', 'semantic/ontology/ops', 'ontologies.write', 'semantic.ontology.ops'),
   route('POST', 'semantic/ontology/undo', 'ontologies.write', 'semantic.ontology.undo'),

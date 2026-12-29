@@ -10,6 +10,7 @@ import { graph } from './context-ontology-graph.mjs';
 import { cardinalities, importPanel, tableName } from './context-ontology-import.mjs';
 import { ontologyEditor } from './context-ontology-editor.mjs';
 import { suggestionPanel } from './context-ontology-suggest.mjs';
+import { coveragePanel } from './context-ontology-coverage.mjs';
 
 function conceptItem(item, model) {
   const source = model.sources.find(entry => entry.id === item.source);
@@ -91,12 +92,14 @@ export async function ontologyTab(domain, actions) {
     const editor = access.edit && await ontologyEditor({ model, data, actions, state: editing, reload });
     const { approved } = data;
     const imports = editor ? importPanel({ data, model, session, actions, unsaved: editor.unsaved, done }) : [];
-    const suggestions = editor && await suggestionPanel({ data, actions, unsaved: editor.unsaved, done: notice => actions.refresh(notice) });
+    const hooks = {};
+    const suggestions = editor && await suggestionPanel({ data, actions, unsaved: editor.unsaved, done: notice => actions.refresh(notice), hooks });
+    const coverage = await coveragePanel({ domain, revision: current.revision, label, actions, propose: hooks.propose });
     return [session && imports[0],
       panel('概念与关系', el('p', { class: 'muted' }, label + ' ', hash(current.revision), access.edit
         ? '。每次修改立即写入草稿，可以撤销，与语义模型一起提交审核。' : '。当前身份只能查看。'),
       editor ? editor.nodes : ontologyView(model, view)),
-      suggestions,
+      suggestions, coverage,
       panel('导出', muted('导出为 Turtle，包含概念、关系、数据表和映射，可由 Protégé 等工具打开。'), el('div', { class: 'suggestions' },
         approved && exportLink(domain.id, approved.revision, '导出已生效修订'),
         current.revision !== approved?.revision && exportLink(domain.id, current.revision, '导出' + label))),
