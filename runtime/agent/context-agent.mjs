@@ -22,7 +22,7 @@ function summarize(rows, plant) {
 }
 
 export async function runContextAgent(payload, authorization) {
-  const { question, domainId, plant, plantName, releaseId, requestId, previous, useModel } = payload;
+  const { question, contextId, plant, plantName, releaseId, requestId, previous, useModel } = payload;
   verify(endpoint?.protocol === 'https:' && endpoint.pathname === '/mcp', 'MCP_CONFIGURATION');
   verify(typeof authorization === 'string' && /^Bearer [A-Za-z0-9_.-]{1,8192}$/i.test(authorization), 'MCP_AUTH');
   verify(typeof plantName === 'string' && plantName.length <= 120 && /^release-[a-f0-9]{64}$/.test(releaseId), 'MCP_REQUEST');
@@ -37,10 +37,10 @@ export async function runContextAgent(payload, authorization) {
 
   try {
     await client.connect(transport, rpcOptions);
-    const manifest = await callTool('get_context', { domainId, plant });
-    verify(manifest.domainId === domainId && manifest.releaseId === releaseId && manifest.scope?.plants.includes(plant),
+    const manifest = await callTool('get_context', { contextId, plant });
+    verify(manifest.contextId === contextId && manifest.releaseId === releaseId && manifest.scope?.plants.includes(plant),
       'MCP_RELEASE');
-    const plan = await planTurn({ question, domainId, previous });
+    const plan = await planTurn({ question, contextId, previous });
     verify(plan, 'CONTEXT_PLAN');
 
     const query = new Map();
@@ -56,7 +56,7 @@ export async function runContextAgent(payload, authorization) {
         modelUrl.port = '8443';
         const response = await clientFetch(modelUrl, {
           method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
-          body: JSON.stringify({ question, domainId, plant, releaseId, plan, operations }),
+          body: JSON.stringify({ question, contextId, plant, releaseId, plan, operations }),
           signal: AbortSignal.timeout(28_000)
         });
         verify(response.ok, 'DEEPSEEK_REQUEST');
@@ -69,8 +69,8 @@ export async function runContextAgent(payload, authorization) {
       verify(generation.statements.length === operations.length, 'MCP_STATEMENTS');
 
       await Promise.all(generation.statements.map(async ({ operation, sql }) => {
-        const response = await callTool('query_sql', { domainId, plant, releaseId, operation, sql });
-        verify(response.domainId === domainId && response.plant === plant && response.releaseId === releaseId
+        const response = await callTool('query_sql', { contextId, plant, releaseId, operation, sql });
+        verify(response.contextId === contextId && response.plant === plant && response.releaseId === releaseId
           && response.snapshotId === manifest.scope.snapshotId && response.dataAsOf === manifest.scope.dataAsOf
           && response.operation === operation && Array.isArray(response.rows) && response.rows.length <= 250
           && /^[a-f0-9-]{36}$/.test(response.queryExecutionId), 'MCP_QUERY_SCOPE');
@@ -85,12 +85,12 @@ export async function runContextAgent(payload, authorization) {
       t7: { runAgentTool: async () => {
         const inventory = query.get('inventory');
         const rows = summarize(inventory.rows, plant);
-        return { ...inventory, rows, status: rows.length ? 'answered' : 'no_records',
+        return { ...inventory, domainId: contextId, rows, status: rows.length ? 'answered' : 'no_records',
           provenance: { source: inventory.source, definitionReleaseId: releaseId,
             definitionContentSha256: manifest.contentSha256 } };
       } },
       t8: { queryInventory: async () => query.get('inventory').rows, querySupply: async () => query.get('supply') },
-      manifest: { kind: 'product', ...manifest }, plant, plantName, question, previous, requestId, trace, sqlEvidence
+      manifest: { kind: 'product', ...manifest, domainId: contextId }, plant, plantName, question, previous, requestId, trace, sqlEvidence
     });
     const evidence = Object.fromEntries([...query].map(([operation, value]) => [operation, value.queryExecutionId]));
     return { ...turn, context: { protocol: 'mcp', releaseId, ...(generation ? {

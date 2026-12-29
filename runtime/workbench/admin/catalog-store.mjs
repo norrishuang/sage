@@ -1,4 +1,4 @@
-// Managed business domains, scope values and grants, kept as one JSON object in the Workbench state bucket.
+// Managed Contexts (business domains), row-level dimension values and grants, kept as one JSON object in the Workbench state bucket.
 // Every write is conditional on the object's ETag, checks the caller's expected version and appends to history.
 // A repeated operationId with the same request returns the first result.
 import { createHash } from 'node:crypto';
@@ -93,7 +93,7 @@ function readPlantEntries(entries) {
   if (entries === undefined) return [];
   const rules = checker();
   if (!rules.check(Array.isArray(entries) && entries.length <= limits.plantsPerDomain,
-    `plants must be an array of up to ${limits.plantsPerDomain} scope values`)) rules.done();
+    `plants must be an array of up to ${limits.plantsPerDomain} dimension values`)) rules.done();
   const plants = entries.map((entry, index) => {
     const field = `plants[${index}]`;
     if (!keysOnly(entry, ['id', 'name'], ['aliases'], field, rules)) return null;
@@ -101,7 +101,7 @@ function readPlantEntries(entries) {
     rules.check(label(entry.name), field + '.name must be 1-100 characters');
     return { id: entry.id, name: String(entry.name).trim(), aliases: readAliases(entry.aliases, field + '.aliases', rules) };
   });
-  rules.check(unique(entries.map(entry => entry?.id)), 'plants repeats a scope value');
+  rules.check(unique(entries.map(entry => entry?.id)), 'plants repeats a dimension value');
   rules.done();
   return plants;
 }
@@ -110,29 +110,35 @@ function readPlantEntries(entries) {
 function readDomainInput(input, create) {
   const rules = checker();
   const { check } = rules;
-  const fields = ['name', 'scope', 'plants'];
-  if (!keysOnly(input, create ? ['id', ...fields] : fields, ['aliases', 'description'], 'domain', rules)) rules.done();
-  if (create) check(patterns.domainId.test(input.id ?? ''), 'domain.id must match ^[a-z][a-z0-9-]{0,63}$');
-  check(label(input.name), 'domain.name must be 1-100 characters');
+  const fields = ['name', 'scope'];
+  if (!keysOnly(input, create ? ['id', ...fields] : fields, ['aliases', 'description', 'plants'], 'context', rules)) rules.done();
+  if (create) check(patterns.domainId.test(input.id ?? ''), 'context.id must match ^[a-z][a-z0-9-]{0,63}$');
+  check(label(input.name), 'context.name must be 1-100 characters');
   check(input.description === undefined || (typeof input.description === 'string' && input.description.length <= 4000),
-    'domain.description must be text of up to 4000 characters');
-  if (keysOnly(input.scope, ['id', 'label'], [], 'domain.scope', rules)) {
-    check(patterns.scopeId.test(input.scope.id ?? ''), 'domain.scope.id must match ^[a-z][A-Za-z0-9]{0,63}$');
-    check(label(input.scope.label), 'domain.scope.label must be 1-100 characters');
+    'context.description must be text of up to 4000 characters');
+  // scope: null is a Context without a row-level dimension. Its grants cover the whole Context.
+  if (input.scope === null) {
+    check(input.plants === undefined || (Array.isArray(input.plants) && !input.plants.length),
+      'context.plants must be empty when context.scope is null');
+  } else if (keysOnly(input.scope, ['id', 'label'], [], 'context.scope', rules)) {
+    check(patterns.scopeId.test(input.scope.id ?? ''), 'context.scope.id must match ^[a-z][A-Za-z0-9]{0,63}$');
+    check(label(input.scope.label), 'context.scope.label must be 1-100 characters');
   }
-  if (check(Array.isArray(input.plants) && input.plants.length > 0 && input.plants.length <= limits.plantsPerDomain,
-    `domain.plants must list 1-${limits.plantsPerDomain} scope values`)) {
+  if (input.scope !== null && check(Array.isArray(input.plants) && input.plants.length > 0 && input.plants.length <= limits.plantsPerDomain,
+    `context.plants must list 1-${limits.plantsPerDomain} dimension values`)) {
     check(input.plants.every(plant => typeof plant === 'string' && patterns.scopeValue.test(plant)),
-      'domain.plants must contain scope value ids such as NORTH');
-    check(unique(input.plants), 'domain.plants repeats a scope value');
+      'context.plants must contain dimension value ids such as NORTH');
+    check(unique(input.plants), 'context.plants repeats a dimension value');
   }
-  const aliases = readAliases(input.aliases, 'domain.aliases', rules);
+  const aliases = readAliases(input.aliases, 'context.aliases', rules);
   rules.done();
   return { ...(create ? { id: input.id } : {}), name: input.name.trim(), aliases,
-    description: input.description ?? '', scope: { id: input.scope.id, label: input.scope.label.trim() }, plants: input.plants };
+    description: input.description ?? '', scope: input.scope && { id: input.scope.id, label: input.scope.label.trim() },
+    plants: input.scope ? input.plants : [] };
 }
 
-// Grants carry a principal, one role of the role table and scope values of the domain; nothing else.
+// Grants carry a principal, one role of the role table and dimension values of the domain; nothing else. A grant on a
+// domain without a dimension has no values.
 export function readGrants(grants, domain, accessGroupIds) {
   const rules = checker();
   const { check } = rules;
@@ -141,11 +147,15 @@ export function readGrants(grants, domain, accessGroupIds) {
   }
   const result = grants.map((grant, index) => {
     const field = `grants[${index}]`;
-    if (!keysOnly(grant, ['principal', 'role', 'plants'], [], field, rules)) return null;
+    if (!keysOnly(grant, domain.scope ? ['principal', 'role', 'plants'] : ['principal', 'role'], domain.scope ? [] : ['plants'],
+      field, rules)) return null;
     check(Object.hasOwn(rolePermissions, grant.role), `${field}.role must be one of ${Object.keys(rolePermissions).join(', ')}`);
-    check(Array.isArray(grant.plants) && grant.plants.length > 0 && unique(grant.plants)
+    if (!domain.scope) {
+      check(grant.plants === undefined || (Array.isArray(grant.plants) && !grant.plants.length),
+        `${field}.plants must be empty because the Context has no row-level dimension`);
+    } else check(Array.isArray(grant.plants) && grant.plants.length > 0 && unique(grant.plants)
       && grant.plants.every(plant => typeof plant === 'string' && domain.plants.includes(plant)),
-    `${field}.plants must be distinct scope values of the domain (${domain.plants.join(', ')})`);
+    `${field}.plants must be distinct dimension values of the Context (${domain.plants.join(', ')})`);
     if (keysOnly(grant.principal, ['type', 'id'], [], field + '.principal', rules)) {
       const { type, id } = grant.principal;
       if (type === 'group') check(typeof id === 'string' && accessGroupIds.includes(id), `${field}.principal.id is not a configured access group`);
@@ -198,7 +208,8 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
   }
 
   // change(state, at) mutates the state and returns the result. versioned writes require expectedVersion.
-  async function write({ operationId, expectedVersion, request, change, versioned = true }) {
+  // Records about the catalog (bump: false) keep its version, so they never conflict with an open form.
+  async function write({ operationId, expectedVersion, request, change, versioned = true, bump = true }) {
     if (operationId !== undefined && !patterns.operationId.test(operationId ?? '')) fail('BAD_REQUEST');
     if (versioned && (operationId === undefined || !Number.isInteger(expectedVersion) || expectedVersion < 0)) fail('BAD_REQUEST');
     const fingerprint = fingerprintOf({ ...request, expectedVersion });
@@ -212,7 +223,7 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
       if (versioned && expectedVersion !== state.version) fail('REVISION_CONFLICT');
       const at = now().toISOString();
       const result = change(state, at);
-      state.version += 1;
+      if (bump) state.version += 1;
       result.version = state.version;
       if (operationId) state.operations[operationId] = { fingerprint, result };
       trim(state);
@@ -222,11 +233,24 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
   }
 
   function managedDomain(state, domainId, { allowArchived = false } = {}) {
-    if (staticDomains.has(domainId)) fail('DOMAIN_STATIC');
+    if (staticDomains.has(domainId)) fail('CONTEXT_STATIC');
     const domain = state.domains.find(item => item.id === domainId);
     if (!domain) fail('NOT_FOUND');
-    if (domain.archived && !allowArchived) fail('DOMAIN_ARCHIVED');
+    if (domain.archived && !allowArchived) fail('CONTEXT_ARCHIVED');
     return domain;
+  }
+
+  // Moves grants to the new dimension of a domain without ever widening one. A grant loses the values the domain no
+  // longer has and is dropped without any left. Without a dimension a grant covers everything, so only grants that
+  // covered every old value stay; when a dimension is added, whole-Context grants get every value.
+  function moveGrants(record, { scope, plants }) {
+    if (!scope) {
+      return record.scope ? record.grants.filter(grant => record.plants.every(plant => grant.plants.includes(plant)))
+        .map(grant => ({ ...grant, plants: [] })) : record.grants;
+    }
+    if (!record.scope) return record.grants.map(grant => ({ ...grant, plants: [...plants] }));
+    return record.grants.map(grant => ({ ...grant, plants: grant.plants.filter(plant => plants.includes(plant)) }))
+      .filter(grant => grant.plants.length);
   }
 
   // Adds new scope values and renames managed ones. Static values cannot be redefined.
@@ -252,7 +276,7 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
   function checkPlants(state, plants) {
     const known = new Set([...staticPlants, ...state.plants.map(({ id }) => id)]);
     const unknown = plants.filter(plant => !known.has(plant));
-    if (unknown.length) bad('domain.plants uses unknown scope values ' + unknown.join(', ') + '; add them under plants');
+    if (unknown.length) bad('context.plants uses unknown dimension values ' + unknown.join(', ') + '; add them under plants');
   }
 
   const history = (state, entry) => state.history.push(entry);
@@ -263,9 +287,24 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
     async read() {
       return (await load()).state;
     },
-    // A managed domain that can still change.
-    async domain(domainId) {
-      return publicDomain(managedDomain((await load()).state, domainId));
+    // A managed domain, by default one that can still change.
+    async domain(domainId, options) {
+      return publicDomain(managedDomain((await load()).state, domainId, options));
+    },
+
+    // Keeps the last Lake Formation sync of a domain, also after it was archived. Only syncs an administrator caused
+    // have an actor and enter the history; an approval has its own record in the semantic history.
+    async recordAccessSync({ actor, domainId, access }) {
+      return write({ versioned: false, bump: false, request: { action: 'access.sync', domainId },
+        change(state, at) {
+          const record = managedDomain(state, domainId, { allowArchived: true });
+          record.accessSync = structuredClone(access);
+          if (actor) {
+            history(state, { event: 'access.synced', domainId, actor, at, ...access, errors: access.errors.slice(0, 10),
+              ...(access.errors.length ? { failed: access.errors.length } : {}) });
+          }
+          return {};
+        } });
     },
 
     async createDomain({ actor, operationId, expectedVersion, domain: input, plants: entries }) {
@@ -273,7 +312,7 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
       const plants = readPlantEntries(entries);
       return write({ operationId, expectedVersion, request: { action: 'domain.create', domain: input, plants: entries },
         change(state, at) {
-          if (staticDomains.has(domain.id) || state.domains.some(item => item.id === domain.id)) fail('DOMAIN_EXISTS');
+          if (staticDomains.has(domain.id) || state.domains.some(item => item.id === domain.id)) fail('CONTEXT_EXISTS');
           if (state.domains.length >= limits.domains) fail('LIMIT_EXCEEDED');
           const added = applyPlants(state, plants);
           checkPlants(state, domain.plants);
@@ -294,14 +333,14 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
           const record = managedDomain(state, domainId);
           const added = applyPlants(state, plants);
           checkPlants(state, changes.plants);
-          Object.assign(record, changes, { updatedBy: actor, updatedAt: at });
-          // Removing a scope value from the domain removes it from every grant; a grant left without values is dropped.
           const before = record.grants.length;
-          record.grants = record.grants.map(grant => ({ ...grant, plants: grant.plants.filter(plant => changes.plants.includes(plant)) }))
-            .filter(grant => grant.plants.length);
+          const grants = moveGrants(record, changes);
+          const accessChanged = fingerprintOf([record.scope, record.plants, record.grants])
+            !== fingerprintOf([changes.scope, changes.plants, grants]);
+          Object.assign(record, changes, { grants, updatedBy: actor, updatedAt: at });
           history(state, { event: 'domain.updated', domainId, actor, at, ...(added.length ? { plants: added } : {}),
             ...(before !== record.grants.length ? { droppedGrants: before - record.grants.length } : {}) });
-          return { domain: publicDomain(record) };
+          return { domain: publicDomain(record), accessChanged };
         } });
     },
 
@@ -345,6 +384,7 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
       return write({ operationId, expectedVersion, request: { action: 'source.attach', domainId, source: input },
         change(state, at) {
           const record = managedDomain(state, domainId);
+          if (source.scopeColumn && !record.scope) bad('source.scopeColumn needs a row-level dimension on the Context');
           if (record.sources.some(item => item.database === source.database)) fail('SOURCE_EXISTS');
           if (record.sources.length >= limits.sources) fail('LIMIT_EXCEEDED');
           const entry = { ...source, ...assessment, addedBy: actor, addedAt: at };
@@ -363,6 +403,7 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
           const entry = record.sources.find(item => item.database === database);
           if (!entry) fail('NOT_FOUND');
           delete entry.instructions;
+          delete entry.unscopedTables;
           Object.assign(entry, assessment);
           history(state, { event: 'source.checked', domainId, database, access: entry.access, actor, at });
           return { source: structuredClone(entry), domain: publicDomain(record) };

@@ -5,14 +5,14 @@ import { SageError, fail } from '../errors.mjs';
 import { statement, validateSql } from './sql.mjs';
 
 const scope = {
-  domainId: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/),
+  contextId: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/),
   plant: z.string().regex(/^[A-Z][A-Z0-9-]{0,31}$/)
 };
 const releaseId = z.string().regex(/^release-[a-f0-9]{64}$/);
 const operation = z.enum(['inventory', 'supply']);
 const toolErrors = {
   BAD_REQUEST: 'Use a SELECT statement from get_context.',
-  FORBIDDEN: 'The requested domain or plant is forbidden.',
+  FORBIDDEN: 'The requested Context or plant is forbidden.',
   NO_ACTIVE_RELEASE: 'No compatible release is published for this scope.',
   RELEASE_STALE: 'The published release changed. Call get_context again.',
   TOOL_UNAVAILABLE: 'The governed query failed.'
@@ -30,7 +30,7 @@ export function contextFor(manifest) {
   }
   const { domainId, releaseId, contentSha256, scope, tools, sources } = manifest;
   return {
-    domainId, releaseId, contentSha256, scope,
+    contextId: domainId, releaseId, contentSha256, scope,
     tools: tools.map(({ id, kind, operationId, revision }) => ({ id, kind, operationId, revision })),
     sources: sources.filter(source => source === inventory || source.id === supplyId)
       .map(({ id, binding }) => ({ id, binding })),
@@ -48,7 +48,7 @@ export function contextFor(manifest) {
 
 export function configureContext({ pin, authorize, t8, querySql, audit, extend = () => {} }) {
   async function getRelease(input) {
-    const { domainId, plant } = scopeSchema.parse({ domainId: input.domainId, plant: input.plant });
+    const { contextId: domainId, plant } = scopeSchema.parse({ contextId: input.contextId, plant: input.plant });
     const domain = authorize(domainId, plant);
     const manifest = await pin(domain);
     if (manifest?.kind !== 'product' || manifest.state !== 'effective' || manifest.domainId !== domainId
@@ -61,11 +61,11 @@ export function configureContext({ pin, authorize, t8, querySql, audit, extend =
     return async input => {
       try {
         const structuredContent = await callback(input);
-        audit({ action, domainId: input.domainId, plant: input.plant, releaseId: structuredContent.releaseId });
+        audit({ action, contextId: input.contextId, plant: input.plant, releaseId: structuredContent.releaseId });
         return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] };
       } catch (error) {
         const code = error instanceof SageError && Object.hasOwn(toolErrors, error.code) ? error.code : 'TOOL_UNAVAILABLE';
-        audit({ action, domainId: input.domainId, plant: input.plant, errorCode: code });
+        audit({ action, contextId: input.contextId, plant: input.plant, errorCode: code });
         return { isError: true, content: [{ type: 'text', text: toolErrors[code] }] };
       }
     };
@@ -103,11 +103,11 @@ export function configureContext({ pin, authorize, t8, querySql, audit, extend =
           ? { rows: await t8.queryInventory(context), source: manifest.sources[0].binding }
           : await t8.querySupply(context);
         if (!queryExecutionId) fail('TOOL_UNAVAILABLE');
-        return { ...data, operation, queryExecutionId, domainId: manifest.domainId, plant, releaseId: manifest.releaseId,
+        return { ...data, operation, queryExecutionId, contextId: manifest.domainId, plant, releaseId: manifest.releaseId,
           snapshotId: manifest.scope.snapshotId, dataAsOf: manifest.scope.dataAsOf };
       }));
 
-      // Semantic-model tools (list_domains, search_context, describe_table, execute_sql).
+      // Semantic-model tools (list_contexts, search_context, describe_table, execute_sql).
       extend(server);
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
       try {

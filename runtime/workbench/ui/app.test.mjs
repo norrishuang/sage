@@ -47,7 +47,7 @@ const browser = {
   history: { replaceState() {}, pushState() {} },
   fetch: async (path, options) => {
     requests.push([path, options.body && JSON.parse(options.body)]);
-    return Response.json(path === '/v1/me' ? { subject: 'planner-east', roles: ['planner'], domains, modules: ['playground', 'semantic'] } : replies.shift());
+    return Response.json(path === '/v1/me' ? { subject: 'planner-east', roles: ['planner'], contexts: domains, modules: ['playground', 'semantic'] } : replies.shift());
   }
 };
 for (const [name, value] of Object.entries(browser)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
@@ -62,7 +62,7 @@ async function until(check) {
 }
 async function ask(question, reply) {
   await until(() => main.all('form').length);
-  replies.push({ conversationId: 'c', requestId: 'r-' + question, domainId: 'replenishment', plant: 'EAST', view: 'published', ...reply });
+  replies.push({ conversationId: 'c', requestId: 'r-' + question, contextId: 'replenishment', plant: 'EAST', view: 'published', ...reply });
   main.all('textarea')[0].value = question;
   main.all('form')[0].listeners.submit({ preventDefault() {} });
   await until(() => main.textContent.includes('请求 ID r-' + question));
@@ -103,5 +103,5 @@ test('the Playground renders semantic results as text and keeps the legacy answe
   assert.match(legacy.textContent, /release-1/);
   assert.equal(requests.filter(([path]) => path === '/v1/ask').length, 3);
   // A planner may read metrics, but this deployment has no metrics backend.
-  assert.equal(roots['#navigation'].textContent, 'Playground');
+  assert.equal(roots['#navigation'].textContent, 'ContextPlayground系统设置');
 });

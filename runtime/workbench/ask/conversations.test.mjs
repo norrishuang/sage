@@ -107,6 +107,34 @@ test('a clarification survives storage as JSON and returns the catalog scope', (
   assert.deepEqual([chosen.scope.plant, chosen.question], ['SOUTH', '补货多少']);
 });
 
+test('a Context without a dimension resolves without a plant, whatever plant names the question holds', () => {
+  const finance = { id: 'finance', name: '财务', aliases: ['财务', '费用'], plants: [] };
+  const mixed = { ...catalog, domains: [...catalog.domains.map(domain => ({ plants: ['EAST', 'SOUTH'], ...domain })), finance] };
+  const grants = [{ role: 'planner', domainId: 'finance', plants: [] }, { role: 'planner', domainId: 'replenishment', plants: ['EAST'] }];
+  const ask = (question, turn = {}, { optionId, given = grants } = {}) => resolveAskScope({ catalog: mixed, grants: given, question, turn, optionId,
+    plantAccess: (list, id) => list.filter(({ domainId }) => domainId === id).flatMap(({ plants }) => plants),
+    matchScope: text => ({ domains: matching(mixed.domains, text), plants: matching(mixed.plants, text) }) });
+  const chosen = result => result.scope && [result.scope.domain.id, result.scope.plant];
+  assert.deepEqual(chosen(ask('费用多少')), ['finance', null]);
+  assert.deepEqual(chosen(ask('华南的费用多少')), ['finance', null]);
+  // Follow-ups stay in the Context, and other Contexts keep their checks.
+  const follow = { selected: 'finance/', semantic: { domainId: 'finance' } };
+  assert.deepEqual(chosen(ask('那华南呢？', follow)), ['finance', null]);
+  assert.deepEqual(chosen(ask('按月呢？', follow)), ['finance', null]);
+  assert.throws(() => ask('那华南呢？'), { code: 'FORBIDDEN' });
+  assert.throws(() => ask('华南补货多少'), { code: 'FORBIDDEN' });
+  assert.throws(() => ask('费用多少', {}, { given: grants.slice(1) }), { code: 'FORBIDDEN' });
+  assert.throws(() => ask('费用多少', {}, { given: [{ role: 'reviewer', domainId: 'finance', plants: [] }] }), { code: 'FORBIDDEN' });
+
+  const { scopes } = ask('补货和费用');
+  const options = JSON.parse(JSON.stringify(clarificationOptions(scopes, id => id)));
+  assert.deepEqual(options.map(({ contextId, plant, plantName }) => [contextId, plant, plantName]),
+    [['replenishment', 'EAST', 'EAST'], ['finance', null, null]]);
+  const pending = { question: '补货和费用', options };
+  assert.deepEqual(chosen(ask('财务', { pending }, { optionId: options[1].optionId })), ['finance', null]);
+  assert.deepEqual(chosen(ask('华东', { pending })), ['replenishment', 'EAST']);
+});
+
 test('the semantic summary is bounded and drops SQL of another revision', () => {
   let summary;
   for (const question of ['一', '二', '三', '四'.repeat(900)]) {

@@ -24,7 +24,8 @@ export function buildView({ state, staticCatalog, scopeCatalog, accessGroups }) 
   const managed = new Map();
   for (const domain of state.domains) {
     if (domain.archived || staticDomainIds.has(domain.id) || managed.has(domain.id)
-      || !domain.plants.length || !domain.plants.every(plant => plantIds.has(plant))) continue;
+      // A dimension needs values. Without one (scope: null) there are none, and grants cover the whole Context.
+      || Boolean(domain.scope) !== domain.plants.length > 0 || !domain.plants.every(plant => plantIds.has(plant))) continue;
     managed.set(domain.id, domain);
   }
   const domains = [...managed.values()].map(({ id, name, aliases = [], plants: scope, description }) => ({
@@ -35,8 +36,8 @@ export function buildView({ state, staticCatalog, scopeCatalog, accessGroups }) 
   const bySubject = new Map();
   for (const domain of managed.values()) {
     for (const { principal, role, plants: values } of domain.grants ?? []) {
-      if (!Object.hasOwn(rolePermissions, role) || !Array.isArray(values) || !values.length
-        || !values.every(value => domain.plants.includes(value))) continue;
+      if (!Object.hasOwn(rolePermissions, role) || !Array.isArray(values)
+        || Boolean(domain.scope) !== values.length > 0 || !values.every(value => domain.plants.includes(value))) continue;
       const grant = { role, domainId: domain.id, plants: [...new Set(values)] };
       const [index, key] = principal?.type === 'group' && groupIds.has(principal.id) ? [byGroup, principal.id]
         : principal?.type === 'subject' && typeof principal.id === 'string' && principal.id ? [bySubject, principal.id] : [];
@@ -60,8 +61,8 @@ export function buildView({ state, staticCatalog, scopeCatalog, accessGroups }) 
       if (!domain?.sources?.length) return undefined;
       return { sources: domain.sources.map(({ database, include, exclude, scopeColumn, access }) => ({ database,
         ...(include?.length ? { include } : {}), ...(exclude?.length ? { exclude } : {}),
-        ...(scopeColumn ? { scopeColumn } : {}), access })),
-      scopes: [{ id: domain.scope.id, label: domain.scope.label }] };
+        ...(scopeColumn && domain.scope ? { scopeColumn } : {}), access })),
+      scopes: domain.scope ? [{ id: domain.scope.id, label: domain.scope.label }] : [] };
     }
   };
 }

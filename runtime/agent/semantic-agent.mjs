@@ -1,4 +1,4 @@
-// Answers one question from the approved semantic model of a domain:
+// Answers one question from the approved semantic model of a Context:
 // search_context -> SQL from the Workbench model relay -> execute_sql, with repair -> answer.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -149,20 +149,22 @@ function checkPrevious(previous) {
   return { questions, ...(sql ? { sql, rowCount } : {}) };
 }
 
-function checkRequest({ domainId, question, focus = {}, previous, useModel, scopeNames = {} }) {
-  verify(typeof domainId === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(domainId)
+function checkRequest({ contextId, question, focus = {}, previous, useModel, scopeNames = {}, target }) {
+  verify(typeof contextId === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(contextId)
     && typeof question === 'string' && question.trim() && question.length <= maxQuestionChars
     && typeof useModel === 'boolean' && isObject(focus)
     && Object.values(focus).every(values => Array.isArray(values) && values.length && values.every(value => typeof value === 'string')),
   'SEMANTIC_REQUEST');
   verify(isObject(scopeNames) && Object.keys(scopeNames).length <= 50 && Object.entries(scopeNames)
     .every(([id, name]) => /^[A-Z][A-Z0-9-]{0,31}$/.test(id) && typeof name === 'string' && name.length <= 100), 'SEMANTIC_REQUEST');
+  // Editors can ask about the draft revision. The Workbench checks that right on every tool and relay call.
+  verify(target === undefined || target === 'draft', 'SEMANTIC_REQUEST');
   // Only the model can interpret a follow-up. Without it, each question stands alone.
-  return { domainId, question, focus, useModel, scopeNames, previous: useModel ? checkPrevious(previous) : undefined };
+  return { contextId, question, focus, useModel, scopeNames, revisionOf: target ? { target } : {}, previous: useModel ? checkPrevious(previous) : undefined };
 }
 
 export async function runSemanticAgent(payload, authorization, { url = endpoint, fetchImpl = clientFetch, now = Date.now } = {}) {
-  const { domainId, question, focus, useModel, previous, scopeNames } = checkRequest(payload);
+  const { contextId, question, focus, useModel, previous, scopeNames, revisionOf } = checkRequest(payload);
   verify(url?.protocol === 'https:' && url.pathname === '/mcp', 'MCP_CONFIGURATION');
   verify(typeof authorization === 'string' && /^Bearer [A-Za-z0-9_.-]{1,8192}$/i.test(authorization), 'MCP_AUTH');
   const deadline = now() + turnMs;
@@ -175,7 +177,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     const target = new URL('/internal/model/semantic-' + action, url);
     target.port = '8443';
     const response = await fetchImpl(target, { method: 'POST', redirect: 'error',
-      headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(within(timeoutMs)) });
+      headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ ...body, ...revisionOf }), signal: AbortSignal.timeout(within(timeoutMs)) });
     if ([404, 429].includes(response.status)) {
       await response.body?.cancel();
       return response.status === 429 ? { rateLimited: true } : null;
@@ -190,12 +192,12 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     await client.connect(transport, { timeout: within(15_000) });
     // A follow-up rarely repeats the business terms, so the earlier questions help to find its tables.
     const search = [question, ...(previous?.questions ?? []).toReversed()].join('\n').slice(0, maxQuestionChars);
-    const found = await client.callTool({ name: 'search_context', arguments: { domainId, question: search } }, undefined, { timeout: within(20_000) });
+    const found = await client.callTool({ name: 'search_context', arguments: { contextId, question: search, ...revisionOf } }, undefined, { timeout: within(20_000) });
     const context = found.structuredContent;
     const refuse = (errorCode, revision) => failedTurn({ protocol: 'mcp', revision,
       sqlProvider: useModel ? 'deepseek' : 'verified-query', attempts: 0 }, { errorCode });
     if (found.isError && accessErrors.includes(context?.error?.code)) return refuse(context.error.code, null);
-    verify(!found.isError && context?.domainId === domainId && /^[a-f0-9]{64}$/.test(context.revision), 'MCP_CONTEXT');
+    verify(!found.isError && context?.contextId === contextId && /^[a-f0-9]{64}$/.test(context.revision), 'MCP_CONTEXT');
     const { revision } = context;
     // The selected scope can come from a grant that the caller's data role does not cover.
     if (Object.entries(focus).some(([scope, values]) => Object.hasOwn(context.allowedScopeValues ?? {}, scope)
@@ -203,7 +205,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
 
     // Returns { result } or { error } for errors the model can repair or the user must see. Everything else throws.
     async function execute(sql) {
-      const response = await client.callTool({ name: 'execute_sql', arguments: { domainId, sql, revision } }, undefined,
+      const response = await client.callTool({ name: 'execute_sql', arguments: { contextId, sql, revision, ...revisionOf } }, undefined,
         { timeout: within(45_000) });
       const value = response.structuredContent;
       if (response.isError) {
@@ -211,7 +213,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
         verify(/^SQL_[A-Z_]{1,40}$/.test(error?.code) || accessErrors.includes(error?.code), error?.code === 'RELEASE_STALE' ? 'MCP_RELEASE' : 'MCP_QUERY');
         return { error };
       }
-      verify(value?.domainId === domainId && value.revision === revision && Array.isArray(value.columns) && Array.isArray(value.rows)
+      verify(value?.contextId === contextId && value.revision === revision && Array.isArray(value.columns) && Array.isArray(value.rows)
         && isObject(value.check) && Array.isArray(value.check.tables)
         && /^[a-f0-9-]{36}$/.test(value.queryExecutionId), 'MCP_QUERY');
       const error = outsideFocus(value.check, focus);
@@ -231,7 +233,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
 
     while (!result && attempts < maxAttempts) {
       if (sqlProvider === 'deepseek') {
-        const generated = await relay('sql', { domainId, question, focus, revision, previousAttempts,
+        const generated = await relay('sql', { contextId, question, focus, revision, previousAttempts,
           ...(previous ? { previous } : {}) }, 32_000);
         if (generated?.rateLimited) {
           errorCode = 'RATE_LIMITED';
@@ -289,7 +291,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     let answer;
     if (answerWithModel && !empty && deadline - now() > answerReserveMs) {
       const sent = capRows(result.rows, answerRows, answerRowBytes);
-      const written = sent.length ? await relay('answer', { domainId, question, revision, columns, rows: sent, sql,
+      const written = sent.length ? await relay('answer', { contextId, question, revision, columns, rows: sent, sql,
         truncated: result.truncated || sent.length < result.rows.length }, 22_000).catch(() => null) : null;
       if (typeof written?.answer === 'string' && written.answer.trim()) ({ answer } = written);
     }

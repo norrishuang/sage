@@ -1,36 +1,52 @@
 export const modules = {
+  contexts: { label: 'Context', icon: 'spark', roles: [] },
   playground: { label: 'Playground', icon: 'chat', roles: ['planner', 'editor', 'admin'] },
+  settings: { label: '系统设置', icon: 'settings', roles: [] },
+  // Reading the semantic model of a Context: its documents, model, ontology and releases tabs.
+  semantic: { label: '语义模型', roles: ['editor', 'reviewer', 'quality_owner', 'admin'] },
   sources: { label: '数据源', icon: 'database', roles: ['data_owner', 'editor', 'quality_owner', 'admin'] },
   ontologies: { label: '本体', icon: 'network', roles: ['editor', 'reviewer', 'quality_owner', 'admin'] },
-  semantic: { label: '语义模型', icon: 'spark', roles: ['editor', 'reviewer', 'quality_owner', 'admin'] },
   metrics: { label: '指标', icon: 'chart', roles: ['planner', 'editor', 'metric_owner', 'admin'] },
   validation: { label: '校验', icon: 'check', roles: ['editor', 'reviewer', 'publisher', 'quality_owner', 'admin'] },
   releases: { label: '发布', icon: 'layers', roles: ['editor', 'reviewer', 'publisher', 'quality_owner', 'admin'] },
-  preview: { label: '草稿预览', roles: ['editor', 'admin'] },
-  admin: { label: '管理', icon: 'settings', roles: [] }
+  preview: { label: '草稿预览', roles: ['editor', 'admin'] }
 };
 
-// The T4-T8 replenishment pipeline. Lightweight deployments have no backend for these pages.
+// The T4-T8 replenishment pipeline, under /advanced. Lightweight deployments have no backend for these pages.
 export const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
-export const adminTabs = { domains: '业务域', sources: '数据源', grants: '授权', history: '变更记录' };
 
-const moduleRoute = /^\/(playground|sources|ontologies|semantic|metrics|validation|releases)\/?$/;
+// admin: needs catalog.admin. module: needs a role of that module on the Context, and its backend.
+export const contextTabs = {
+  overview: { label: '概览' },
+  sources: { label: '数据源', admin: true },
+  documents: { label: '文档', module: 'semantic' },
+  model: { label: '语义模型', module: 'semantic' },
+  ontology: { label: '本体', module: 'semantic' },
+  releases: { label: '发布', module: 'semantic' },
+  access: { label: '访问控制', admin: true },
+  ask: { label: '试问', module: 'playground' },
+  settings: { label: '设置', admin: true }
+};
+
+const topRoute = /^\/(contexts|playground|settings)\/?$/;
+const contextRoute = /^\/contexts\/([a-z0-9][a-z0-9-]{0,63})(?:\/(sources|documents|model|ontology|releases|access|ask|settings))?\/?$/;
+const moduleRoute = /^\/(sources|ontologies|metrics|validation|releases)\/?$/;
 const detailRoute = /^\/(sources|ontologies|validation|releases)\/([a-z0-9.-]{1,128})\/?$/;
 const metricRoute = /^\/metrics\/([a-z0-9][a-z0-9._-]{0,127})\/?$/;
 const managedRoute = /^\/sources\/(glue|sop)\/([a-z0-9][a-z0-9.-]{0,63})(?:\/revisions\/([1-9]\d{0,15}))?\/?$/;
 const previewRoute = /^\/releases\/([a-z0-9.-]{1,128})\/preview\/?$/;
 const ontologyWorkspaceRoute = /^\/ontologies\/workspaces\/([A-Z][A-Z0-9_-]{0,31})(?:\/(editor|history)|\/artifacts\/([a-f0-9]{64}))?\/?$/;
-const adminRoute = /^\/admin(?:\/(domains|sources|grants|history))?\/?$/;
-const legacy = new Map(Object.entries({
-  playground: 'playground', serve: 'playground', source: 'sources', sources: 'sources',
-  artifacts: 'ontologies', ontology: 'ontologies', ontologies: 'ontologies',
-  metrics: 'metrics', validation: 'validation', release: 'releases', releases: 'releases'
-}));
 
 export function parseRoute(pathname) {
   if (pathname === '/') return { module: 'home' };
-  const admin = adminRoute.exec(pathname);
-  if (admin) return { module: 'admin', tab: admin[1] ?? 'domains' };
+  const top = topRoute.exec(pathname);
+  if (top) return { module: top[1] };
+  const context = contextRoute.exec(pathname);
+  if (context) return { module: 'contexts', id: context[1], tab: context[2] ?? 'overview' };
+  return pathname.startsWith('/advanced/') ? parseLegacyRoute(pathname.slice('/advanced'.length)) : null;
+}
+
+function parseLegacyRoute(pathname) {
   const moduleMatch = moduleRoute.exec(pathname);
   if (moduleMatch) return { module: moduleMatch[1] };
   const metric = metricRoute.exec(pathname);
@@ -48,62 +64,59 @@ export function parseRoute(pathname) {
   return null;
 }
 
-export function legacyPath(hash) {
-  const module = legacy.get(hash.replace(/^#\/?/, '').replace(/\/$/, ''));
-  return module ? '/' + module : null;
-}
-
-export function allowedDomains(domains, module) {
+export function allowedDomains(contexts, module) {
   // The server lists the modules it has a backend for. Older responses have no list.
-  return domains.filter(domain => (domain.modules?.includes(module) ?? true) &&
-    domain.grants.some(grant => modules[module].roles.includes(grant.role) && grant.plants.length));
+  return contexts.filter(context => (context.modules?.includes(module) ?? true) &&
+    context.grants.some(grant => modules[module].roles.includes(grant.role)));
 }
 
-// Without capabilities (older servers) every module keeps its place.
 export function moduleEnabled(capabilities, module) {
-  if (module === 'admin') return capabilities?.catalogAdmin === true;
-  return !(legacyModules.includes(module) && capabilities?.legacyModules === false);
+  return !legacyModules.includes(module) || capabilities?.legacyModules === true;
 }
 
-export function homeModule(domains, capabilities) {
-  return ['playground', 'releases', 'sources', 'ontologies', 'metrics', 'validation', 'semantic']
-    .find(module => moduleEnabled(capabilities, module) && allowedDomains(domains, module).length)
-    ?? (moduleEnabled(capabilities, 'admin') ? 'admin' : undefined);
+// Everyone with a Context starts at the list. Catalog administrators start there to create the first one.
+export function homeModule(contexts, capabilities) {
+  return contexts.length || capabilities?.catalogAdmin === true ? 'contexts' : undefined;
 }
 
-// The modules shown in the sidebar. Advanced deployments group the replenishment pipeline under its own heading.
-export function navigation(domains, capabilities) {
-  const shown = module => moduleEnabled(capabilities, module) &&
-    (module === 'admin' || allowedDomains(domains, module).length > 0);
+// The modules shown in the sidebar. Advanced deployments also have the replenishment pipeline under its own heading.
+export function navigation(contexts, capabilities) {
+  const allowed = module => allowedDomains(contexts, module).length > 0;
   return {
-    core: ['playground', 'semantic', 'admin'].filter(shown),
-    legacy: legacyModules.filter(module => module !== 'preview' && shown(module)),
-    grouped: Boolean(capabilities) && capabilities.legacyModules !== false
+    core: [homeModule(contexts, capabilities), allowed('playground') && 'playground', 'settings'].filter(Boolean),
+    legacy: legacyModules.filter(module => module !== 'preview' && moduleEnabled(capabilities, module) && allowed(module))
   };
 }
 
-export function adminPath(tab, domain) {
-  const path = '/admin' + (tab && tab !== 'domains' ? '/' + tab : '');
-  return domain ? path + '?' + new URLSearchParams({ domain }) : path;
+// member is the Context as /v1/me lists it, with the grants of this identity. A catalog administrator may have none.
+export function tabAllowed(tab, member, capabilities) {
+  const { admin, module } = contextTabs[tab];
+  if (admin) return capabilities?.catalogAdmin === true;
+  return !module || Boolean(member && allowedDomains([member], module).length);
 }
 
-export function pagePath(module, id, domain) {
-  const path = module === 'preview' ? '/releases/' + encodeURIComponent(id) + '/preview'
-    : '/' + module + (id ? '/' + encodeURIComponent(id) : '');
-  return domain ? path + '?' + new URLSearchParams({ domain }) : path;
+export function contextPath(id, tab = 'overview', params) {
+  const path = '/contexts/' + encodeURIComponent(id) + (tab === 'overview' ? '' : '/' + tab);
+  return params ? path + '?' + new URLSearchParams(params) : path;
 }
 
-export function managedPath(kind, id, domain, revision) {
-  const path = '/sources/' + kind + '/' + encodeURIComponent(id) +
-    (revision ? '/revisions/' + encodeURIComponent(revision) : '');
-  return path + '?' + new URLSearchParams({ domain });
+const advanced = (path, context) => '/advanced/' + path + (context ? '?' + new URLSearchParams({ context }) : '');
+
+export function pagePath(module, id, context) {
+  if (module === 'preview') return advanced('releases/' + encodeURIComponent(id) + '/preview', context);
+  if (legacyModules.includes(module)) return advanced(module + (id ? '/' + encodeURIComponent(id) : ''), context);
+  return '/' + module + (context ? '?' + new URLSearchParams({ context }) : '');
 }
 
-export function ontologyPath(domain, plant, view = '') {
-  return '/ontologies/workspaces/' + encodeURIComponent(plant) + (view ? '/' + view : '') +
-    '?' + new URLSearchParams({ domain });
+export function managedPath(kind, id, context, revision) {
+  return advanced('sources/' + kind + '/' + encodeURIComponent(id) +
+    (revision ? '/revisions/' + encodeURIComponent(revision) : ''), context);
 }
 
-export function semanticPath(domain, revision) {
-  return '/semantic?' + new URLSearchParams({ domain, ...(revision ? { revision } : {}) });
+export function ontologyPath(context, plant, view = '') {
+  return advanced('ontologies/workspaces/' + encodeURIComponent(plant) + (view ? '/' + view : ''), context);
+}
+
+export function semanticPath(context, revision) {
+  return contextPath(context, 'model', revision ? { revision } : undefined);
 }

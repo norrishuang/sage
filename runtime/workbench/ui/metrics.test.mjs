@@ -4,17 +4,16 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { proxy, queryBi } from '../test-support/workbench-proxy.mjs';
 import { compareTotals } from './metrics.mjs';
-import { allowedDomains, homeModule, parseRoute } from './routes.mjs';
+import { allowedDomains, parseRoute } from './routes.mjs';
 
-const query = '/v1/domains/replenishment/metrics/query';
+const query = '/v1/contexts/replenishment/metrics/query';
 
 test('T7 deep links recognize metric identifiers and use metric-owner grants', () => {
-  assert.deepEqual(parseRoute('/metrics/inventory.shortage_units'), { module: 'metrics', id: 'inventory.shortage_units' });
-  assert.deepEqual(parseRoute('/metrics/cube-replenishment-summary'), { module: 'metrics', id: 'cube-replenishment-summary' });
-  assert.equal(parseRoute('/sources/inventory.shortage_units'), null);
+  assert.deepEqual(parseRoute('/advanced/metrics/inventory.shortage_units'), { module: 'metrics', id: 'inventory.shortage_units' });
+  assert.deepEqual(parseRoute('/advanced/metrics/cube-replenishment-summary'), { module: 'metrics', id: 'cube-replenishment-summary' });
+  assert.equal(parseRoute('/advanced/sources/inventory.shortage_units'), null);
   const domains = [{ id: 'replenishment', grants: [{ role: 'metric_owner', plants: ['EAST'] }] }];
   assert.deepEqual(allowedDomains(domains, 'metrics'), domains);
-  assert.equal(homeModule(domains), 'metrics');
   assert.deepEqual(allowedDomains(domains, 'releases'), []);
 });
 
@@ -75,7 +74,7 @@ test('T7 loopback launcher allows read queries and constrains draft queries', as
   assert.deepEqual(calls, [query, draft]);
 });
 
-test('BI uses the same published domain endpoint and keeps zero numeric', async t => {
+test('BI uses the same published Context endpoint and keeps zero numeric', async t => {
   const requestId = '3f091a18-4e3f-4dab-bfb9-cecfede4e71e';
   const body = { requestId, view: 'published', status: 'answered', rows: [{ component: 'B', shortageUnits: 0 }] };
   const input = { plant: 'EAST', groupBy: 'component', component: 'B' };

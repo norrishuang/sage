@@ -2,14 +2,15 @@
 // resolve every relative import from each image entry point against the files the Dockerfile copies.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tracked = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: root, encoding: 'utf8' })
-  .split('\n').filter(file => file && !file.includes('node_modules/'));
+  // Files deleted in the working tree but not yet staged are still listed by git.
+  .split('\n').filter(file => file && !file.includes('node_modules/') && existsSync(root + file));
 const trackedSet = new Set(tracked);
 const excluded = file => /\.test\.mjs$|\/test-support\//.test(file);
 const staticImport = /(?:^|\n)\s*(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|(?:^|\n)\s*import\s*['"](\.{1,2}\/[^'"]+)['"]/g;

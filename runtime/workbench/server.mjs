@@ -3,10 +3,11 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { createDataAccess } from './authz/data-access.mjs';
-import { configureIdentity, permits, readAccessGroups } from './authz/identity.mjs';
+import { configureIdentity, permits, permitted, readAccessGroups } from './authz/identity.mjs';
 import { createRateLimiter, readRateLimits } from './authz/rate-limit.mjs';
 import { fixtureMetadata, loadRegistry, queryFixture } from './release/registry.mjs';
 import { fail, SageError } from './errors.mjs';
+import { publicNames } from './public-names.mjs';
 import { configureSources } from './sources/service.mjs';
 import { configureOntology } from './ontology/service.mjs';
 import { configureValidation } from './validation/service.mjs';
@@ -22,8 +23,10 @@ import { createDynamoConversationStore } from './ask/dynamo-conversations.mjs';
 import { clarificationOptions, conversationStore, resolveAskScope, runAskTurn, scopeKey, semanticPrevious,
   semanticSummary } from './ask/turn.mjs';
 import { configureSemantic, semanticFields } from './semantic/service.mjs';
+import { createTrials } from './semantic/trial.mjs';
 import { semanticDefaults } from './semantic/defaults.mjs';
 import { withDemoModel } from './semantic/demo.mjs';
+import { createScopedSql } from './mcp/scoped-sql.mjs';
 import { createSemanticTools } from './mcp/semantic-tools.mjs';
 import { serveUi } from './ui/static.mjs';
 import { adminAllowed, configureAdmin, documentBodyLimit, matchAdminRoute, matchDocumentRoute } from './admin/routes.mjs';
@@ -53,27 +56,42 @@ const messages = {
   RELEASE_STALE: [409, '候选制品、数据或证据已变化，请重新准备并提交审核。'],
   RECONCILIATION_FAILED: [409, 'Cube 汇总与 Ontop 明细未能在同一快照对账。'],
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
-  SCAN_BUSY: [409, '该业务域已有扫描正在运行，请稍后查询。'],
+  SCAN_BUSY: [409, '该 Context 已有扫描正在运行，请稍后查询。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
+  ONTOLOGY_INVALID: [422, '本体文件或映射无法解析，请按 details 修改后重试。'],
+  ONTOLOGY_FORMAT_UNSUPPORTED: [422, '目前只支持导入 Turtle（.ttl）格式的本体，请转换后重试。'],
   ACCESS_SYNC_FAILED: [409, 'Lake Formation 权限同步未完成，修订未批准。请按 details 处理后重新批准。'],
+  NO_DRAFT: [409, '该 Context 尚无草稿修订。'],
+  DRAFT_RESTRICTED: [409, '草稿中的表都无法确认行级权限或不在已挂载的数据源中，暂时不能试问。'],
+  SQL_REJECTED: [422, '只接受一条只读 SELECT 语句，且不能包含注释。'],
+  SQL_INVALID: [422, 'Athena 无法编译该语句，请按 details 修改。'],
+  SQL_TABLE_FORBIDDEN: [422, '语句读取了此修订之外的表，或行级权限尚未确认的新表。'],
+  SQL_SCOPE_REQUIRED: [422, '受控表须按当前身份允许的维度取值过滤。'],
+  SQL_PLAN_INVALID: [422, '无法核对该语句读取的数据，请简化后重试。'],
+  SQL_TIMEOUT: [422, '查询超过时间限制，请缩小范围或先聚合。'],
+  SQL_SCAN_LIMIT: [422, '查询超过扫描上限，请过滤分区或先聚合。'],
+  SQL_FAILED: [422, 'Athena 执行该语句失败，请按 details 检查。'],
+  ACCESS_AMBIGUOUS: [403, '当前身份属于多个对该 Context 有权限的访问组，请联系管理员。'],
+  ACCESS_UNAVAILABLE: [503, '暂时无法取得当前身份的数据角色，请稍后重试。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   RATE_LIMITED: [429, '请求过于频繁，请稍后重试。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
   IDENTITY_UNAVAILABLE: [503, '当前无法验证登录身份，请稍后重试。'],
   METRICS_SOURCE_UNAVAILABLE: [503, '指标绑定的登记数据源当前不可读。'],
   TOOL_UNAVAILABLE: [503, '当前无法读取业务数据，请稍后重试。'],
-  DOMAIN_EXISTS: [409, '业务域编号已存在，请换一个编号。'],
-  DOMAIN_STATIC: [409, '该业务域由部署配置定义，只能查看，不能在工作台修改。'],
-  DOMAIN_ARCHIVED: [409, '该业务域已归档，不能再修改。'],
-  PLANT_EXISTS: [409, '该范围取值已由部署配置定义，不能重新定义。'],
-  SOURCE_EXISTS: [409, '该数据库已接入此业务域。'],
+  CONTEXT_EXISTS: [409, 'Context 编号已存在，请换一个编号。'],
+  CONTEXT_STATIC: [409, '该 Context 由部署配置定义，只能查看，不能在工作台修改。'],
+  CONTEXT_ARCHIVED: [409, '该 Context 已归档，不能再修改。'],
+  PLANT_EXISTS: [409, '该维度取值已由部署配置定义，不能重新定义。'],
+  SOURCE_EXISTS: [409, '该数据库已接入此 Context。'],
   SOURCE_ACCESS_REQUIRED: [409, 'Workbench 角色尚无该数据库的 Lake Formation 权限，请按 details 授权后重新检查。'],
   ADMIN_INPUT_INVALID: [422, '管理输入未通过校验，请按 details 修改后重试。'],
   DOCUMENT_TOO_LARGE: [413, '文档超过 256 KB 的大小限制。'],
   GLUE_UNAVAILABLE: [503, '当前无法读取 Glue 数据目录或 Lake Formation 权限，请稍后重试。'],
   INTERNAL_ERROR: [500, '请求未能完成。']
 };
-const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID'];
+const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ONTOLOGY_INVALID', 'ONTOLOGY_FORMAT_UNSUPPORTED', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID',
+  'ACCESS_AMBIGUOUS', ...Object.keys(messages).filter(code => code.startsWith('SQL_'))];
 // The T4-T8 replenishment pipeline. A lightweight deployment hides these modules and their routes.
 const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
 
@@ -85,7 +103,7 @@ class ApiError extends Error {
 }
 
 const reject = code => { throw new ApiError(code); };
-const scopeSelectors = ['candidateId', 'releaseId', 'revision', 'plant', 'factory', 'domain', 'domainId', 'roles'];
+const scopeSelectors = ['candidateId', 'releaseId', 'revision', 'plant', 'factory', 'context', 'contextId', 'roles'];
 const route = (method, tail, permission, action = permission) => ({ method, tail, permission, action });
 const t5Fields = {
   list: null, workspace: null, diff: null, history: null, artifact: null,
@@ -107,15 +125,29 @@ const t5Routes = [
   .replace(':digest', '([a-f0-9]{64})') + '$') }));
 const semanticRoutes = [
   route('GET', 'semantic', 'ontologies.read', 'semantic.state'),
+  route('GET', 'semantic/revisions', 'ontologies.read', 'semantic.revisions'),
+  route('GET', 'semantic/diff', 'ontologies.read', 'semantic.diff'),
   route('GET', 'semantic/revisions/:revision', 'ontologies.read', 'semantic.revision'),
+  route('GET', 'semantic/revisions/:revision/ontology[.]ttl', 'ontologies.read', 'semantic.ontology.export'),
+  route('POST', 'semantic/ontology/import', 'ontologies.write', 'semantic.ontology.import'),
   route('GET', 'semantic/scans/:scan', 'ontologies.read', 'semantic.scan.detail'),
   route('POST', 'semantic/scans', 'ontologies.write', 'semantic.scan'),
   route('PUT', 'semantic/draft', 'ontologies.write', 'semantic.draft'),
   route('POST', 'semantic/draft/adopt', 'ontologies.write', 'semantic.adopt'),
   route('POST', 'semantic/draft/submit', 'candidates.submit', 'semantic.submit'),
-  route('POST', 'semantic/reviews', 'candidates.review', 'semantic.review')
+  route('POST', 'semantic/reviews', 'candidates.review', 'semantic.review'),
+  route('POST', 'semantic/trial', 'ontologies.write', 'semantic.trial'),
+  route('GET', 'semantic/trials', 'ontologies.read', 'semantic.trials')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
   .replace(':scan', '([a-f0-9-]{36})') + '$') }));
+// The only API path that takes a query string: from (optional) and to, each one revision given once.
+const diffPath = /^\/v1\/contexts\/[a-z0-9.-]+\/semantic\/diff$/;
+function readDiffQuery(params) {
+  const names = [...params.keys()];
+  if (!names.includes('to') || new Set(names).size !== names.length
+    || !names.every(name => ['from', 'to'].includes(name) && /^[a-f0-9]{64}$/.test(params.get(name)))) reject('BAD_REQUEST');
+  return { from: params.get('from') ?? undefined, to: params.get('to') };
+}
 const maintenance = [
   route('POST', 'preview', 'preview'),
   route('GET', 'manifest', 'manifest'),
@@ -215,7 +247,7 @@ function displayScopes(grants, catalog) {
     if (scoped.length === 0) return [];
     const plants = [...new Set(scoped.flatMap(grant => grant.plants))];
     const askPlants = plantAccess(scoped, domain.id, 'ask');
-    return [{ id: domain.id, name: domain.name, plants, roles: [...new Set(scoped.map(grant => grant.role))],
+    return [{ id: domain.id, name: domain.name, description: domain.description ?? null, plants, roles: [...new Set(scoped.map(grant => grant.role))],
       grants: scoped.map(({ role, plants: allowed }) => ({ role, plants: allowed })),
       exampleQuestions: askPlants.length ? domain.exampleQuestions.filter(question =>
         matching(catalog.plants, question).every(({ id }) => askPlants.includes(id))) : [] }];
@@ -286,9 +318,10 @@ function guardManifest(manifest, domainId, plants, missingCode) {
   return manifest;
 }
 
-export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
+export function createApp({ env = process.env, audit: writeAudit = record => console.log(JSON.stringify(record)),
   registry = loadRegistry({ production: env.SAGE_PRODUCTION === 'true', domains: env.SAGE_DOMAINS_JSON }), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
   t8Dependencies, t9Dependencies, semanticDependencies, accessDependencies, stateDependencies, adminDependencies } = {}) {
+  const audit = record => writeAudit(publicNames(record));
   const t9Mode = env.SAGE_T9_MODE;
   if (t9Mode !== undefined && !['candidate', 'active'].includes(t9Mode)) throw new Error('Invalid T9 mode');
   const agent = t9Mode && (t9Dependencies?.agent ?? configureAgentCore(env));
@@ -310,6 +343,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   let semanticService;
   const admin = configureAdmin({ env, registry, accessGroups: groups, dependencies: adminDependencies,
     staticSemantic: domainId => semanticService?.config(domainId),
+    syncAccess: async domainId => await semanticService?.syncAccess(domainId) ?? null,
     onError: () => audit({ event: 'sage.admin.catalog', outcome: 'unavailable' }) });
   const t4 = configureSources(env, catalog, t4Dependencies);
   const t5 = configureOntology(env, catalog, t4, t5Dependencies);
@@ -331,7 +365,11 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
     },
     ...(admin.documents ? { documents: domainId => admin.documents.modelDocuments(domainId) } : {}),
     // Lake Formation sync must not revoke access because of a stale managed catalog, so it reads the catalog now.
-    ...(admin.effective.managed ? { accessGroups: async () => (await admin.effective.get({ fresh: true })).groups } : {}),
+    ...(admin.effective.managed ? { accessGroups: async () => (await admin.effective.get({ fresh: true })).groups,
+      contexts: async () => (await admin.effective.get({ fresh: true })).catalog.domains.map(({ id }) => id),
+      recordAccess: async (domainId, access) => {
+        if (!catalog.domains.some(({ id }) => id === domainId)) await admin.store.recordAccessSync({ domainId, access });
+      } } : {}),
     ...semanticAdapters });
   const semantic = env.SAGE_DEMO_SEMANTIC_JSON
     ? withDemoModel(semanticService, { json: env.SAGE_DEMO_SEMANTIC_JSON, catalog, audit, now: state.now }) : semanticService;
@@ -339,6 +377,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
   const semanticTools = semantic && semanticAdapters.retrieval && createSemanticTools({ semantic, catalog, dataAccess,
     retrieval: semanticAdapters.retrieval,
     executor: semanticAdapters.executor, limitSql: (identity, record) => limit('sqlPerMinute', identity, record), audit: event => audit({ event: 'sage.context.tool', ...event }) });
+  const trials = semantic && createTrials({ semantic, scopedSql: createScopedSql({ executor: semanticAdapters.executor, dataAccess }),
+    limitSql: (identity, record) => limit('sqlPerMinute', identity, record) });
   // Semantic turns reach the tools through Context MCP, so the legacy flow stays in place without it.
   const semanticAsk = Boolean(mcpOrigin && semanticTools);
   const semanticRelay = semanticAsk && createSemanticRelay({ semantic, retrieval: semanticAdapters.retrieval,
@@ -365,6 +405,8 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
     const matchScope = question => ({
       domains: matching(view.scopeCatalog.domains, question), plants: matching(view.scopeCatalog.plants, question)
     });
+    // A fixed Context answers every question, whichever Contexts the question names. Plants are still recognised.
+    const matcherFor = domain => domain ? question => ({ domains: [domain], plants: matchScope(question).plants }) : matchScope;
     const plantName = id => catalog.plants.find(plant => plant.id === id).name;
     let status = 200;
     let body;
@@ -402,27 +444,38 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (auth.status === 'unavailable') reject('IDENTITY_UNAVAILABLE');
       if (auth.status !== 'authenticated') reject('UNAUTHENTICATED');
       view = await admin.effective.get();
+      // Another Workbench task may have just created this Context or changed its grants. When the request names a
+      // Context that the cached view does not know or does not grant to this identity, read the catalog once more
+      // before deciding, so a recent change is not refused. This can only add what the store already holds.
+      const named = /^\/v1\/(?:admin\/)?contexts\/([a-z][a-z0-9-]{0,63})(?:\/|$)/.exec(url.pathname)?.[1];
+      if (named && admin.effective.managed && (!view.catalog.domains.some(({ id }) => id === named)
+        || ![...auth.identity.grants, ...view.grantsFor(auth.identity)].some(grant => grant.domainId === named))) {
+        view = await admin.effective.get({ fresh: true }).catch(() => view);
+      }
       catalog = view.catalog;
       if (view.status !== 'static') trace.catalog = { version: view.version, status: view.status };
       const staticGrants = auth.identity.grants;
       auth.identity = { ...auth.identity, grants: [...staticGrants, ...view.grantsFor(auth.identity)] };
       const { issuer, subject, grants, accessGroups } = auth.identity;
       trace.actor = { issuer, subject };
-      if (url.search) reject('BAD_REQUEST');
+      if (url.search && !(req.method === 'GET' && diffPath.test(pathname))) reject('BAD_REQUEST');
       const semanticRelayAction = /^\/internal\/model\/semantic-(sql|answer)$/.exec(pathname)?.[1];
       if (mcpOrigin && semanticRelayAction) {
         trace.action = 'model.semantic-' + semanticRelayAction;
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         if (req.method !== 'POST' || !semanticRelay) reject('NOT_FOUND');
         // Relay calls come only from AgentCore within a /v1/ask turn, which is already counted.
-        const input = await readQuestion(req, ['domainId', 'question', 'revision', ...(semanticRelayAction === 'sql'
+        const input = await readQuestion(req, ['contextId', 'question', 'revision', 'target', ...(semanticRelayAction === 'sql'
           ? ['focus', 'previous', 'previousAttempts'] : ['columns', 'rows', 'sql', 'truncated'])], 160 * 1024);
-        const { domainId, revision } = input;
+        const { contextId: domainId, revision } = input;
         if (typeof domainId !== 'string' || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) reject('BAD_REQUEST');
+        if (![undefined, 'approved', 'draft'].includes(input.target)) reject('BAD_REQUEST');
         const allowed = plantAccess(grants, domainId, 'ask');
-        if (!catalog.domains.some(({ id }) => id === domainId) || !allowed.length) reject('FORBIDDEN');
-        Object.assign(trace, { domainId, policyDecision: 'allowed', model: { revision } });
-        return semanticRelay[semanticRelayAction]({ ...input, allowed }, trace.model);
+        if (!catalog.domains.some(({ id }) => id === domainId) || !permitted(grants, domainId, 'ask')
+          || (input.target === 'draft' && !permitted(grants, domainId, 'ontologies.write'))) reject('FORBIDDEN');
+        Object.assign(trace, { contextId: domainId, policyDecision: 'allowed',
+          model: { revision, ...(input.target === 'draft' ? { target: input.target } : {}) } });
+        return semanticRelay[semanticRelayAction]({ ...input, domainId, allowed }, trace.model);
       }
       if (mcpOrigin && (pathname === '/mcp' || pathname === '/internal/model/sql')) {
         const authorize = (domainId, plant) => {
@@ -446,9 +499,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           return;
         }
         if (req.method !== 'POST' || !model) reject('NOT_FOUND');
-        const input = await readQuestion(req, ['question', 'domainId', 'plant', 'releaseId', 'plan', 'operations']);
+        const input = await readQuestion(req, ['question', 'contextId', 'plant', 'releaseId', 'plan', 'operations']);
         const operations = input.operations;
-        if (typeof input.domainId !== 'string' || typeof input.plant !== 'string' || typeof input.releaseId !== 'string'
+        if (typeof input.contextId !== 'string' || typeof input.plant !== 'string' || typeof input.releaseId !== 'string'
           || !Array.isArray(operations) || !operations.length || new Set(operations).size !== operations.length
           || operations.some(operation => !['inventory', 'supply'].includes(operation))) reject('BAD_REQUEST');
         const manifest = await context.getRelease(input);
@@ -458,18 +511,23 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (pathname === '/v1/me' && req.method === 'GET') {
         trace.action = 'me';
         return { issuer, subject, roles: [...new Set(grants.map(grant => grant.role))], accessGroups,
-          domains: displayScopes(grants, catalog), modules,
+          contexts: displayScopes(grants, catalog), modules,
           // Names of the scope values this identity holds grants on, static and managed.
           plants: catalog.plants.filter(({ id }) => grants.some(grant => grant.plants.includes(id)))
             .map(({ id, name }) => ({ id, name })),
           capabilities: { mode, legacyModules: mode !== 'lightweight',
-            catalogAdmin: grants.some(grant => permits(grant, 'catalog.admin')) } };
+            catalogAdmin: grants.some(grant => permits(grant, 'catalog.admin')),
+            // Static (deployment) administrators may browse Glue and attach data sources.
+            platformAdmin: staticGrants.some(grant => permits(grant, 'catalog.admin')),
+            // A model that scans use for induction, and /v1/ask for writing SQL.
+            modelConfigured: Boolean(semanticAdapters.chat || model),
+            mcpEndpoint: mcpOrigin ? new URL('/mcp', mcpOrigin).href : null } };
       }
       const adminRoute = pathname.startsWith('/v1/admin/') && matchAdminRoute(req.method, pathname);
       if (pathname.startsWith('/v1/admin/')) {
         if (!adminRoute) reject('NOT_FOUND');
         trace.action = adminRoute.action;
-        if (adminRoute.scope === 'domain') trace.domainId = adminRoute.params[0];
+        if (adminRoute.scope === 'context') trace.contextId = adminRoute.params[0];
         if (!adminAllowed(adminRoute, { grants, staticGrants })) reject('FORBIDDEN');
         trace.policyDecision = 'allowed';
         const bodyPresent = req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0'
@@ -482,13 +540,14 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           params: adminRoute.params });
         if (adminRoute.fields) {
           trace.admin = { version: result.version, ...(result.replayed ? { replayed: true } : {}),
-            ...(result.source ? { database: result.source.database, access: result.source.access } : {}) };
+            ...(result.source ? { database: result.source.database, access: result.source.access } : {}),
+            ...(result.access ? { sync: { ...result.access, errors: result.access.errors.length } } : {}) };
         }
         return result;
       }
-      if (pathname === '/v1/domains' && req.method === 'GET') {
-        trace.action = 'domains.list';
-        return { domains: displayScopes(grants, catalog) };
+      if (pathname === '/v1/contexts' && req.method === 'GET') {
+        trace.action = 'contexts.list';
+        return { contexts: displayScopes(grants, catalog) };
       }
       if (req.method === 'POST' && (pathname === '/v1/ask' ||
         (t9Mode === 'candidate' && pathname === '/v1/ask/t9'))) {
@@ -496,24 +555,31 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         await limit('askPerMinute', auth.identity, trace);
         if (t9Mode === 'active' || pathname === '/v1/ask/t9') {
-          const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel']);
+          const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel', 'contextId', 'target']);
+          const fixed = fixedContext(payload.contextId, grants);
+          if (![undefined, 'approved', 'draft'].includes(payload.target) || (payload.target === 'draft' && !fixed)) reject('BAD_REQUEST');
+          if (payload.target === 'draft') {
+            // The draft is not reviewed, so only the people who can edit it may ask it.
+            if (!permitted(grants, fixed.id, 'ontologies.write')) reject('FORBIDDEN');
+            if (!semanticAsk) reject('NOT_IMPLEMENTED');
+          }
           if (payload.useModel !== undefined && typeof payload.useModel !== 'boolean') reject('BAD_REQUEST');
           if (payload.useModel && (mcpOrigin ? !model && !semanticRelay : (env.SAGE_T9_USE_MODEL !== 'true' || !env.SAGE_OIDC_JWKS_JSON))) {
             reject('FORBIDDEN');
           }
-          return runConversation(payload, auth.identity, authorization[0]);
+          return runConversation(payload, auth.identity, authorization[0], fixed);
         }
-        const { question } = await readQuestion(req, ['question']);
-        return answer(question, 'ask', grants);
+        const { question, contextId } = await readQuestion(req, ['question', 'contextId']);
+        return answer(question, 'ask', grants, { fixed: fixedContext(contextId, grants) });
       }
 
-      const path = /^\/v1\/domains\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
+      const path = /^\/v1\/contexts\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
       const documentEndpoint = path && matchDocumentRoute(req.method, path[2]);
       if (documentEndpoint) {
         const [, domainId] = path;
         trace.action = documentEndpoint.action;
-        trace.domainId = domainId;
-        if (!plantAccess(grants, domainId, documentEndpoint.permission).length) reject('FORBIDDEN');
+        trace.contextId = domainId;
+        if (!permitted(grants, domainId, documentEndpoint.permission)) reject('FORBIDDEN');
         trace.policyDecision = 'allowed';
         const payload = documentEndpoint.fields ? await readBody(req, documentEndpoint.fields, documentBodyLimit) : undefined;
         trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
@@ -526,7 +592,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
             sections: document.sections.length, ...(result.replayed ? { replayed: true } : {}),
             ...(result.unchanged ? { unchanged: true } : {}) };
         }
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       const semanticEndpoint = path && semanticRoutes.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (semanticEndpoint) {
@@ -534,28 +600,47 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const [, resourceId] = semanticEndpoint.path.exec(tail);
         const { action, permission } = semanticEndpoint;
         trace.action = action;
-        trace.domainId = domainId;
-        if (!plantAccess(grants, domainId, permission).length) reject('FORBIDDEN');
+        trace.contextId = domainId;
+        if (!permitted(grants, domainId, permission)) reject('FORBIDDEN');
         if (!semantic) reject('NOT_IMPLEMENTED');
         trace.policyDecision = 'allowed';
+        const query = action === 'semantic.diff' ? readDiffQuery(url.searchParams) : undefined;
         const fields = semanticFields[action];
-        const payload = fields ? await readBody(req, fields, action === 'semantic.draft' ? 1024 * 1024 : MAX_BODY) : undefined;
+        const payload = fields ? await readBody(req, fields, ['semantic.draft', 'semantic.ontology.import'].includes(action) ? 1024 * 1024
+          : action === 'semantic.trial' ? 64 * 1024 : MAX_BODY) : undefined;
         trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
           ? payload.operationId : undefined;
-        const result = await semantic.handle({ action, domainId, resourceId, actor: { issuer, subject }, payload });
-        trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision,
-          scanId: result.scan?.id, version: result.version };
-        return { domainId, ...result };
+        if (action === 'semantic.trials') return { contextId: domainId, ...await trials.list({ domainId, grants }) };
+        if (action === 'semantic.trial') {
+          trace.semantic = {};
+          return { contextId: domainId, ...await trials.run({ domainId, payload, identity: auth.identity, grants, groups: view.groups,
+            record: trace.semantic }) };
+        }
+        const result = await semantic.handle({ action, domainId, resourceId, query, actor: { issuer, subject }, payload });
+        trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision ?? result.to,
+          scanId: result.scan?.id, version: result.version, ...(result.counts ? { import: result.counts } : {}) };
+        if (action === 'semantic.ontology.export') {
+          res.writeHead(200, { 'content-type': 'text/turtle; charset=utf-8',
+            'content-disposition': `attachment; filename="${domainId}-${result.revision.slice(0, 12)}.ttl"` });
+          res.end(result.turtle);
+          return;
+        }
+        return { contextId: domainId, ...result };
       }
       // A lightweight deployment has no T4-T8 pipeline routes.
-      if (path && mode === 'lightweight') reject('NOT_FOUND');
-      const ontologyEndpoint = path && t5Routes.find(entry => entry.method === req.method && entry.path.test(path[2]));
+      if (!path || mode === 'lightweight') reject('NOT_FOUND');
+      return publicNames(await pipeline(path, auth.identity));
+    }
+
+    // The T4-T8 routes return stored records and manifests, whose keys publicNames translates.
+    async function pipeline(path, { issuer, subject, grants }) {
+      const ontologyEndpoint = t5Routes.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (ontologyEndpoint) {
         const [, domainId, tail] = path;
         const [, plant, digest] = ontologyEndpoint.path.exec(tail);
         const { action, permission } = ontologyEndpoint;
         trace.action = 't5.' + action;
-        trace.domainId = domainId;
+        trace.contextId = domainId;
         const plants = plantAccess(grants, domainId, permission);
         if (!plants.length || (plant && !plants.includes(plant))) reject('FORBIDDEN');
         if (!t5) reject('NOT_IMPLEMENTED');
@@ -566,9 +651,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const payload = fields ? await readBody(req, ['operationId', 'expectedRevision', ...fields], limit) : undefined;
         const result = await t5({ action, domainId, plant, plants, digest, actor: { issuer, subject }, payload,
           audit: probe => (trace.t4Probes ??= []).push(probe), auditResult: details => { trace.t5 = details; } });
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
-      const endpoint = path && maintenance.find(entry => entry.method === req.method && entry.path.test(path[2]));
+      const endpoint = maintenance.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (!endpoint) reject('NOT_FOUND');
 
       const [, domainId, tail] = path;
@@ -577,7 +662,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const plants = plantAccess(grants, domainId, endpoint.permission);
       if (plants.length === 0) reject('FORBIDDEN');
       const domain = catalog.domains.find(({ id }) => id === domainId);
-      trace.domainId = domainId;
+      trace.contextId = domainId;
       const metricsContext = { domainId, grants, requestId };
       const releaseAction = endpoint.action === 'candidates.review' ? 'review'
         : endpoint.action.startsWith('release.') ? endpoint.action.slice('release.'.length) : null;
@@ -598,12 +683,12 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         trace.contentSha256 = manifest?.contentSha256 ?? prepared?.manifest.contentSha256;
         trace.t8 = { pointerVersion: event?.pointerVersion ?? result.pointerVersion, eventId: event?.eventId,
           preparationId: prepared?.preparationId ?? payload?.preparationId, replayed };
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       if (['metrics.query', 'metrics.draft', 'metrics.draft.query'].includes(endpoint.action)) {
         if (!t7?.enabled(domainId)) reject('NOT_IMPLEMENTED');
         trace.policyDecision = 'allowed';
-        if (endpoint.action === 'metrics.draft') return { domainId, view: 'draft', catalog: t7.list(metricsContext, 'draft') };
+        if (endpoint.action === 'metrics.draft') return { contextId: domainId, view: 'draft', catalog: t7.list(metricsContext, 'draft') };
         const payload = await readBody(req, ['plant', 'snapshotId', 'groupBy', 'component']);
         const result = await t7.query(metricsContext, payload, endpoint.action === 'metrics.query' ? 'published' : 'draft');
         const { plant, snapshotId, dataAsOf, view, provenance, status } = result;
@@ -625,7 +710,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const result = await t4({ ...t4Context, payload });
         const plant = result.source?.plant ?? result.sop?.plant;
         if (plant) trace.plant = plant;
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       const qualityScope = t6?.scope(domainId, resourceId);
       if (qualityScope && ['validation.run', 'validation.candidate', 'validation.report', 'release.publish', 'candidates.read']
@@ -643,7 +728,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           payload, reportId: pathRevision, probes: probe => (trace.t6Probes ??= []).push(probe),
           auditResult: details => { trace.t6 = details; } });
         if (endpoint.action === 'release.publish') reject('NOT_IMPLEMENTED');
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       if (t6?.managesDomain(domainId) && endpoint.action === 'release.publish') {
         const ref = domain.candidates.find(({ id }) => id === resourceId);
@@ -667,15 +752,15 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (Object.hasOwn(releasedMetadata, endpoint.action)) {
         const active = await pin(domain);
         if (!active && endpoint.action === 'sources.read' && t4) {
-          return { domainId, sources: [], sops: [], ...await t4(t4Context) };
+          return { contextId: domainId, sources: [], sops: [], ...await t4(t4Context) };
         }
         if (!active && endpoint.action === 'validation.read' && t6?.managesDomain(domainId)) {
-          return { domainId, validation: null, validationCandidates: await t6.list(domainId, plants) };
+          return { contextId: domainId, validation: null, validationCandidates: await t6.list(domainId, plants) };
         }
         const controlledMetrics = endpoint.action === 'metrics.read' && t7?.enabled(domainId)
           ? { catalog: t7.list({ ...metricsContext, manifest: active }), canPreviewDraft: t7.canPreviewDraft(metricsContext) } : {};
         if (controlledMetrics.catalog && (!active || !active.scope.plants.every(plant => plants.includes(plant)))) {
-          return { domainId, ...controlledMetrics };
+          return { contextId: domainId, ...controlledMetrics };
         }
         const manifest = guardManifest(active, domainId, plants, 'NO_ACTIVE_RELEASE');
         if (manifest.state !== 'effective') reject('NO_ACTIVE_RELEASE');
@@ -684,14 +769,14 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           ? (t4 ? await t4(t4Context) : { managedSources: [], managedSops: [] }) : {};
         const quality = endpoint.action === 'validation.read' && t6
           ? { validationCandidates: await t6.list(domainId, plants) } : {};
-        return { domainId, releaseId: manifest.releaseId, kind: manifest.kind,
+        return { contextId: domainId, releaseId: manifest.releaseId, kind: manifest.kind,
           ...releasedMetadata[endpoint.action](manifest), ...managed, ...quality, ...controlledMetrics };
       }
       if (endpoint.action === 'preview') {
         const { question, candidateId, preparationId } = await readQuestion(req, ['question', 'candidateId', 'preparationId']);
         if (typeof candidateId !== 'string' || !/^[a-z0-9.-]{1,128}$/.test(candidateId)) reject('BAD_REQUEST');
         if (preparationId !== undefined && (typeof preparationId !== 'string' || !/^[a-f0-9]{64}$/.test(preparationId))) reject('BAD_REQUEST');
-        return answer(question, 'preview', grants, domain, candidateId, preparationId);
+        return answer(question, 'preview', grants, { previewDomain: domain, candidateId, preparationId });
       }
       if (endpoint.action === 'candidates.list') {
         const candidates = domain.candidates.map(({ id, revisionId }) => ({ id, manifest: getManifest(revisionId) }))
@@ -699,44 +784,60 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           .map(({ id, manifest }) => ({ candidateId: id, releaseId: manifest.releaseId,
             contentSha256: manifest.contentSha256, scope: manifest.scope }));
         const managed = t6 ? await t6.list(domainId, plants) : [];
-        return { domainId, candidates: [...candidates, ...managed.map(({ candidateId, plant }) => (
-          { candidateId, scope: { domainId, plants: [plant] }, validationManaged: true }
+        return { contextId: domainId, candidates: [...candidates, ...managed.map(({ candidateId, plant }) => (
+          { candidateId, scope: { contextId: domainId, plants: [plant] }, validationManaged: true }
         ))] };
       }
       if (endpoint.action === 'candidates.read') {
         const candidate = guardManifest(getManifest(domain.candidates.find(({ id }) => id === resourceId)?.revisionId), domainId, plants, 'NOT_FOUND');
         trace.releaseId = candidate.releaseId;
-        return { domainId, candidateId: resourceId, manifest: candidate };
+        return { contextId: domainId, candidateId: resourceId, manifest: candidate };
       }
       reject('NOT_IMPLEMENTED');
     }
 
-    async function runConversation(payload, identity, bearer) {
+    // The Context a question is bound to by contextId. An unknown Context is refused like an unauthorized one.
+    function fixedContext(contextId, grants) {
+      if (contextId === undefined) return undefined;
+      if (typeof contextId !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(contextId)) reject('BAD_REQUEST');
+      const domain = catalog.domains.find(({ id }) => id === contextId);
+      if (!domain || !permitted(grants, contextId, 'ask')) reject('FORBIDDEN');
+      trace.contextId = contextId;
+      return domain;
+    }
+
+    async function runConversation(payload, identity, bearer, fixed) {
       const turn = await conversations.begin(payload, identity);
       let update;
       try {
         const resolved = resolveAskScope({ catalog, grants: identity.grants, question: payload.question.normalize('NFKC'),
-          turn, optionId: payload.optionId, matchScope, plantAccess });
+          turn, optionId: payload.optionId, matchScope: matcherFor(fixed), plantAccess });
         if (!resolved.scope) {
           const options = clarificationOptions(resolved.scopes, plantName);
           update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel } : undefined };
           trace.resolution = options.length ? 'ambiguous' : 'unmatched';
           return { status: 'clarification_required', conversationId: turn.id,
-            clarification: options.length ? '请确认要查询哪项业务和哪个工厂。' : '请补充要查询的业务事项或使用可见业务域的示例。',
+            clarification: options.length ? fixed ? '请确认要查询的范围。'
+              : options.some(({ plant }) => plant) ? '请确认要查询哪项业务和哪个工厂。' : '请确认要查询哪个 Context。' : '请补充要查询的业务事项或使用可见 Context 的示例。',
             options: options.map(({ scope, ...publicOption }) => publicOption) };
         }
 
         const { domain, plant } = resolved.scope;
         const selected = scopeKey(resolved.scope);
         const previous = selected === turn.selected ? turn.previous : undefined;
-        const approved = semanticAsk && await semantic.approved(domain.id).catch(() => reject('TOOL_UNAVAILABLE'));
+        const draft = payload.target === 'draft' && await semantic.draft(domain.id, plantAccess(identity.grants, domain.id, 'ask'))
+          .catch(() => reject('TOOL_UNAVAILABLE'));
+        if (payload.target === 'draft' && !draft) reject('NO_DRAFT');
+        if (draft && !draft.model.sources.length) reject('DRAFT_RESTRICTED');
+        // The model that answers: the effective revision, unless an editor asked for the draft.
+        const approved = draft || (semanticAsk && await semantic.approved(domain.id).catch(() => reject('TOOL_UNAVAILABLE')));
         const configured = Boolean(approved ? semanticRelay : model);
         const useModel = mcpOrigin
           ? (resolved.reusedQuestion ? turn.pending?.useModel : payload.useModel) ?? configured
           : payload.useModel === true && (!resolved.reusedQuestion || turn.pending?.useModel === true);
         if (mcpOrigin && useModel && !configured) reject('FORBIDDEN');
         const result = approved
-          ? await answerSemantic({ domain, plant, question: resolved.question, approved, useModel, bearer,
+          ? await answerSemantic({ domain, plant, question: resolved.question, approved, draft, useModel, bearer,
             previous: useModel ? semanticPrevious(turn.semantic, domain.id, approved.revision) : undefined })
           : await answerT9({ domain, plant, question: resolved.question, grants: identity.grants, previous, useModel, bearer });
         update = { selected, pending: undefined, previous: result.planHistory, semantic: undefined };
@@ -757,17 +858,18 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
     }
 
-    async function answerSemantic({ domain, plant, question, approved: { revision, model: semanticModel, approvedAt }, useModel, previous,
+    async function answerSemantic({ domain, plant, question, approved: { revision, model: semanticModel, approvedAt }, draft, useModel, previous,
       bearer }) {
-      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed', semantic: { revision } });
-      const focus = Object.fromEntries((semanticModel.scopes ?? []).map(({ id }) => [id, [plant]]));
+      Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed',
+        semantic: { revision, ...(draft ? { target: 'draft' } : {}) } });
+      const focus = plant === null ? {} : Object.fromEntries((semanticModel.scopes ?? []).map(({ id }) => [id, [plant]]));
       let response;
       let result;
       try {
         // Plant names let the agent phrase answers without sending result rows to a model.
         const scopeNames = Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50));
-        response = await agent({ action: 'semantic-turn', domainId: domain.id, focus, question, scopeNames,
-          ...(previous ? { previous } : {}), useModel, requestId }, bearer);
+        response = await agent({ action: 'semantic-turn', contextId: domain.id, focus, question, scopeNames,
+          ...(previous ? { previous } : {}), ...(draft ? { target: 'draft' } : {}), useModel, requestId }, bearer);
         result = semanticResult(response, revision, useModel);
       } catch {
         reject('TOOL_UNAVAILABLE');
@@ -777,12 +879,13 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         sqlProvider, attempts, queryExecutionId: result.queryExecutionId,
         ...(/^SQL_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}) };
       trace.resolution = result.status;
-      return { body: { ...result, mode: 'semantic', domainId: domain.id, plant, approvedAt,
-        context: { protocol: 'mcp', revision, sqlProvider, attempts }, view: 'published' } };
+      return { body: { ...result, mode: 'semantic', contextId: domain.id, plant,
+        ...(draft ? { draftUpdatedAt: draft.updatedAt, restrictedTables: draft.blocked } : { approvedAt }),
+        context: { protocol: 'mcp', revision, sqlProvider, attempts }, view: draft ? 'draft' : 'published' } };
     }
 
     async function answerT9({ domain, plant, question, grants, previous, candidate, candidateId, useModel = false, bearer }) {
-      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
+      Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed' });
       const manifest = candidate ?? await pin(domain);
       trace.releasePinnedAt = new Date().toISOString();
       if (!manifest || manifest.domainId !== domain.id || !manifest.scope.plants.includes(plant)
@@ -799,7 +902,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           response = { result: { ...result, mode: 'fixture', snapshotId: manifest.scope.snapshotId } };
         } else if (!preview && mcpOrigin && manifest.kind === 'product') {
           response = await agent({ action: 'context-turn', question, previous, useModel, requestId,
-            releaseId, domainId: domain.id, plant, plantName: plantName(plant) }, bearer);
+            releaseId, contextId: domain.id, plant, plantName: plantName(plant) }, bearer);
           const { context, result } = response;
           if (context?.releaseId !== releaseId || context.protocol !== 'mcp' || !result
             || (result.status !== 'clarification_required' && (!resultMatchesManifest(result, manifest)
@@ -816,13 +919,13 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const { result, planHistory, context } = response;
       trace.tools = result.evidence?.map(({ toolId, revision }) => ({ toolId, revision }));
       trace.resolution = result.status;
-      return { planHistory, body: { ...result, domainId: domain.id, plant, releaseId, contentSha256, effectiveAt,
+      return { planHistory, body: { ...result, contextId: domain.id, plant, releaseId, contentSha256, effectiveAt,
         ...(candidate ? { candidateId } : {}), ...(context ? { context } : {}), view: preview ? 'preview' : 'published' } };
     }
 
-    async function answer(question, permission, grants, previewDomain, candidateId, preparationId) {
+    async function answer(question, permission, grants, { previewDomain, candidateId, preparationId, fixed }) {
       const normalized = question.normalize('NFKC');
-      const matched = matchScope(normalized);
+      const matched = matcherFor(fixed)(normalized);
       const possible = resolveScope(catalog, grants, permission, matched, previewDomain?.id);
       let candidate;
       if (previewDomain) {
@@ -842,16 +945,16 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const ambiguous = scope.length > 1;
         const clarification = ambiguous
           ? '请确认这次问题的业务范围。'
-          : '请补充要查询的业务事项或使用可见业务域的示例。';
+          : '请补充要查询的业务事项或使用可见 Context 的示例。';
         trace.resolution = ambiguous ? 'ambiguous' : 'unmatched';
         return { status: 'clarification_required', clarification, options: scope.map(({ domain, plant }) =>
-          ({ domainId: domain.id, domainName: domain.name, plant, plantName: catalog.plants.find(item => item.id === plant).name })) };
+          ({ contextId: domain.id, contextName: domain.name, plant, plantName: catalog.plants.find(item => item.id === plant).name })) };
       }
       const [{ domain, plant }] = scope;
       if (agent && candidate?.kind === 'product') {
         return (await answerT9({ domain, plant, question: normalized, grants, candidate, candidateId })).body;
       }
-      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
+      Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed' });
       const manifest = candidate ?? await pin(domain);
       trace.releasePinnedAt = new Date().toISOString();
       if (!manifest || manifest.domainId !== domain.id || !manifest.scope.plants.includes(plant)
@@ -868,7 +971,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
       trace.tools = result.evidence.map(({ toolId, revision }) => ({ toolId, revision }));
       trace.resolution = result.status;
-      return { ...result, domainId: domain.id, plant, releaseId, contentSha256, effectiveAt,
+      return { ...result, contextId: domain.id, plant, releaseId, contentSha256, effectiveAt,
         ...(candidate ? { candidateId } : {}), view: candidate ? 'preview' : 'published' };
     }
   });

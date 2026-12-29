@@ -8,18 +8,18 @@ import { inventoryColumns, inventorySqlBindings } from '../release/inventory.mjs
 import { configureContext } from './context.mjs';
 
 test('MCP clients discover published Context and run only scoped SQL on its current release', async t => {
-  const scope = { domainId: 'replenishment', plant: 'EAST' };
+  const scope = { contextId: 'replenishment', plant: 'EAST' };
   const source = { database: 'fixture', table: 'inventory', columns: inventoryColumns, binding: { revision: '1' } };
   const releaseId = 'release-' + '3'.repeat(64);
   const manifest = {
-    domainId: scope.domainId, releaseId, kind: 'product', state: 'effective', sources: [source], tools: [],
+    domainId: scope.contextId, releaseId, kind: 'product', state: 'effective', sources: [source], tools: [],
     scope: { plants: ['EAST'], snapshotId: 'published-snapshot', dataAsOf: '2026-06-15T01:00:00.000Z' }
   };
   const executions = [];
   const context = configureContext({
     pin: async () => manifest,
     authorize(domainId, plant) {
-      if (domainId !== scope.domainId || plant !== scope.plant) fail('FORBIDDEN');
+      if (domainId !== scope.contextId || plant !== scope.plant) fail('FORBIDDEN');
     },
     t8: { queryInventory: async ({ readSql }) => readSql(source) },
     querySql: async (definition, bindings) => {
@@ -40,6 +40,8 @@ test('MCP clients discover published Context and run only scoped SQL on its curr
   assert.deepEqual(tools.map(tool => tool.name).sort(), ['get_context', 'query_sql']);
   const getContext = await client.callTool({ name: 'get_context', arguments: scope });
   assert.equal(getContext.structuredContent.releaseId, releaseId);
+  assert.equal(getContext.structuredContent.contextId, scope.contextId);
+  assert.ok(!('domainId' in getContext.structuredContent));
   const [{ sql }] = getContext.structuredContent.statements;
   const query = overrides => client.callTool({ name: 'query_sql',
     arguments: { ...scope, releaseId, operation: 'inventory', sql, ...overrides } });

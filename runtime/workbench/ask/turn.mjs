@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { permitted } from '../authz/identity.mjs';
 import { fail } from '../errors.mjs';
 
 import { runReleaseTurn } from './result.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const scopeKey = ({ domain, plant }) => domain.id + '/' + plant;
+// plant is null for a Context without a row-level dimension: the turn then covers the whole Context.
+const scopeKey = ({ domain, plant }) => domain.id + '/' + (plant ?? '');
 const ttl = 15 * 60 * 1000;
 const capacity = 500;
 
@@ -60,14 +62,17 @@ export const runAskTurn = input => runReleaseTurn({ ...input, fail });
 
 export function resolveAskScope({ catalog, grants, question, turn, optionId, matchScope, plantAccess }) {
   const authorized = catalog.domains.flatMap(domain =>
-    plantAccess(grants, domain.id, 'ask').map(plant => ({ domain, plant })));
+    domain.plants?.length === 0 ? permitted(grants, domain.id, 'ask') ? [{ domain, plant: null }] : []
+      : plantAccess(grants, domain.id, 'ask').map(plant => ({ domain, plant })));
   const { domains, plants } = matchScope(question);
   const matchesScope = ({ domain, plant }, selectedDomains, selectedPlants) =>
     (!selectedDomains.length || selectedDomains.some(item => item.id === domain.id))
-    && (!selectedPlants.length || selectedPlants.some(item => item.id === plant));
+    && (plant === null || !selectedPlants.length || selectedPlants.some(item => item.id === plant));
   const explicit = authorized.filter(scope => matchesScope(scope, domains, plants));
+  // Without a dimension the name of a plant is an ordinary word, in a question about that Context or a follow-up to it.
+  const whole = explicit.some(scope => scope.plant === null && (domains.length || scopeKey(scope) === turn.selected));
   if (!explicit.length || domains.some(domain => !explicit.some(item => item.domain.id === domain.id))
-    || plants.some(({ id }) => !explicit.some(item => item.plant === id))) fail('FORBIDDEN');
+    || (!whole && plants.some(({ id }) => !explicit.some(item => item.plant === id)))) fail('FORBIDDEN');
 
   const clauses = question.split(/以及|还有|和|；|;|\band\b/i).map(matchScope);
   const separateScopes = clauses.length > 1 && clauses.every(clause => clause.domains.length === 1 && clause.plants.length === 1);
@@ -77,7 +82,8 @@ export function resolveAskScope({ catalog, grants, question, turn, optionId, mat
   const matched = [...new Map(paired.map(scope => [scopeKey(scope), scope])).values()];
   if (turn.pending) {
     const known = turn.pending.options;
-    const candidates = known.filter(({ scope }) => matched.some(item => scopeKey(scope) === scopeKey(item)));
+    const candidates = known.filter(({ scope }) => matched.some(item => scopeKey(scope) === scopeKey(item))
+      && (optionId || domains.length || !plants.length || scope.plant !== null));
     let remaining = question.toLowerCase();
     for (const item of [...domains, ...plants]) {
       for (const name of [item.name, ...item.aliases]) remaining = remaining.replaceAll(name.toLowerCase(), '');
@@ -106,7 +112,8 @@ export function resolveAskScope({ catalog, grants, question, turn, optionId, mat
 export function clarificationOptions(scopes, plantName) {
   // Conversations are stored as JSON, so an option keeps only the keys of its scope.
   return scopes.map(scope => ({ scope: { domain: { id: scope.domain.id }, plant: scope.plant }, optionId: randomUUID(),
-    domainId: scope.domain.id, domainName: scope.domain.name, plant: scope.plant, plantName: plantName(scope.plant) }));
+    contextId: scope.domain.id, contextName: scope.domain.name, plant: scope.plant,
+    plantName: scope.plant === null ? null : plantName(scope.plant) }));
 }
 
 const recentQuestions = 3;

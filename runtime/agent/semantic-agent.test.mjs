@@ -13,10 +13,10 @@ const queryExecutionId = '10000000-0000-4000-8000-000000000001';
 const url = new URL('https://sage.test/mcp');
 const bearer = 'Bearer header.payload.signature';
 const verified = { id: 'stock-total', question: '华东库存合计？', sql: 'SELECT verified', sources: ['stock'] };
-const context = { domainId: 'replenishment', revision, matched: [{ kind: 'concept', id: 'Stock' }, { kind: 'verifiedQuery', id: 'stock-total' }],
+const context = { contextId: 'replenishment', revision, matched: [{ kind: 'concept', id: 'Stock' }, { kind: 'verifiedQuery', id: 'stock-total' }],
   metrics: [{ id: 'units', label: '库存', source: 'demo.stock', unit: '件' }, { id: 'cost', label: '成本', source: 'demo.cost' }],
   verifiedQueries: [{ ...verified, id: 'other', sql: 'SELECT other' }, verified], sections: [{ documentId: 'sop', title: 'SOP', sectionId: '3.1' }] };
-const done = (rows = [{ plant_id: 'EAST', units: 80 }], scopes = { 'demo.stock': { plant: ['EAST'] } }) => ({ domainId: 'replenishment', revision,
+const done = (rows = [{ plant_id: 'EAST', units: 80 }], scopes = { 'demo.stock': { plant: ['EAST'] } }) => ({ contextId: 'replenishment', revision,
   columns: [{ name: 'plant_id', type: 'varchar' }, { name: 'units', type: 'bigint' }], rows, truncated: false, queryExecutionId,
   bytesScanned: 10, executionMs: 5, check: { tables: ['demo.stock'], scopes } });
 const failure = code => ({ error: { code, message: 'message', detail: 'detail' } });
@@ -24,7 +24,7 @@ const written = (sql, extra) => ({ provider: 'deepseek', model: 'test-model', re
 
 // Serves scripted tool and relay replies behind the HTTPS endpoint the agent expects.
 async function runtime(t, { executions = [], sql = [], answer, search = context } = {}) {
-  const calls = { search: [], execute: [], sql: [], answer: [], authorizations: new Set(), ports: new Set() };
+  const calls = { targets: [], search: [], execute: [], sql: [], answer: [], authorizations: new Set(), ports: new Set() };
   const server = createServer(async (req, res) => {
     calls.authorizations.add(req.headers.authorization);
     let body = '';
@@ -33,19 +33,21 @@ async function runtime(t, { executions = [], sql = [], answer, search = context 
     if (action) {
       const input = JSON.parse(body);
       calls[action].push(input);
+      calls.targets.push(input.target);
       const reply = action === 'sql' ? sql.shift() : answer;
       const status = typeof reply === 'number' ? reply : reply ? 200 : 404;
       return res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200 ? reply : {}));
     }
     const mcp = new McpServer({ name: 'test', version: '1' });
     const tool = (value, name, inputSchema) => mcp.registerTool(name, { inputSchema }, async input => {
+      calls.targets.push(input.target);
       if (name === 'search_context') calls.search.push(input.question);
       if (name === 'execute_sql') calls.execute.push(input.sql);
       const structuredContent = typeof value === 'function' ? value() : value;
       return { structuredContent, content: [], ...(structuredContent.error ? { isError: true } : {}) };
     });
-    tool(search, 'search_context', { domainId: z.string(), question: z.string() });
-    tool(() => executions.shift(), 'execute_sql', { domainId: z.string(), sql: z.string(), revision: z.string() });
+    tool(search, 'search_context', { contextId: z.string(), question: z.string(), target: z.string().optional() });
+    tool(() => executions.shift(), 'execute_sql', { contextId: z.string(), sql: z.string(), revision: z.string(), target: z.string().optional() });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await mcp.connect(transport);
     await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
@@ -61,7 +63,7 @@ async function runtime(t, { executions = [], sql = [], answer, search = context 
     calls.ports.add(pathname + ':' + port);
     return fetch('http://127.0.0.1:' + server.address().port + pathname, options);
   };
-  const run = (input = {}, options = {}) => runSemanticAgent({ domainId: 'replenishment', question: '库存多少', useModel: true,
+  const run = (input = {}, options = {}) => runSemanticAgent({ contextId: 'replenishment', question: '库存多少', useModel: true,
     focus: { plant: ['EAST'] }, ...input }, bearer, { url, fetchImpl, ...options });
   return { calls, run };
 }
@@ -161,10 +163,10 @@ test('empty aggregates, unanswerable questions and dependency errors stay distin
   await assert.rejects(stale.run(), { message: 'MCP_RELEASE' });
   const offline = await runtime(t, { sql: [503] });
   await assert.rejects(offline.run(), { message: 'SEMANTIC_MODEL' });
-  for (const input of [{ domainId: '../x' }, { question: '' }, { focus: { plant: 'EAST' } }, { useModel: 'yes' }]) {
+  for (const input of [{ contextId: '../x' }, { question: '' }, { focus: { plant: 'EAST' } }, { useModel: 'yes' }]) {
     await assert.rejects(offline.run(input), { message: 'SEMANTIC_REQUEST' });
   }
-  await assert.rejects(runSemanticAgent({ domainId: 'a', question: 'q', useModel: false }, bearer, { url: new URL('http://sage.test/mcp') }),
+  await assert.rejects(runSemanticAgent({ contextId: 'a', question: 'q', useModel: false }, bearer, { url: new URL('http://sage.test/mcp') }),
     { message: 'MCP_CONFIGURATION' });
 });
 
@@ -238,7 +240,7 @@ test('the runtime accepts a full-length semantic question on the AgentCore route
   t.after(() => new Promise(resolve => server.close(resolve)));
   const invoke = async question => (await fetch('http://127.0.0.1:' + server.address().port + '/invocations', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ protocol: 'sage-t9', action: 'semantic-turn', domainId: 'replenishment', question, focus: {}, useModel: false })
+    body: JSON.stringify({ protocol: 'sage-t9', action: 'semantic-turn', contextId: 'replenishment', question, focus: {}, useModel: false })
   })).json();
   assert.equal((await invoke('缺'.repeat(2000))).status, 502);
   assert.equal((await invoke('缺'.repeat(6000))).status, 413);
@@ -261,4 +263,24 @@ test('deterministic answers use business labels, units, plant names and SOP sect
   const many = renderRows({ columns: [{ name: 'supplier_name' }, { name: 'unit_price_cny' }],
     rows: [{ supplier_name: '供应商甲', unit_price_cny: 350 }, { supplier_name: '供应商乙', unit_price_cny: 1234.5 }] }, undefined, { context });
   assert.equal(many, '共 2 条结果：\n· 供应商名称 供应商甲：含税单价 350 元\n· 供应商名称 供应商乙：含税单价 1,234.5 元\n依据：《加急补货 SOP》3.1 判定短缺。');
+});
+
+test('a Context without a row-level dimension is asked without a focus', async t => {
+  const { calls, run } = await runtime(t, { executions: [done(undefined, {})], sql: [written('SELECT 1')],
+    search: { ...context, allowedScopeValues: {}, scopes: [] } });
+  const { result } = await run({ focus: {} });
+  assert.equal(result.status, 'answered');
+  assert.deepEqual([calls.execute.length, calls.sql[0].focus], [1, {}]);
+});
+
+test('a question about the draft names it in every tool and relay call', async t => {
+  for (const [input, expected] of [[{ target: 'draft' }, 'draft'], [{}, undefined]]) {
+    const { calls, run } = await runtime(t, { executions: [done()], sql: [written('SELECT good', { answerWithModel: true })],
+      answer: { provider: 'deepseek', model: 'test-model', revision, answer: '80 件' } });
+    assert.equal((await run(input)).result.answer, '80 件');
+    assert.deepEqual(calls.targets, Array(4).fill(expected));
+  }
+  const { calls, run } = await runtime(t);
+  await assert.rejects(run({ target: 'other' }), /SEMANTIC_REQUEST/);
+  assert.equal(calls.targets.length, 0);
 });

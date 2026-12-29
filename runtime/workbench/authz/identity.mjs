@@ -24,6 +24,12 @@ export function permits(grant, permission) {
   return Object.hasOwn(rolePermissions, grant.role) && rolePermissions[grant.role].includes(permission);
 }
 
+// Whether any grant on the Context allows it. Use this instead of counting plants: a grant on a Context without a
+// row-level dimension has none and covers the whole Context.
+export function permitted(grants, domainId, permission) {
+  return grants.some(grant => grant.domainId === domainId && permits(grant, permission));
+}
+
 function httpsUrl(value) {
   const url = new URL(value);
   if (url.protocol !== 'https:' || url.username || url.password || url.hash) {

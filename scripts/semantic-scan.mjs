@@ -66,7 +66,7 @@ console.log(`draft: ${model.concepts.length} concepts, ${model.relationships?.le
 if (values.induce) {
   const { SAGE_SEMANTIC_MODEL: name, SAGE_SEMANTIC_MODEL_BASE_URL: baseUrl, DEEPSEEK_API_KEY: apiKey } = process.env;
   if (!name || !apiKey) throw new Error('Set SAGE_SEMANTIC_MODEL and DEEPSEEK_API_KEY for --induce.');
-  const chat = createChatModel({ baseUrl, model: name, apiKey, timeoutMs: 120_000, maxTokens: 8192,
+  const chat = createChatModel({ baseUrl, model: name, apiKey, timeoutMs: 240_000, maxTokens: 8192,
     ...(/^deepseek-/.test(name) && !baseUrl ? { extraBody: { thinking: { type: 'disabled' } } } : {}) });
   const result = await induceModel({ draft: model, chat, documents: model.documents ?? [], shareSampleValues: !values['no-samples'], maxSources: 30 });
   model = result.model;

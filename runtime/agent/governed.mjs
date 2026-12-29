@@ -32,9 +32,9 @@ function referredComponent(question, previous) {
   return bare && /^[A-Z](?:[-0-9][A-Z0-9-]*)?$/.test(bare) ? bare : undefined;
 }
 
-export async function planTurn({ question, domainId, previous, useModel }, model) {
+export async function planTurn({ question, contextId, previous, useModel }, model) {
   if (typeof question !== 'string' || !question.trim() || question.length > 2000 ||
-      !['replenishment', 'quality'].includes(domainId) || (useModel !== undefined && typeof useModel !== 'boolean') ||
+      !['replenishment', 'quality'].includes(contextId) || (useModel !== undefined && typeof useModel !== 'boolean') ||
       (previous !== undefined && (!previous || typeof previous !== 'object' || Array.isArray(previous) ||
         Object.keys(previous).some(key => !['component', 'intents', 'businessDate'].includes(key)) ||
         (previous.component !== undefined && !isComponent(previous.component)) ||
@@ -42,7 +42,7 @@ export async function planTurn({ question, domainId, previous, useModel }, model
         (previous.intents !== undefined && (!Array.isArray(previous.intents) ||
           previous.intents.some(intent => !allowedIntents.includes(intent))))))) return null;
 
-  if (domainId === 'quality') return { status: 'ready', intents: ['quality'], modelStatus: 'fixed' };
+  if (contextId === 'quality') return { status: 'ready', intents: ['quality'], modelStatus: 'fixed' };
 
   const text = question.normalize('NFKC').trim();
   const explicit = namedComponents(text);

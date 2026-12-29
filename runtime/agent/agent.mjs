@@ -235,7 +235,7 @@ function errorResponse(error) {
 async function governedInvocation(payload, model) {
   const traceFields = ['protocol', 'action', 'requestId', 'plant'];
   const fields = payload.action === 'plan'
-    ? [...traceFields, 'question', 'domainId', 'previous', 'useModel']
+    ? [...traceFields, 'question', 'contextId', 'previous', 'useModel']
     : [...traceFields, 'plan', 'facts'];
   if (Object.keys(payload).some(key => !fields.includes(key)) ||
       typeof payload.requestId !== 'string' || !requestIdPattern.test(payload.requestId) ||

@@ -103,3 +103,16 @@ test('Lake Formation planning gives access group roles the managed domain grants
   assert.deepEqual(plan.filters.map(({ rowFilter }) => rowFilter), ["region_code IN ('NORTH')"]);
   assert.deepEqual(planAccess({ model, groups, catalogId: '123456789012' }).filters, []);
 });
+
+test('grants without values count only on a Context without a dimension', async () => {
+  const grants = [{ principal: { type: 'group', id: 'north-sales' }, role: 'planner', plants: [] },
+    { principal: { type: 'subject', id: 'carol' }, role: 'planner', plants: ['NORTH'] }];
+  const store = { read: async () => state([record('ecommerce', { grants }), record('finance', { scope: null, plants: [], grants }),
+    record('broken', { scope: null, grants }), record('empty', { plants: [], grants })]) };
+  const view = await createEffectiveCatalog({ staticCatalog, accessGroups: groups, store }).get();
+  assert.deepEqual([...view.managed.keys()], ['ecommerce', 'finance']);
+  assert.deepEqual(view.grantsFor({ subject: 'x', accessGroups: ['north-sales'] }), [{ role: 'planner', domainId: 'finance', plants: [] }]);
+  assert.deepEqual(view.grantsFor({ subject: 'carol', accessGroups: [] }), [{ role: 'planner', domainId: 'ecommerce', plants: ['NORTH'] }]);
+  const config = view.semanticConfig('finance');
+  assert.deepEqual([config.scopes, config.sources[0].scopeColumn], [[], undefined]);
+});

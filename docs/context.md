@@ -1,21 +1,23 @@
 # SAGE Context 与 MCP 接入
 
-SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 SQL 执行。每个业务域的上下文来自审核者批准的语义模型修订，包括 Glue 表结构、业务概念与关系、指标口径、已验证查询和 SOP 条款。语义模型的扫描与审批见[生产部署手册](production.md#接入自有-glue-catalog)。
+SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 SQL 执行。每个 Context 对应一项业务，内容来自审核者批准的语义模型修订，包括 Glue 表结构、业务概念与关系、指标口径、已验证查询和 SOP 条款。语义模型的扫描与审批见[生产部署手册](production.md#接入自有-glue-catalog)。
 
 ## 接入方式
 
 1. 从 `<namespace>-Workbench` 栈的 `ContextMcpUrl` 输出取得私网 HTTPS `/mcp` 地址。客户端需要能解析并访问该域名，并信任工作台的 TLS 证书。
-2. 选择 **Streamable HTTP**。每次请求发送 `Authorization: Bearer <access token>`，token 由企业 IdP 签发，audience 使用工作台配置中的值。主体需要所查业务域的 `ask` 权限，例如 `planner`。会话采用无状态处理。
+2. 选择 **Streamable HTTP**。每次请求发送 `Authorization: Bearer <access token>`，token 由企业 IdP 签发，audience 使用工作台配置中的值。主体需要所查 Context 的 `ask` 权限，例如 `planner`。会话采用无状态处理。
 3. 完成 `initialize` 后，通过 `tools/list` 发现工具。处理工具响应时检查 `isError`，成功结果和结构化错误都在 `structuredContent` 中。
 
 ## 工具
 
 | 工具 | 输入 | 输出 |
 | --- | --- | --- |
-| `list_domains` | 无 | 当前身份可查询的业务域、生效的语义模型修订、行级范围及其允许取值。 |
-| `search_context` | `domainId`、`question` | 与问题相关的表和列（类型、角色、描述、同义词、非敏感样例值）、join 路径、指标表达式、已验证查询、SOP 条款、行级范围列、`allowedScopeValues`、SQL 方言与规则，以及 `revision`。 |
-| `describe_table` | `domainId`、`table` | 一张表的全部列与关系。 |
-| `execute_sql` | `domainId`、`sql`、可选 `revision` | 列定义、最多 1000 行结果、`truncated`、Athena `queryExecutionId`、扫描字节数，以及服务端核对的表和范围。 |
+| `list_contexts` | 无 | `contexts`：当前身份可查询的 Context，每项含 `contextId`、名称、别名、生效的语义模型修订与批准时间、行级权限维度及其允许取值（未设置维度时 `scopes` 为空），以及表和指标数量。 |
+| `search_context` | `contextId`、`question` | `context`（Context 的名称与描述），与问题相关的表和列（类型、角色、描述、同义词、非敏感样例值）、join 路径、指标表达式、已验证查询、SOP 条款、权限列、`allowedScopeValues`、SQL 方言与规则，以及 `revision`。 |
+| `describe_table` | `contextId`、`table` | 一张表的全部列与关系。 |
+| `execute_sql` | `contextId`、`sql`、可选 `revision` | 列定义、最多 1000 行结果、`truncated`、Athena `queryExecutionId`、扫描字节数，以及服务端核对的表和范围。 |
+
+`search_context`、`describe_table` 与 `execute_sql` 的结果都带有 `contextId` 和 `revision`。三者默认使用已批准的修订。具有 `ontologies.write` 权限的编辑者可传入 `"target": "draft"` 查询当前草稿，规则见[试算与草稿试问](#试算与草稿试问)。
 
 推荐流程：`search_context` → Agent 按返回的表、join 和指标写一条 Athena（Trino）SELECT → `execute_sql`，并传入 `revision`。若返回 `RELEASE_STALE`，重新调用 `search_context`。
 
@@ -25,7 +27,7 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 
 - 只接受一条只读 SELECT 或 WITH 语句，不接受注释、DDL、DML、`TABLE(...)` 表函数。
 - 只能读取已批准语义模型中的表。CTE、视图展开后的基表与 `information_schema` 等系统表都在检查范围内。
-- 带行级范围列的表必须按调用者允许的取值过滤，例如 `WHERE plant_id IN ('EAST')`。过滤可写在任一 join 表上，只要引擎能把条件传递到每张受控表。
+- Context 未设置行级权限维度时不要求范围过滤。已设置时，带权限列的表必须按调用者允许的取值过滤，例如 `WHERE plant_id IN ('EAST')`。过滤可写在任一 join 表上，只要引擎能把条件传递到每张受控表。
 - 查询在独立的 `<namespace>-sage-context-sql` Athena 工作组执行，受单次扫描上限和 30 秒执行时间限制。
 
 错误以结构化形式返回，Agent 可据此自行修正后重试：
@@ -41,7 +43,7 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 | `NO_SEMANTIC_MODEL`、`RELEASE_STALE`、`FORBIDDEN` | 尚无批准的模型、模型已更新或无权访问 | — |
 | `ACCESS_AMBIGUOUS`、`ACCESS_UNAVAILABLE` | 用户属于多个访问组，或无法取得组角色凭据 | `groups` |
 
-配置访问组后，`execute_sql` 以调用者所属组的 IAM 角色执行，会话带有用户的 `SourceIdentity`，Lake Formation 按该组的数据单元格过滤器强制行列权限，即使语句未加范围条件也只返回该组可见的行。`list_domains` 与 `search_context` 显示的 `allowedScopeValues` 与执行时生效的范围一致。用户属于多个对该域有权限的访问组时返回 `ACCESS_AMBIGUOUS`。权限配置见[生产部署手册](production.md#按用户组的数据权限)。
+配置访问组后，`execute_sql` 以调用者所属组的 IAM 角色执行，会话带有用户的 `SourceIdentity`，Lake Formation 按该组的数据单元格过滤器强制行列权限，即使语句未加范围条件也只返回该组可见的行。`list_contexts` 与 `search_context` 显示的 `allowedScopeValues` 与执行时生效的范围一致。用户属于多个对该 Context 有权限的访问组时返回 `ACCESS_AMBIGUOUS`。权限配置见[生产部署手册](production.md#按用户组的数据权限)。
 
 ## Playground 问答
 
@@ -49,4 +51,20 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 
 配置模型后，SQL 由模型生成。未配置模型或问答请求传入 `"useModel": false` 时，AgentCore 选用与问题最匹配的已验证查询，同样经 `execute_sql` 执行。回答默认由结果行确定性生成；部署配置 `semantic.answerWithModel` 为 `true` 时，才把结果行（最多 100 行）发送给模型组织回答。发送给模型的内容为问题、表结构与描述、指标口径、SOP 摘要和非敏感列的样例值，用户 access token 不会发送给模型。启用前按组织的数据出境规则核对。
 
-尚无批准语义模型的业务域沿用早期的发布清单问答，工具为 `get_context` 与 `query_sql`，见[早期 SageContext 工作台记录](archive/context-workbench.md)及 [2026 年 12 月宁夏复验](production.md#2026-年-12-月-27-日宁夏-deepseek-与-mcp-复验)。
+## 试算与草稿试问
+
+审核前可用两种方式核对口径，两者都需要该 Context 的 `ontologies.write` 权限，都不改变生效修订：
+
+- **试算**：`POST /v1/contexts/:id/semantic/trial`，请求体为 `{ revision, kind, id?, sql?, dimensions? }`。`kind` 为 `metric`、`verifiedQuery` 或 `sql`。前两种用 `id` 指定修订中的指标或查询，`dimensions` 可从指标已声明的维度中选取，省略时使用全部维度。语句经过与 `execute_sql` 相同的检查和身份执行，计入同一 SQL 频率限制，最多返回 50 行，并返回扫描量与 Athena 执行 ID。失败时返回 `SQL_*` 错误，`details` 为 `{ field, message }` 列表。
+- **草稿试问**：`POST /v1/ask` 同时传入 `contextId` 与 `"target": "draft"`。响应的 `view` 为 `draft`，`revision` 为回答所用的草稿修订，`restrictedTables` 列出未参与回答的表。
+
+每个指标和已验证查询保留最近一次试算，由 `GET /v1/contexts/:id/semantic/trials`（`ontologies.read`）返回，并显示在发布页。保存内容最多 10 行，仅在查看者的授权覆盖该次试算读取的全部维度取值时显示数据行。临时 SQL 的结果不保存。
+
+草稿由编辑者编写，因此不能自行决定数据权限。查询未批准的修订时：
+
+- 只能读取已批准修订中的表，以及 Context 已挂载数据库中符合筛选条件的表。
+- 已批准的表沿用已批准的行级权限列；新表使用数据源配置的权限列。草稿删除或改动这些绑定不会生效，直到新修订获批。
+- 数据源未配置权限列且草稿也未绑定时，只有具备全部维度取值的编辑者可以读取该表。
+- 访问组成员以组角色执行。新表在修订获批并同步 Lake Formation 之前，对组角色仍不可读。
+
+尚无批准语义模型的 Context 沿用早期的发布清单问答，工具为 `get_context` 与 `query_sql`，两者同样以 `contextId` 指定 Context，见[早期 SageContext 工作台记录](archive/context-workbench.md)及 [2026 年 12 月宁夏复验](production.md#2026-年-12-月-27-日宁夏-deepseek-与-mcp-复验)。

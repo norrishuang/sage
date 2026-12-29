@@ -1,14 +1,15 @@
-import { allowedDomains, homeModule, legacyPath, managedPath, moduleEnabled, modules, navigation as navigationFor,
+import { allowedDomains, homeModule, managedPath, moduleEnabled, modules, navigation as navigationFor,
   pagePath, parseRoute } from './routes.mjs';
-import { answerView, detailView, domainPicker, domainSection, el, facts, heading, icon, link,
+import { answerView, detailView, domainPicker, domainSection, el, facts, grantScope, heading, icon, link,
   plantName, problem, recordsFor, rememberPlants, roleNames, state, timestamp } from './views.mjs';
 import { managedSection, managedDetail } from './sources.mjs';
 import { ontologySection, ontologyWorkspace } from './ontologies.mjs';
-import { semanticPage } from './semantic.mjs';
 import { releaseValidation, validationDetail, validationSection } from './validation.mjs';
 import { metricDetail, metricSection } from './metrics.mjs';
 import { releaseCandidateView, releasePath, releaseSection, retainedReleaseView } from './releases.mjs';
-import { adminPage } from './admin.mjs';
+import { contextListPage, contextPage } from './contexts.mjs';
+import { semanticAccess } from './semantic.mjs';
+import { settingsPage } from './settings.mjs';
 
 const main = document.querySelector('main');
 const nav = document.querySelector('#navigation');
@@ -40,8 +41,8 @@ async function api(path, signal, body, method = 'POST') {
   throw new RequestError(code, response.headers.get('x-request-id'), response.status, data?.error?.details);
 }
 
-const withModules = data => ({ ...data, domains: data.domains.map(domain => ({ ...domain, modules: data.modules })) });
-const domainApi = (domain, path) => '/v1/domains/' + encodeURIComponent(domain.id) + '/' + path;
+const withModules = data => ({ ...data, contexts: data.contexts.map(context => ({ ...context, modules: data.modules })) });
+const domainApi = (domain, path) => '/v1/contexts/' + encodeURIComponent(domain.id) + '/' + path;
 
 function canPreviewScope(domain, scope) {
   const plants = new Set(domain.grants.filter(grant => modules.preview.roles.includes(grant.role)).flatMap(grant => grant.plants));
@@ -49,17 +50,17 @@ function canPreviewScope(domain, scope) {
 }
 
 function renderChrome(route, home) {
-  const domains = identity?.domains ?? [];
+  const contexts = identity?.contexts ?? [];
   const active = route?.module === 'preview' ? 'releases' : route?.module;
   const anchor = module => {
     const item = link(pagePath(module), [icon(modules[module].icon), modules[module].label]);
     if (module === active) item.setAttribute('aria-current', route.id || route.plant ? 'location' : 'page');
     return item;
   };
-  const { core, legacy, grouped } = identity ? navigationFor(domains, identity.capabilities) : { core: [], legacy: [] };
-  nav.replaceChildren(...core.map(anchor), ...(grouped && legacy.length ? [el('div', { class: 'nav-group', role: 'group',
+  const { core, legacy } = identity ? navigationFor(contexts, identity.capabilities) : { core: [], legacy: [] };
+  nav.replaceChildren(...core.map(anchor), ...(legacy.length ? [el('div', { class: 'nav-group', role: 'group',
     'aria-labelledby': 'nav-legacy' }, el('p', { id: 'nav-legacy', class: 'nav-group-title' }, '高级治理（补货示例）'),
-  el('small', {}, '以下模块属于补货示例的发布流水线。'), legacy.map(anchor))] : legacy.map(anchor)));
+  el('small', {}, '以下模块属于补货示例的发布流水线。'), legacy.map(anchor))] : []));
   nav.hidden = !nav.childElementCount;
   account.replaceChildren();
   account.hidden = !identity;
@@ -70,10 +71,10 @@ function renderChrome(route, home) {
   if (!identity) return;
 
   const details = el('details', {}, el('summary', {}, '我的业务权限'));
-  details.append(el('p', { class: 'subject' }, identity.subject), ...domains.map(domain =>
-    el('section', { class: 'grant' }, el('strong', {}, domain.name), el('ul', {}, domain.grants.map(grant =>
-      el('li', {}, (roleNames[grant.role] ?? grant.role) + ' · ' + grant.plants.map(plantName).join('、')))))));
-  if (!domains.length) details.append(el('p', {}, '暂无业务域授权。'));
+  details.append(el('p', { class: 'subject' }, identity.subject), ...contexts.map(context =>
+    el('section', { class: 'grant' }, el('strong', {}, context.name), el('ul', {}, context.grants.map(grant =>
+      el('li', {}, (roleNames[grant.role] ?? grant.role) + ' · ' + grantScope(grant)))))));
+  if (!contexts.length) details.append(el('p', {}, '暂无 Context 授权。'));
   account.append(details);
 }
 
@@ -89,15 +90,22 @@ function recover(error, route, retry) {
   return problem(error, retry);
 }
 
+const noticeOf = notice => typeof notice === 'string' ? notice : undefined;
+
 function adminActions(route, signal) {
+  // Catalog writes change the Contexts and grants in /v1/me, so the session is read again.
+  const reload = notice => {
+    identity = undefined;
+    show({ focus: true, notice: noticeOf(notice) });
+  };
   return {
     signal, read: path => api('/v1/admin/' + path, signal),
     write: (path, body, method) => api('/v1/admin/' + path, signal, body, method),
     error: (error, retry) => recover(error, route, retry),
-    // Catalog writes change the domains and grants in /v1/me, so the session is read again.
-    refresh: notice => {
-      identity = undefined;
-      show({ focus: true, notice: typeof notice === 'string' ? notice : undefined });
+    refresh: reload,
+    open: (href, notice) => {
+      history.pushState(null, '', href);
+      reload(notice);
     }
   };
 }
@@ -134,7 +142,6 @@ async function readScope(module, domains, signal) {
 const metadataDescription = {
   sources: '查看 Glue 表的扫描结果和 SOP 的历史条款。',
   ontologies: '维护工作中的 OWL 本体与 R2RML 映射，查阅生效制品。',
-  semantic: '扫描数据目录生成语义模型，修订草稿并完成独立审核。',
   metrics: '查看业务指标口径，按获准的范围查询快照及组件明细。',
   validation: '查看候选的 RDF4J 校验批次、覆盖范围及发布门槛。',
   releases: '查看生效清单、候选修订与审批证据。'
@@ -145,10 +152,10 @@ function domainActions(route, domain, signal) {
     signal, read: path => api(domainApi(domain, path), signal),
     write: (path, body, method) => api(domainApi(domain, path), signal, body, method),
     error: (error, retry) => recover(error, route, retry),
-    refresh: notice => show({ focus: true, notice: typeof notice === 'string' ? notice : undefined }),
-    open: href => {
+    refresh: notice => show({ focus: true, notice: noticeOf(notice) }),
+    open: (href, notice) => {
       history.pushState(null, '', href);
-      show({ focus: true });
+      show({ focus: true, notice: noticeOf(notice) });
     }
   };
 }
@@ -163,7 +170,7 @@ function readSection(route, domains, results, signal) {
     return module === 'sources' ? [managedSection(domain, data, domainActions(route, domain, signal)), section] : section;
   });
   return [heading(modules[module].label, metadataDescription[module]),
-    domainPicker(module, domains, new URLSearchParams(location.search).get('domain') ?? undefined),
+    domainPicker(module, domains, new URLSearchParams(location.search).get('context') ?? undefined),
     el('div', { class: 'stack' }, sections)];
 }
 
@@ -203,7 +210,7 @@ async function detailPage(route, results, signal) {
     }));
     matches = historical.filter(Boolean);
   }
-  if (matches.length > 1) return [heading(modules[module].label), state('请选择业务域', '此标识存在于多个业务域。',
+  if (matches.length > 1) return [heading(modules[module].label), state('请选择 Context', '此标识存在于多个 Context。',
     el('ul', {}, matches.map(({ domain, data, record }) => el('li', {}, link(kind ? managedPath(kind, id, domain.id, revision)
       : data.coordinator ? releasePath(id, domain.id, !record.candidate) : pagePath(module, id, domain.id), domain.name)))))];
   if (!matches.length) {
@@ -300,24 +307,27 @@ async function previewPage(route, domains, signal) {
   }
   if (!available.length && matches.some(Boolean)) throw new RequestError('FORBIDDEN');
   if (!available.length) throw new RequestError('NOT_FOUND');
-  if (available.length > 1) return [heading('草稿预览'), state('请选择业务域', '此候选标识存在于多个业务域。',
+  if (available.length > 1) return [heading('草稿预览'), state('请选择 Context', '此候选标识存在于多个 Context。',
     el('ul', {}, available.map(({ domain }) => el('li', {}, link(pagePath('preview', route.id, domain.id)
       + (preparationId ? '&preparation=' + encodeURIComponent(preparationId) : ''), domain.name)))))];
   const [{ domain, manifest, preparationId: boundPreparation }] = available;
-  return questionPage(route, [domain], signal, manifest, boundPreparation);
+  return questionPage(route, [domain], signal, { manifest, preparationId: boundPreparation });
 }
 
 const semanticStatus = { answered: '回答', no_records: '无记录', failed: '未能完成查询' };
 const cellText = value => value === null || value === undefined ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value);
 
 // Renders a turn over an approved semantic model. Every value becomes a text node.
-function semanticAnswerView(result, domains) {
+// open: show the SQL, SOP sections and basis without a click.
+function semanticAnswerView(result, domains, open = false) {
+  const draft = result.view === 'draft';
   const { columns, rows, evidence, context } = result;
-  const name = domains.find(domain => domain.id === result.domainId)?.name ?? result.domainId;
+  const name = domains.find(domain => domain.id === result.contextId)?.name ?? result.contextId;
   const provider = context.sqlProvider === 'deepseek' ? 'DeepSeek' + (result.model ? ' · ' + result.model : '') : '已审核查询';
-  const expandable = (title, ...nodes) => el('details', { class: 'expandable' }, el('summary', {}, title), ...nodes);
+  const expandable = (title, ...nodes) => el('details', { class: 'expandable', open }, el('summary', {}, title), ...nodes);
   return el('article', { class: 'answer semantic-answer' },
-    el('div', { class: 'answer-label' }, icon('spark'), semanticStatus[result.status], el('span', { class: 'badge' }, '语义模型')),
+    el('div', { class: 'answer-label' }, icon('spark'), semanticStatus[result.status], el('span', { class: 'badge' }, '语义模型'),
+      el('span', { class: 'badge' + (draft ? ' access-warning' : '') }, (draft ? '草稿修订 ' : '已生效修订 ') + result.revision.slice(0, 12))),
     el('p', { class: 'conclusion' }, result.answer),
     el('p', { class: 'answer-meta' }, [name, plantName(result.plant)].filter(Boolean).join(' · ')),
     el('p', { class: 'muted' }, ['AgentCore', 'MCP', provider, 'Athena'].join(' · ')),
@@ -325,6 +335,7 @@ function semanticAnswerView(result, domains) {
       el('table', { class: 'semantic-table' },
         el('thead', {}, el('tr', {}, columns.map(column => el('th', { scope: 'col' }, column.name)))),
         el('tbody', {}, rows.map(row => el('tr', {}, columns.map(column => el('td', {}, cellText(row[column.name])))))))),
+    result.restrictedTables?.length > 0 && el('p', { class: 'muted' }, '以下草稿表因尚未确认行级权限或不在已挂载的数据源中，未参与回答：' + result.restrictedTables.join('、')),
     result.truncated && el('p', { class: 'muted' }, '结果较多，仅显示前 ' + rows.length + ' 行。'),
     result.sql && expandable('查看 SQL', el('pre', { class: 'ontology-code' }, el('code', {}, result.sql))),
     evidence.sections.length > 0 && expandable('相关 SOP 条款', el('ul', { class: 'answer-evidence' }, evidence.sections.map(section =>
@@ -332,7 +343,7 @@ function semanticAnswerView(result, domains) {
         section.summary && el('p', { class: 'citation-text' }, section.summary))))),
     expandable('查看依据', facts([
       ['模型修订', el('code', { title: result.revision }, result.revision.slice(0, 12))],
-      ['批准时间', timestamp(result.approvedAt)],
+      ['批准时间', timestamp(result.approvedAt)], ['草稿更新时间', timestamp(result.draftUpdatedAt)],
       ['Athena 执行 ID', result.queryExecutionId && el('code', {}, result.queryExecutionId)],
       ['查询次数', context.attempts], ['数据表', evidence.tables.join('、')],
       ['相关指标', evidence.metrics.map(metric => metric.label + (metric.unit ? '（' + metric.unit + '）' : '')).join('、')],
@@ -340,17 +351,23 @@ function semanticAnswerView(result, domains) {
       result.requestId && el('small', { class: 'muted' }, '请求 ID ' + result.requestId)));
 }
 
-const resultView = (result, domains) => result.mode === 'semantic' ? semanticAnswerView(result, domains) : answerView(result, domains);
+const resultView = (result, domains, open) => result.mode === 'semantic' ? semanticAnswerView(result, domains, open) : answerView(result, domains);
 
-function questionPage(route, domains, signal, manifest, preparationId) {
+// selected: the Context every question goes to. Without it, /v1/ask finds the Context in the question.
+// embedded: the page is the 试问 tab of that Context, which has its own heading.
+function questionPage(route, domains, signal, { manifest, preparationId, picker, selected, embedded = false } = {}) {
   const preview = route.module === 'preview';
   const domain = domains[0];
   const title = preview ? '草稿预览' : '你想了解什么？';
   const description = preview ? domain.name + ' · ' + manifest.releaseId
-    : '用业务语言提问，查看已生效口径和回答依据。';
-  const questions = [...new Set(domains.flatMap(item => item.exampleQuestions))];
+    : selected ? '问题只在「' + selected.name + '」中查询。' : '用业务语言提问，查看已生效口径和回答依据。';
+  const questions = [...new Set((selected ? [selected] : domains).flatMap(item => item.exampleQuestions))];
   const input = el('textarea', { id: 'question', name: 'question', maxlength: 2000, rows: 3,
     placeholder: '输入你的业务问题', required: true, oninput: () => { selection = null; } });
+  // Editors can check a draft before its review. A conversation stays with one revision.
+  const target = embedded && semanticAccess(selected).edit ? el('select', { name: 'target', onchange: () => startOver() },
+    el('option', { value: 'approved' }, '已生效修订'), el('option', { value: 'draft' }, '当前草稿')) : null;
+  if (target) target.value = 'approved';
   const send = el('button', { type: 'submit', class: 'primary' }, '发送问题', icon('arrow'));
   const restart = el('button', { type: 'button', class: 'secondary', hidden: true, onclick: startOver }, '开始新对话');
   const status = el('div', { role: 'status', class: 'query-status' });
@@ -359,6 +376,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
   const historyPanel = el('details', { class: 'expandable', hidden: true },
     el('summary', {}, '此前问答'), earlier);
   const form = el('form', { class: 'composer', onsubmit: event => { event.preventDefault(); query(); } },
+    target && el('label', { class: 'revision-choice' }, '回答依据', target),
     el('label', { for: 'question' }, '业务问题'), input, el('div', { class: 'form-actions' }, restart, status, send));
   let busy = false;
   let conversationId;
@@ -392,22 +410,24 @@ function questionPage(route, domains, signal, manifest, preparationId) {
     current = undefined;
     output.replaceChildren();
     input.readOnly = restart.disabled = true;
+    if (target) target.disabled = true;
     send.setAttribute('aria-disabled', 'true');
     status.textContent = '正在读取业务数据…';
     try {
       if (!identity) {
         identity = withModules(await api('/v1/me', signal));
         if (signal.aborted) return;
-        renderChrome(route, homeModule(identity.domains, identity.capabilities));
-        const authorized = allowedDomains(identity.domains, route.module);
-        if (!authorized.length || (preview && !authorized.some(item => item.id === domain.id))) {
+        renderChrome(route, homeModule(identity.contexts, identity.capabilities));
+        const authorized = allowedDomains(identity.contexts, preview ? 'preview' : 'playground');
+        if (!authorized.length || ((preview || embedded) && !authorized.some(item => item.id === domain.id))) {
           throw new RequestError('FORBIDDEN');
         }
       }
       const result = preview
         ? await api(domainApi(domain, 'preview'), signal, { question, candidateId: route.id,
           ...(preparationId && { preparationId }) })
-        : await api('/v1/ask', signal, { question, ...(conversationId && { conversationId }),
+        : await api('/v1/ask', signal, { question, ...(selected && { contextId: selected.id }),
+          ...(target?.value === 'draft' && { target: 'draft' }), ...(conversationId && { conversationId }),
           ...(conversationId && optionId && { optionId }) });
       if (signal.aborted) return;
       const clarification = result.status === 'clarification_required';
@@ -418,7 +438,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
       }
       if (!preview) conversationId = result.conversationId;
       current = el('div', { class: 'question-turn' }, el('p', { class: 'asked' }, question), clarification
-        ? panelClarification(result, question) : preview ? compareWithActive(result, question) : resultView(result, domains));
+        ? panelClarification(result, question) : preview ? compareWithActive(result, question) : resultView(result, domains, embedded));
       output.replaceChildren(current);
       selection = null;
       if (conversationId) {
@@ -443,6 +463,7 @@ function questionPage(route, domains, signal, manifest, preparationId) {
       if (!signal.aborted) {
         busy = false;
         input.readOnly = restart.disabled = false;
+        if (target) target.disabled = false;
         send.removeAttribute('aria-disabled');
         status.textContent = '';
       }
@@ -453,10 +474,10 @@ function questionPage(route, domains, signal, manifest, preparationId) {
     return el('section', { class: 'panel clarification' }, el('h2', {}, '请补充问题范围'),
       el('p', {}, result.clarification),
       result.options?.length > 0 && el('div', { class: 'suggestions' }, result.options.map(option => {
-        const reply = option.reply ?? [option.plantName, option.domainName].filter(Boolean).join('');
+        const reply = option.reply ?? [option.plantName, option.contextName].filter(Boolean).join('');
         return el('button', { type: 'button', class: 'secondary', onclick: () => {
           if (!busy) fill(conversationId ? reply : reply + '：' + question, option.optionId);
-        } }, option.label ?? [option.domainName, option.plantName].filter(Boolean).join(' · '));
+        } }, option.label ?? [option.contextName, option.plantName].filter(Boolean).join(' · '));
       })));
   }
 
@@ -473,11 +494,11 @@ function questionPage(route, domains, signal, manifest, preparationId) {
         const result = await api('/v1/ask', signal, { question });
         if (signal.aborted || !comparison.isConnected) return;
         const snapshot = draft.snapshotId ?? draft.evidence?.[0]?.snapshotId;
-        const aligned = result.view === 'published' && result.domainId === draft.domainId && result.plant === draft.plant
+        const aligned = result.view === 'published' && result.contextId === draft.contextId && result.plant === draft.plant
           && result.dataAsOf === draft.dataAsOf && snapshot && (result.snapshotId ?? result.evidence?.[0]?.snapshotId) === snapshot;
         activeOutput.replaceChildren(el('h2', {}, '生效口径'), aligned ? answerView(result, domains)
           : state('无法直接对照', result.status === 'clarification_required' ? result.clarification
-            : '请使用包含明确业务域和工厂的同一问题查询同一数据快照。'));
+            : '请使用包含明确 Context 和工厂的同一问题查询同一数据快照。'));
       } catch (error) {
         if (!signal.aborted && comparison.isConnected) activeOutput.replaceChildren(recover(error, route, compare));
       } finally {
@@ -490,8 +511,10 @@ function questionPage(route, domains, signal, manifest, preparationId) {
 
   return el('div', { class: 'playground' },
     preview && link(pagePath('releases', route.id, domain.id), '← 返回候选详情', 'back'),
-    heading(title, description, preview && manifest.kind === 'fixture' ? '合成样例' : null),
-    form,
+    embedded ? el('p', { class: 'muted' }, target ? '问题只在此 Context 中查询。用草稿试问不影响生效修订，数据权限与正式问答相同。'
+      : '问题只在此 Context 中查询，回答使用当前生效修订。')
+      : heading(title, description, preview && manifest.kind === 'fixture' ? '合成样例' : null),
+    picker, form,
     questions.length > 0 && el('section', { class: 'examples', 'aria-labelledby': 'examples-title' },
       el('h2', { id: 'examples-title' }, '示例问题'),
       el('div', { class: 'suggestions' }, questions.map(question => el('button', {
@@ -504,8 +527,6 @@ async function show({ focus = false, notice } = {}) {
   navigation?.abort();
   navigation = new AbortController();
   const { signal } = navigation;
-  const oldPath = legacyPath(location.hash);
-  if (oldPath) history.replaceState(null, '', oldPath);
   let route = parseRoute(location.pathname);
   const waiting = el('p', { role: 'status', class: 'loading' }, '正在加载…');
   main.setAttribute('aria-busy', 'true');
@@ -522,7 +543,7 @@ async function show({ focus = false, notice } = {}) {
       identity = withModules(sessionData);
       rememberPlants(sessionData.plants);
     }
-    const home = homeModule(identity.domains, identity.capabilities);
+    const home = homeModule(identity.contexts, identity.capabilities);
     if (route?.module === 'home' && home) {
       history.replaceState(null, '', pagePath(home));
       route = parseRoute(location.pathname);
@@ -530,30 +551,33 @@ async function show({ focus = false, notice } = {}) {
     renderChrome(route, home);
 
     let content;
-    if (!route || (route.module !== 'home' && !moduleEnabled(identity.capabilities, route.module))) {
-      // Lightweight deployments have no replenishment pipeline; the admin page needs catalog.admin.
-      throw new RequestError(route?.module === 'admin' ? 'FORBIDDEN' : 'NOT_FOUND');
-    } else if (route.module === 'admin') {
-      content = await adminPage(route, adminActions(route, signal), new URLSearchParams(location.search).get('domain'));
+    const params = new URLSearchParams(location.search);
+    if (!route || !moduleEnabled(identity.capabilities, route.module)) {
+      // The replenishment pipeline exists in advanced deployments only.
+      throw new RequestError('NOT_FOUND');
+    } else if (route.module === 'settings') {
+      content = await settingsPage(identity, adminActions(route, signal));
     } else if (!home) {
       content = [heading('业务工作台'), state('暂无业务访问权限', '请联系业务管理员获取授权。')];
+    } else if (route.module === 'contexts') {
+      const admin = adminActions(route, signal);
+      const actionsFor = context => domainActions(route, context, signal);
+      content = route.id ? await contextPage(route, identity, admin, actionsFor, { revision: params.get('revision'),
+        ask: context => questionPage(route, [context], signal, { selected: context, embedded: true }) })
+        : await contextListPage(identity, admin, actionsFor);
     } else {
       if (identity.modules && !identity.modules.includes(route.module)) throw new RequestError('NOT_IMPLEMENTED');
-      const domains = allowedDomains(identity.domains, route.module);
+      const domains = allowedDomains(identity.contexts, route.module);
       if (!domains.length) throw new RequestError('FORBIDDEN');
-      const selected = new URLSearchParams(location.search).get('domain');
-      const filtered = selected === null || route.module === 'playground' ? domains : domains.filter(item => item.id === selected);
+      const selected = params.get('context');
+      const filtered = selected === null ? domains : domains.filter(item => item.id === selected);
       if (!filtered.length) throw new RequestError('FORBIDDEN');
 
       if (route.module === 'playground') {
-        content = questionPage(route, filtered, signal);
+        content = questionPage(route, domains, signal, { selected: selected === null ? undefined : filtered[0],
+          picker: domainPicker('playground', domains, selected ?? undefined) });
       } else if (route.module === 'validation') {
         content = await validationPage(route, domains, filtered, signal, selected);
-      } else if (route.module === 'semantic') {
-        content = [heading(modules.semantic.label, metadataDescription.semantic),
-          domainPicker('semantic', domains, selected ?? undefined),
-          await semanticPage(filtered, identity, domain => domainActions(route, domain, signal),
-            new URLSearchParams(location.search).get('revision'))];
       } else if (route.module === 'preview') {
         content = await previewPage(route, filtered, signal);
       } else if (route.plant) {
@@ -576,7 +600,7 @@ async function show({ focus = false, notice } = {}) {
   } catch (error) {
     if (!signal.aborted) {
       const retry = !['FORBIDDEN', 'NOT_FOUND', 'NOT_IMPLEMENTED'].includes(error.code) && (() => show({ focus }));
-      const home = identity && homeModule(identity.domains, identity.capabilities);
+      const home = identity && homeModule(identity.contexts, identity.capabilities);
       main.replaceChildren(heading(modules[route?.module]?.label ?? '工作台'), recover(error, route, retry),
         home && !retry
           ? link(pagePath(home), '返回首页', 'back') : document.createTextNode(''));
@@ -594,5 +618,4 @@ document.addEventListener('click', event => {
   show({ focus: true });
 });
 window.addEventListener('popstate', () => show({ focus: true }));
-window.addEventListener('hashchange', () => { if (legacyPath(location.hash)) show({ focus: true }); });
 show();

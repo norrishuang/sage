@@ -44,7 +44,8 @@ const sqlSystem = [
   '10. When previous is present, it describes the last answered turn of this conversation: its questions, oldest first, its SQL '
     + 'and the number of rows shown. Use it only when the question continues that turn, for example with another scope value, '
     + 'period or breakdown, and adapt its SQL then. Replace its scope values with requiredScopeValues. Otherwise ignore it.',
-  '11. When the question asks for a scope value outside requiredScopeValues, return null for sql and explain it.',
+  '11. When the question asks for a value of a scope in requiredScopeValues that is not listed there, return null for sql and '
+    + 'explain it. When requiredScopeValues is empty, the data has no scope restriction.',
   untrusted
 ].join('\n');
 
@@ -159,7 +160,13 @@ export function createSemanticRelay({ semantic, retrieval, chat, answerWithModel
   if (!chat) return null;
   const indexes = new Map();
 
-  async function contextFor({ domainId, question, previous, revision, allowed }) {
+  // target draft: the caller has checked that the user may edit the Context.
+  async function modelFor({ domainId, revision, allowed, target }) {
+    if (target === 'draft') {
+      const draft = await semantic.draft(domainId, allowed);
+      if (draft?.revision !== revision) fail('RELEASE_STALE');
+      return { model: draft.model, index: retrieval.buildIndex(draft.model) };
+    }
     const approved = await semantic.approved(domainId);
     if (!approved || approved.revision !== revision) fail('RELEASE_STALE');
     let index = indexes.get(revision);
@@ -168,10 +175,15 @@ export function createSemanticRelay({ semantic, retrieval, chat, answerWithModel
       indexes.set(revision, index);
       if (indexes.size > 32) indexes.delete(indexes.keys().next().value);
     }
-    const allowedScopeValues = Object.fromEntries((approved.model.scopes ?? []).map(({ id }) => [id, allowed]));
+    return { model: approved.model, index };
+  }
+
+  async function contextFor({ question, previous, allowed, ...input }) {
+    const { model, index } = await modelFor({ ...input, allowed });
+    const allowedScopeValues = Object.fromEntries((model.scopes ?? []).map(({ id }) => [id, allowed]));
     // A follow-up rarely repeats the business terms, so the earlier questions help to find its tables.
     const search = [question, ...(previous?.questions ?? []).toReversed()].join('\n');
-    return { model: approved.model, context: { ...retrieval.searchContext(index, search), allowedScopeValues } };
+    return { model, context: { ...retrieval.searchContext(index, search), allowedScopeValues } };
   }
 
   async function call(record, timeoutMs, action) {
@@ -190,10 +202,10 @@ export function createSemanticRelay({ semantic, retrieval, chat, answerWithModel
   return {
     model: chat.model,
     answersWithModel: answerWithModel,
-    async sql({ domainId, question, previous: last, focus, revision, previousAttempts, allowed }, record = {}) {
+    async sql({ domainId, question, previous: last, focus, revision, target, previousAttempts, allowed }, record = {}) {
       const previous = checkPrevious(last);
       const attempts = checkAttempts(previousAttempts);
-      const { model, context } = await contextFor({ domainId, question, previous, revision, allowed });
+      const { model, context } = await contextFor({ domainId, question, previous, revision, target, allowed });
       const narrowed = checkFocus(focus, model, allowed);
       record.attempt = attempts.length + 1;
       const { sql, explanation, model: name } = await call(record, sqlTimeoutMs, signal =>
@@ -202,10 +214,10 @@ export function createSemanticRelay({ semantic, retrieval, chat, answerWithModel
       else record.outcome = 'unanswerable';
       return { provider: 'deepseek', model: name ?? chat.model, revision, sql, explanation, answerWithModel };
     },
-    async answer({ domainId, question, revision, allowed, ...input }, record = {}) {
+    async answer({ domainId, question, revision, target, allowed, ...input }, record = {}) {
       if (!answerWithModel) fail('NOT_FOUND');
       const result = checkResult(input);
-      const { context } = await contextFor({ domainId, question, revision, allowed });
+      const { context } = await contextFor({ domainId, question, revision, target, allowed });
       record.sqlSha256 = hash(result.sql);
       const { answer, model: name } = await call(record, answerTimeoutMs, signal =>
         writeAnswer({ chat, question, context, ...result, signal }));

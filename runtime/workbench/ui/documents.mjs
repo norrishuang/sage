@@ -15,7 +15,7 @@ const button = (label, onclick, hook, klass = 'secondary') =>
 const bytes = text => new TextEncoder().encode(text).length;
 const documentPath = (id, revision) => 'documents/' + encodeURIComponent(id) + '/revisions/' + revision;
 
-export async function loadDocuments(actions) {
+async function loadDocuments(actions) {
   try {
     return await actions.read('documents');
   } catch (error) {
@@ -52,16 +52,16 @@ function revisionList(doc, actions) {
       button('修订 ' + revision + (revision === doc.revision ? '（最新）' : ''), () => open(revision), 'open-revision'))), output);
 }
 
-function documentItem(doc, access, actions, form) {
+function documentItem(doc, edit, actions, form) {
   return el('article', { class: 'semantic-item', 'data-document': doc.id },
     el('div', { class: 'panel-title' }, el('strong', {}, doc.title), el('span', { class: 'badge' }, documentKinds[doc.kind] ?? doc.kind)),
     facts([['标识', code(doc.id)], ['版本', doc.version], ['当前修订', doc.revision != null && '修订 ' + doc.revision],
       ['更新人', actor(doc.updatedBy)], ['更新时间', timestamp(doc.updatedAt)]].filter(([, value]) => value !== false)),
     sectionList(doc.sections), revisionList(doc, actions),
-    access.edit && el('div', { class: 'semantic-actions' }, button('上传新修订', () => form.revise(doc), 'revise-document')));
+    edit && el('div', { class: 'semantic-actions' }, button('上传新修订', () => form.revise(doc), 'revise-document')));
 }
 
-function uploadForm(actions, unsaved) {
+function uploadForm(actions) {
   const control = writer(actions);
   const title = el('h3', {}, '上传新文档');
   const kind = el('select', { name: 'kind' }, Object.entries(documentKinds).map(([value, label]) => el('option', { value }, label)));
@@ -96,8 +96,6 @@ function uploadForm(actions, unsaved) {
   }
 
   async function submit() {
-    const blocked = unsaved?.();
-    if (blocked) return control.warn(blocked);
     const documentTitle = name.value.trim();
     if (!documentTitle) return control.warn('请输入文档标题。');
     let body;
@@ -148,17 +146,16 @@ function uploadForm(actions, unsaved) {
   };
 }
 
-// unsaved() names edits elsewhere on the page that a reload after saving would discard.
-export function documentsPanel(domain, access, actions, loaded, unsaved) {
-  const { documents, error } = loaded ?? {};
+// 文档 tab: governed SOPs, glossaries and policies of the Context.
+export async function documentsTab(edit, actions) {
+  const { documents, error } = await loadDocuments(actions);
   if (error && ['NOT_FOUND', 'NOT_IMPLEMENTED'].includes(error.code)) {
-    return el('section', { class: 'panel', 'data-panel': 'documents' }, el('h2', {}, domain.name + ' · 业务文档'),
-      muted('此环境尚未接入业务文档。'));
+    return [el('section', { class: 'panel', 'data-panel': 'documents' }, el('h2', {}, '业务文档'), muted('此环境尚未接入业务文档。'))];
   }
-  const form = access.edit && !error && uploadForm(actions, unsaved);
-  return el('section', { class: 'panel', 'data-panel': 'documents' }, el('h2', {}, domain.name + ' · 业务文档'),
+  const form = edit && !error && uploadForm(actions);
+  return [el('section', { class: 'panel', 'data-panel': 'documents' }, el('h2', {}, '业务文档'),
     muted('SOP、术语表和制度用于归纳语义模型，并在回答中作为条款依据。'),
     error ? actions.error(error, () => actions.refresh())
-      : documents?.length ? documents.map(doc => documentItem(doc, access, actions, form)) : muted('暂无文档。'),
-    form && form.node);
+      : documents?.length ? documents.map(doc => documentItem(doc, edit, actions, form)) : muted('暂无文档。'),
+    form && form.node)];
 }

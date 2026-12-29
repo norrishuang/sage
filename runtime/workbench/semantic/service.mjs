@@ -3,7 +3,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createS3Store } from '../sources/aws.mjs';
 import { fail, SageError } from '../errors.mjs';
-import { checkSemanticModel } from './model.mjs';
+import { checkSemanticModel, confirmed, dropDangling } from './model.mjs';
+import { importOntology } from './ontology-import.mjs';
+import { modelToTurtle } from './rdf.mjs';
+import { diffModels, listRevisions } from './revisions.mjs';
+import { guardRevision } from './draft-guard.mjs';
 
 const operationPattern = /^[a-zA-Z0-9._-]{1,128}$/;
 const revisionPattern = /^[a-f0-9]{64}$/;
@@ -12,6 +16,7 @@ const glob = /^[a-z0-9_*]{1,128}$/;
 const scanStaleMs = 30 * 60 * 1000;
 const historyLimit = 200;
 const scanLimit = 20;
+const trialLimit = 100;
 // The S3 state store is keyed by domain and plant. The semantic model is domain-wide.
 const domainScope = domainId => ({ domainId, plant: 'domain' });
 
@@ -19,8 +24,10 @@ export const semanticFields = {
   'semantic.scan': ['operationId', 'databases', 'include', 'exclude', 'profile', 'induce', 'shareSampleValues'],
   'semantic.draft': ['operationId', 'expectedVersion', 'model'],
   'semantic.adopt': ['operationId', 'expectedVersion', 'revision'],
+  'semantic.ontology.import': ['operationId', 'expectedVersion', 'format', 'text', 'mappings'],
   'semantic.submit': ['operationId', 'expectedVersion'],
-  'semantic.review': ['operationId', 'revision', 'decision', 'reason']
+  'semantic.review': ['operationId', 'revision', 'decision', 'reason'],
+  'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions']
 };
 
 const sortKeys = value => Array.isArray(value) ? value.map(sortKeys)
@@ -82,10 +89,10 @@ export function bindSourceScopes(sources, config) {
   });
 }
 
-// Keeps reviewer-owned content when a fresh scan replaces scan and LLM content.
+// Keeps content that people confirmed or imported when a fresh scan replaces scan and LLM content.
 export function overlayHuman(fresh, current) {
   if (!current) return fresh;
-  const human = item => item?.origin === 'human';
+  const human = confirmed;
   const merge = (key, freshItems = [], currentItems = []) => {
     const kept = currentItems.filter(human);
     const ids = new Set(kept.map(item => item.id));
@@ -121,8 +128,31 @@ export function overlayHuman(fresh, current) {
   for (const key of ['scopes', 'relationships', 'metrics', 'verifiedQueries', 'documents']) {
     if (!model[key]?.length) delete model[key];
   }
-  // Human elements may point at tables the new scan no longer finds. Keep the fresh model then.
-  return checkSemanticModel(model).length ? fresh : model;
+  if (!checkSemanticModel(model).length) return model;
+  // Kept elements may point at tables or columns the new scan no longer finds. Only those are lost.
+  const trimmed = dropDangling(model);
+  for (const key of ['relationships', 'metrics', 'verifiedQueries']) if (!trimmed[key]?.length) delete trimmed[key];
+  return checkSemanticModel(trimmed).length ? fresh : trimmed;
+}
+
+// The catalog decides the row-level dimension of a managed Context, so a scan drops the one an earlier draft had.
+// Column bindings that people edited stay while their dimension exists.
+export function alignScopes(model, fresh) {
+  const ids = new Set((fresh.scopes ?? []).map(({ id }) => id));
+  const bound = new Map(fresh.sources.map(source => [source.database + '.' + source.table, source.rowScopes]));
+  const { scopes, ...rest } = model;
+  return { ...rest, ...(ids.size ? { scopes: fresh.scopes } : {}), sources: model.sources.map(({ rowScopes = {}, ...source }) => {
+    const kept = Object.entries(rowScopes).filter(([id]) => ids.has(id));
+    const columns = kept.length ? Object.fromEntries(kept) : bound.get(source.database + '.' + source.table);
+    return { ...source, ...(columns ? { rowScopes: columns } : {}) };
+  }) };
+}
+
+const hasDimension = domain => !domain.managed || domain.plants.length > 0;
+function checkDimension(domain, model) {
+  if (hasDimension(domain) || (!model.scopes?.length && !model.sources?.some(source => Object.keys(source?.rowScopes ?? {}).length))) return;
+  throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'),
+    { details: ['/scopes and rowScopes must be absent: the Context has no row-level dimension'] });
 }
 
 const initialState = () => ({ sequence: 0, version: 0, draft: null, review: null, approved: null,
@@ -139,9 +169,11 @@ export function configureSemantic(env, catalog, dependencies = {}) {
   const store = dependencies.store ?? createS3Store({ bucket, prefix: 'semantic', initialState });
   // lookup resolves domains that are not in the static catalog (managed domains) with their semantic configuration.
   // documents returns the current governed documents of a domain; accessGroups the access groups with their effective
-  // grants for Lake Formation sync.
+  // grants for Lake Formation sync; contexts the IDs of every Context whose approved model can share tables with
+  // another; recordAccess keeps the outcome of the sync that an approval ran.
   const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri, verifyQuery, syncAccess,
-    lookup, documents: currentDocuments, accessGroups,
+    lookup, documents: currentDocuments, accessGroups, recordAccess,
+    contexts = async () => catalog.domains.map(({ id }) => id),
     now = () => new Date(), schedule = task => { task().catch(() => {}); } } = dependencies;
 
   const read = async domainId => (await store.load(domainScope(domainId))).state;
@@ -248,16 +280,24 @@ export function configureSemantic(env, catalog, dependencies = {}) {
         sources: bindSourceScopes(sources, config), scopes: config.scopes ?? []
       });
       if (registered.length) fresh.documents = registered;
-      const draft = overlayHuman(fresh, current);
+      const overlaid = overlayHuman(fresh, current);
+      const draft = domain.managed ? alignScopes(overlaid, fresh) : overlaid;
       if (registered.length) draft.documents = registered;
       let model = draft;
       let induction = null;
       if (request.induce !== false && chat) {
-        const result = await induceModel({ draft, chat, documents: draft.documents ?? [],
+        const induce = () => induceModel({ draft, chat, documents: draft.documents ?? [],
           shareSampleValues: request.shareSampleValues !== false });
-        model = result.model;
-        induction = { model: result.report.model, accepted: result.report.accepted, dropped: result.report.dropped.length,
-          repaired: result.report.repaired };
+        try {
+          // A slow model answer is retried once; a model that still fails leaves the scanned draft in place.
+          const result = await induce().catch(error => error?.code === 'MODEL_TIMEOUT' ? induce() : Promise.reject(error));
+          model = result.model;
+          induction = { model: result.report.model, accepted: result.report.accepted, dropped: result.report.dropped.length,
+            repaired: result.report.repaired };
+        } catch (error) {
+          if (!(error instanceof SageError) || !['MODEL_TIMEOUT', 'MODEL_UNAVAILABLE'].includes(error.code)) throw error;
+          induction = { model: chat.model, errorCode: error.code };
+        }
       }
       const revision = await putModel(domainId, model);
       await finish({ status: 'succeeded', revision, skipped: scanned.skipped.slice(0, 100), truncated: scanned.truncated,
@@ -270,7 +310,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
 
   // Compiles every verified query with Athena before a reviewer can approve the revision.
   async function verifyQueries(domainId, revision) {
-    if (!verifyQuery) return;
+    if (!verifyQuery) return { status: 'skipped' };
     const model = await getModel(domainId, revision);
     const errors = [];
     for (const query of model.verifiedQueries ?? []) {
@@ -282,16 +322,56 @@ export function configureSemantic(env, catalog, dependencies = {}) {
           + (error?.tables ? ' ' + error.tables.join(', ') : ''));
       }
     }
-    if (errors.length) throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'), { details: errors });
+    return { status: errors.length ? 'failed' : 'passed', queries: model.verifiedQueries?.length ?? 0,
+      checkedAt: now().toISOString(), ...(errors.length ? { errors } : {}) };
+  }
+
+  // Brings Lake Formation in line with one revision, by default the approved one. Grants or the approved revision can
+  // change while a sync runs, and the slower sync would leave its older result, so it then runs again.
+  async function syncLakeFormation(domainId, target) {
+    const started = Date.now();
+    const inputs = async () => ({ groups: accessGroups ? await accessGroups() : undefined,
+      approved: (await read(domainId)).approved?.revision });
+    const total = { created: [], updated: [], deleted: [], granted: [], revoked: [], unchanged: [], errors: [] };
+    let current = await inputs();
+    for (let attempt = 1; ; attempt++) {
+      const revision = target ?? current.approved;
+      if (!revision) return null;
+      const model = await getModel(domainId, revision);
+      const previous = current.approved && current.approved !== revision ? await getModel(domainId, current.approved) : null;
+      // An unreadable model of another Context stops the sync: without it, shared tables would lose its permissions.
+      const others = (await Promise.all((await contexts()).filter(id => id !== domainId).map(async id => {
+        const { approved } = await read(id);
+        return approved ? getModel(id, approved.revision) : null;
+      }))).filter(Boolean);
+      const report = await syncAccess(model, previous, { ...(current.groups ? { groups: current.groups } : {}),
+        ...(others.length ? { others } : {}) });
+      for (const key of Object.keys(total)) if (key !== 'errors') total[key].push(...report[key]);
+      total.errors = report.errors;
+      const latest = await inputs();
+      if (canonicalJson(latest) === canonicalJson(current)) return total;
+      if (attempt === 3 || Date.now() - started > 20_000) {
+        total.errors = [...report.errors, { operation: 'sync', entry: domainId, error: 'ACCESS_CHANGED' }];
+        return total;
+      }
+      current = latest;
+    }
+  }
+  const accessCounts = report => ({ syncedAt: now().toISOString(), ...Object.fromEntries(['created', 'updated', 'deleted', 'granted',
+    'revoked', 'unchanged'].map(key => [key, report[key].length])) });
+
+  // Applies the current grants of a Context, archived ones included, to the tables of its approved revision.
+  async function syncContextAccess(domainId) {
+    const report = syncAccess ? await syncLakeFormation(domainId) : null;
+    if (!report) return null;
+    const { unchanged, ...counts } = accessCounts(report);
+    return { ...counts, errors: report.errors.slice(0, 100) };
   }
 
   async function applyAccessSync(domainId, revision) {
-    const model = await getModel(domainId, revision);
-    const { approved } = await read(domainId);
-    const previous = approved && approved.revision !== revision ? await getModel(domainId, approved.revision) : null;
     let report;
     try {
-      report = await syncAccess(model, previous, accessGroups ? { groups: await accessGroups() } : undefined);
+      report = await syncLakeFormation(domainId, revision);
     } catch (error) {
       throw Object.assign(new SageError('ACCESS_SYNC_FAILED'),
         { details: [error instanceof SageError ? error.code : 'ACCESS_SYNC_FAILED'] });
@@ -300,9 +380,11 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       throw Object.assign(new SageError('ACCESS_SYNC_FAILED'),
         { details: report.errors.slice(0, 50).map(({ operation, entry, error }) => `${operation} ${entry}: ${error}`) });
     }
-    const count = key => report[key].length;
-    return { syncedAt: now().toISOString(), created: count('created'), updated: count('updated'), deleted: count('deleted'),
-      granted: count('granted'), revoked: count('revoked'), unchanged: count('unchanged') };
+    const access = accessCounts(report);
+    const { unchanged, ...counts } = access;
+    // The approval stands without this copy for the access page.
+    await recordAccess?.(domainId, { ...counts, errors: [] })?.catch(() => {});
+    return access;
   }
 
   async function approveGraph(domainId, revision) {
@@ -314,15 +396,50 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     return iri;
   }
 
-  // Everything a revision must pass before agents can use it.
-  async function prepareApproval(domainId, revision) {
-    await verifyQueries(domainId, revision);
+  // Everything a revision must pass before agents can use it. checks collects the results, also when one of them fails.
+  async function prepareApproval(domainId, revision, checks = {}) {
+    checks.verification = await verifyQueries(domainId, revision);
+    if (checks.verification.errors) {
+      throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'), { details: checks.verification.errors });
+    }
     // Lake Formation must enforce the new revision's tables and scopes before agents can use it.
-    const access = syncAccess ? await applyAccessSync(domainId, revision) : null;
-    return { access, graph: await approveGraph(domainId, revision) };
+    if (syncAccess) {
+      try {
+        checks.access = await applyAccessSync(domainId, revision);
+      } catch (error) {
+        checks.access = { status: 'failed', errorCode: error instanceof SageError ? error.code : 'ACCESS_SYNC_FAILED',
+          ...(error.details ? { errors: error.details } : {}) };
+        throw error;
+      }
+    }
+    checks.graph = await approveGraph(domainId, revision);
+    return checks;
   }
-  const approval = (revision, actor, at, { access, graph }) => ({ revision, approvedBy: actor, approvedAt: at, graphIri: graph,
-    ...(access ? { access } : {}) });
+  const approval = (revision, actor, at, { verification, access, graph }) => ({ revision, approvedBy: actor, approvedAt: at,
+    graphIri: graph, verification, ...(access ? { access } : {}) });
+  // The check results kept with a history event. Long error lists stay in the response of the failed approval only.
+  const recorded = ({ verification, access }) => {
+    const short = result => result?.errors
+      ? { ...result, errors: result.errors.slice(0, 10).map(text => String(text).slice(0, 500)) } : result;
+    return { ...(verification ? { verification: short(verification) } : {}), ...(access ? { access: short(access) } : {}) };
+  };
+
+  // An approval that fails its checks leaves the submission pending. Its result is kept for the revision list.
+  async function approvalChecks(domainId, revision, actor) {
+    const checks = {};
+    try {
+      return await prepareApproval(domainId, revision, checks);
+    } catch (error) {
+      if (checks.verification?.errors || checks.access?.errorCode) {
+        await update(domainId, state => {
+          if (state.review?.revision !== revision) return undefined;
+          state.history.push({ event: 'review.failed', revision, actor, at: now().toISOString(), ...recorded(checks) });
+          return state;
+        }).catch(() => {});
+      }
+      throw error;
+    }
+  }
 
   // Approves the first revision of a domain without a reviewer. An approved revision is never replaced.
   async function bootstrap({ domainId, model, actor, event }) {
@@ -337,20 +454,64 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       if (!installed) return undefined;
       const at = now().toISOString();
       state.approved = approval(revision, actor, at, prepared);
-      state.history.push({ event, revision, actor, at });
+      state.history.push({ event, revision, actor, at, ...recorded(prepared) });
       return state;
     });
     return { installed, approved: state.approved };
+  }
+
+  // One stored revision as a caller with these scope values may query it. The approved revision needs no limits beyond
+  // its own; any other one is limited by what the approved revision and the Context configuration confirm.
+  async function guarded(domainId, revision, values) {
+    const { domain, config } = await resolve(domainId);
+    const { approved, scans } = await read(domainId);
+    const stored = await getModel(domainId, revision);
+    const base = { revision, stored, plants: domain.plants ?? [] };
+    if (approved?.revision === revision) return { ...base, model: stored, blocked: [], unbound: [] };
+    const scan = scans.findLast(item => item.status === 'succeeded' && item.revision);
+    const [current, scanned] = await Promise.all([approved, scan].map(item => item ? getModel(domainId, item.revision) : null));
+    return { ...base, ...guardRevision(stored, { approved: current, config, scanned, domain, values }) };
+  }
+
+  // The current draft for a trial question. Never the source of what agents and other users see.
+  async function draftFor(domainId, values) {
+    const { draft } = await read(domainId);
+    return draft ? { ...await guarded(domainId, draft.revision, values), updatedAt: draft.updatedAt } : null;
+  }
+
+  // Trials belong to elements, not to the draft, so they leave its version alone.
+  const recordTrial = (domainId, trial) => update(domainId, state => {
+    const key = trial.kind + ':' + trial.id;
+    const { [key]: _previous, ...others } = state.trials ?? {};
+    state.trials = Object.fromEntries([...Object.entries(others).slice(-trialLimit + 1), [key, trial]]);
+    return state;
+  });
+
+  async function trials(domainId) {
+    await resolve(domainId);
+    const { trials: recorded = {}, draft, review, approved } = await read(domainId);
+    const list = Object.values(recorded);
+    const pointers = Object.entries({ draft, review, approved }).filter(([, item]) => item && list.length);
+    return { trials: list, pointers: Object.fromEntries(await Promise.all(pointers
+      .map(async ([name, { revision }]) => [name, await getModel(domainId, revision)]))) };
   }
 
   const actions = {
     async 'semantic.state'({ domainId, config }) {
       const state = await read(domainId);
       return { configured: Boolean(config), databases: config?.databases ?? [],
-        sources: (config?.sources ?? []).map(({ access, ...source }) => source), ...view(state) };
+        // access: whether the Workbench role can read a managed source, as the last check recorded it.
+        sources: config?.sources ?? [], ...view(state) };
     },
     async 'semantic.revision'({ domainId, resourceId }) {
       return { revision: resourceId, model: await getModel(domainId, resourceId) };
+    },
+    async 'semantic.revisions'({ domainId }) {
+      return { revisions: listRevisions(await read(domainId)) };
+    },
+    async 'semantic.diff'({ domainId, query: { from, to } }) {
+      const [before, after] = await Promise.all([from ? getModel(domainId, from) : null, getModel(domainId, to)]);
+      return { from: from ?? null, to, changes: diffModels(before, after) };
     },
     async 'semantic.scan.detail'({ domainId, resourceId }) {
       const scan = view(await read(domainId)).scans.find(item => item.id === resourceId);
@@ -395,8 +556,9 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       }
       return result;
     },
-    async 'semantic.draft'({ domainId, actor, payload }) {
+    async 'semantic.draft'({ domainId, domain, actor, payload }) {
       if (!payload.model || typeof payload.model !== 'object') fail('BAD_REQUEST');
+      if (Array.isArray(payload.model.sources)) checkDimension(domain, payload.model);
       const revision = await putModel(domainId, payload.model);
       return setDraft(domainId, actor, payload, revision, 'edit');
     },
@@ -404,7 +566,44 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       await getModel(domainId, payload.revision);
       return setDraft(domainId, actor, payload, payload.revision, 'adopt');
     },
-    async 'semantic.submit'({ domainId, actor, payload }) {
+    // Merges an OWL ontology into the draft, or into the approved revision when there is no draft. Elements without a
+    // table or column mapping come back in pending. The report is an artifact, so a retry returns the same one.
+    async 'semantic.ontology.import'({ domainId, domain, actor, payload }) {
+      const { operationId, expectedVersion, ...input } = payload;
+      if (!Number.isSafeInteger(expectedVersion)) fail('BAD_REQUEST');
+      const scope = domainScope(domainId);
+      const respond = async ({ report, ...result }) => ({ ...result,
+        ...JSON.parse(await store.getArtifact(scope, 'import-report', report)) });
+      const fingerprint = modelRevision({ expectedVersion, ...input });
+      const state = await read(domainId);
+      const previous = replay(state, operationId, fingerprint);
+      if (previous) return respond(previous);
+      if (expectedVersion !== state.version) fail('REVISION_CONFLICT');
+      const base = state.draft ?? state.approved;
+      if (!base) fail('WORKFLOW_CONFLICT');
+      const { model, ...report } = importOntology({ ...input, model: await getModel(domainId, base.revision), baseIri });
+      // Nothing had a complete mapping, so the draft stays as it is.
+      if (!model) return { draft: state.draft, version: state.version, ...report };
+      checkDimension(domain, model);
+      const revision = await putModel(domainId, model);
+      const id = modelRevision(report);
+      await store.putArtifact(scope, 'import-report', id, canonicalJson(report));
+      return respond(await setDraft(domainId, actor, payload, revision, 'import', { fingerprint, extra: { report: id } }));
+    },
+    async 'semantic.ontology.export'({ domainId, resourceId }) {
+      if (!baseIri) fail('NOT_IMPLEMENTED');
+      const model = await getModel(domainId, resourceId);
+      try {
+        return { revision: resourceId, turtle: modelToTurtle(model, { baseIri }) };
+      } catch (error) {
+        throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'), { details: [error.code ?? error.message] });
+      }
+    },
+    async 'semantic.submit'({ domainId, domain, actor, payload }) {
+      if (!hasDimension(domain)) {
+        const { draft } = await read(domainId);
+        if (draft) checkDimension(domain, await getModel(domainId, draft.revision));
+      }
       return update(domainId, state => {
         const previous = replay(state, payload.operationId, canonicalJson({ expectedVersion: payload.expectedVersion }));
         if (previous) return previous;
@@ -433,13 +632,14 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       };
       const first = check(await read(domainId));
       if (first.previous) return first.previous;
-      const prepared = decision === 'approve' ? await prepareApproval(domainId, revision) : null;
+      const prepared = decision === 'approve' ? await approvalChecks(domainId, revision, actor) : null;
       return update(domainId, state => {
         const { previous } = check(state);
         if (previous) return previous;
         const at = now().toISOString();
         if (decision === 'approve') state.approved = approval(revision, actor, at, prepared);
-        state.history.push({ event: 'review.' + decision, revision, actor, at, ...(reason ? { reason } : {}) });
+        state.history.push({ event: 'review.' + decision, revision, actor, at, ...(reason ? { reason } : {}),
+          ...(prepared ? recorded(prepared) : {}) });
         state.review = null;
         const result = { decision, revision, approved: state.approved };
         state.operations[payload.operationId] = { fingerprint, result };
@@ -448,8 +648,8 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     }
   };
 
-  function setDraft(domainId, actor, payload, revision, via) {
-    const fingerprint = canonicalJson({ expectedVersion: payload.expectedVersion, revision });
+  function setDraft(domainId, actor, payload, revision, via, {
+    fingerprint = canonicalJson({ expectedVersion: payload.expectedVersion, revision }), extra } = {}) {
     return update(domainId, state => {
       const previous = replay(state, payload.operationId, fingerprint);
       if (previous) return previous;
@@ -461,7 +661,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       state.review = null;
       state.history.push({ event: 'draft.' + via, revision, actor, at });
       if (via === 'adopt') for (const scan of state.scans) if (scan.revision === revision) scan.adopted = true;
-      const result = { draft: state.draft, version: state.version };
+      const result = { draft: state.draft, version: state.version, ...extra };
       state.operations[payload.operationId] = { fingerprint, result };
       return result;
     });
@@ -471,7 +671,12 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     domains: () => Object.keys(domains),
     config: domainId => domains[domainId],
     getModel,
+    syncAccess: syncContextAccess,
     bootstrap,
+    guarded,
+    draft: draftFor,
+    recordTrial,
+    trials,
     approved: async domainId => {
       const { approved } = await read(domainId);
       return approved ? { ...approved, model: await getModel(domainId, approved.revision) } : null;

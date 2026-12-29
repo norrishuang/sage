@@ -78,6 +78,43 @@ export function planAccess({ model, groups, catalogId }) {
   return { databases, tables, filters, grants };
 }
 
+const uniqueBy = (items, key) => [...new Map(items.map(item => [key(item), item])).values()];
+
+// The plan for one model of a Context, given everything else that must hold on its tables. previous is the revision it
+// replaces, so tables that left the model lose their grants and filters. others are the approved models of the other
+// Contexts: a group has one filter per table, so a table two Contexts share needs the permissions of both.
+export function planContexts({ model, previous, others = [], groups, catalogId }) {
+  const plans = [model, ...(previous ? [previous] : [])].map(item => planAccess({ model: item, groups, catalogId }));
+  const [{ filters, grants }] = plans;
+  const databaseKey = item => item.catalogId + '.' + item.database;
+  const tableKey = item => databaseKey(item) + '.' + item.table;
+  const databases = uniqueBy(plans.flatMap(plan => plan.databases), databaseKey);
+  const tables = uniqueBy(plans.flatMap(plan => plan.tables), tableKey);
+  const managed = new Set([...databases.map(databaseKey), ...tables.map(tableKey)]);
+  const merged = new Map(filters.map(filter => [filterKey(filter), filter]));
+  const shared = [];
+  for (const other of others) {
+    if (!other.sources.some(source => managed.has(databaseKey({ ...source, catalogId: source.catalogId ?? catalogId })))) continue;
+    const plan = planAccess({ model: other, groups, catalogId });
+    shared.push(...plan.grants.filter(({ resource }) => {
+      const { catalog, database, table } = describeResource(resource, catalogId);
+      return managed.has(table ? tableKey({ catalogId: catalog, database, table }) : databaseKey({ catalogId: catalog, database }));
+    }));
+    for (const filter of plan.filters.filter(item => managed.has(tableKey(item)))) {
+      const known = merged.get(filterKey(filter));
+      merged.set(filterKey(filter), known ? combineFilters(known, filter) : filter);
+    }
+  }
+  return { databases, tables, filters: [...merged.values()], grants: [...grants, ...shared] };
+}
+
+// The rows of both filters. A column that either model restricts stays hidden.
+function combineFilters(a, b) {
+  const rows = [a.rowFilter, b.rowFilter];
+  return { ...a, excludedColumns: sorted([...a.excludedColumns, ...b.excludedColumns]),
+    rowFilter: rows.includes(null) ? null : sorted(rows).length === 1 ? rows[0] : sorted(rows).map(row => `(${row})`).join(' OR ') };
+}
+
 // Reduces a resource to one comparable form, or undefined when this module does not manage it. Lake Formation lists
 // SELECT on a whole table as TableWithColumns with an empty column wildcard.
 function describeResource(resource, catalogId) {

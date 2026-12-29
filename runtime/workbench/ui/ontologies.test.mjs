@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { proxy } from '../test-support/workbench-proxy.mjs';
 import { ontologyPath, parseRoute } from './routes.mjs';
 
-test('T5 workspace, editor, history and digest links keep the same plant and domain on refresh', () => {
+test('T5 workspace, editor, history and digest links keep the same plant and Context on refresh', () => {
   const digest = 'a'.repeat(64);
   for (const [suffix, view, hash] of [
     ['', undefined, undefined],
@@ -14,10 +14,10 @@ test('T5 workspace, editor, history and digest links keep the same plant and dom
     ['artifacts/' + digest, undefined, digest]
   ]) {
     const url = new URL(ontologyPath('replenishment', 'EAST', suffix), 'http://localhost');
-    assert.equal(url.searchParams.get('domain'), 'replenishment');
+    assert.equal(url.searchParams.get('context'), 'replenishment');
     assert.deepEqual(parseRoute(url.pathname), { module: 'ontologies', plant: 'EAST', view, digest: hash });
   }
-  assert.equal(parseRoute('/ontologies/workspaces/EAST/artifacts/invalid'), null);
+  assert.equal(parseRoute('/advanced/ontologies/workspaces/EAST/artifacts/invalid'), null);
 });
 
 test('T5 launcher restricts ontology writes by path, method, origin and launcher role', async t => {
@@ -38,7 +38,7 @@ test('T5 launcher restricts ontology writes by path, method, origin and launcher
   }));
   const [editor, reviewer, planner] = await Promise.all(['editor-east', 'reviewer-east', 'planner-east']
     .map(subject => listen(proxy(upstream, undefined, subject))));
-  const east = '/v1/domains/replenishment/ontologies/workspaces/EAST/';
+  const east = '/v1/contexts/replenishment/ontologies/workspaces/EAST/';
   async function write(port, method, path, { body = '{}', origin } = {}) {
     const base = 'http://127.0.0.1:' + port;
     const response = await fetch(base + path, { method, body, headers: {

@@ -6,13 +6,13 @@ import { proxy } from '../test-support/workbench-proxy.mjs';
 import { allowedDomains, parseRoute } from './routes.mjs';
 import { validationPath } from './validation.mjs';
 
-test('T6 validation links restore the batch, domain and candidate; planners have no governance entry', () => {
+test('T6 validation links restore the batch, Context and candidate; planners have no governance entry', () => {
   const digest = 'a'.repeat(64);
   const url = new URL(validationPath('replenishment', 'ontology', digest), 'http://localhost');
   assert.deepEqual(parseRoute(url.pathname), { module: 'validation', id: digest });
-  assert.equal(url.searchParams.get('domain'), 'replenishment');
+  assert.equal(url.searchParams.get('context'), 'replenishment');
   assert.equal(url.searchParams.get('candidate'), 'ontology');
-  assert.deepEqual(parseRoute('/validation'), { module: 'validation' });
+  assert.deepEqual(parseRoute('/advanced/validation'), { module: 'validation' });
   for (const role of ['quality_owner', 'admin', 'editor', 'publisher', 'reviewer', 'planner']) {
     const domains = [{ id: 'replenishment', grants: [{ role, plants: ['EAST'] }] }];
     assert.equal(allowedDomains(domains, 'validation').length, role === 'planner' ? 0 : 1);
@@ -39,7 +39,7 @@ test('T6 launcher forwards only same-origin, scoped validation and publish write
   const subjects = ['quality-owner-east', 'quality-owner-south', 'admin', 'publisher-east', 'editor-east', 'reviewer-east', 'planner-east'];
   const ports = await Promise.all(subjects.map(subject => listen(proxy(upstream, undefined, subject))));
   const [owner, south, admin, publisher, editor, reviewer, planner] = ports;
-  const base = '/v1/domains/replenishment/candidates/ontology';
+  const base = '/v1/contexts/replenishment/candidates/ontology';
   async function write(port, path, { method = 'POST', body = '{}', origin, site = 'same-origin' } = {}) {
     const local = 'http://127.0.0.1:' + port;
     const response = await fetch(local + path, { method, body, headers: {

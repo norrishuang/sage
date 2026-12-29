@@ -40,7 +40,7 @@ export async function launch(t, { subject = 'admin', base, respond }) {
       requestId: response.headers.get('x-request-id') });
   }
   const actions = { signal: controller.signal, read: path => api(path), write: api, error: problem,
-    refresh: notice => events.push(['refresh', notice]), open: href => events.push(['open', href]) };
+    refresh: notice => events.push(['refresh', notice]), open: (href, notice) => events.push(['open', href, ...(notice ? [notice] : [])]) };
   return { origin, calls, events, controller, actions, writes: () => calls.filter(call => call.method !== 'GET') };
 }
 

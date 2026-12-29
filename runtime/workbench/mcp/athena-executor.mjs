@@ -147,7 +147,9 @@ export function createSqlExecutor({ athena: defaultAthena = new AthenaClient({ m
   // Validation always runs with the executor's own (service) identity: Lake Formation data cells filters make
   // EXPLAIN (TYPE IO) list no input tables for a filtered principal, which would skip the table and scope checks.
   // The statement itself then runs with the caller's athena client and workgroup, where Lake Formation applies.
-  async function execute(sql, { database, allowedTables, grants, signal, athena, workgroup }) {
+  // A caller can lower the row limit for one statement.
+  async function execute(sql, { database, allowedTables, grants, signal, athena, workgroup, maxRows: requested = maxRows }) {
+    const rowLimit = Math.min(requested, maxRows);
     const { sql: checked, check } = await validate(sql, { database, allowedTables, grants, signal });
     return run(checked, {
       database, signal, athena, workgroup, timeoutMs: deadlineMs,
@@ -157,21 +159,21 @@ export function createSqlExecutor({ athena: defaultAthena = new AthenaClient({ m
     }, async (page, queryExecutionId, execution) => {
       const invalid = () => error('SQL_FAILED', { detail: 'Athena returned an unexpected result.' });
       // The first page starts with a header row. One extra row shows whether the result was truncated.
-      let { ResultSet, NextToken: token } = await page(maxRows + 2);
+      let { ResultSet, NextToken: token } = await page(rowLimit + 2);
       const info = ResultSet?.ResultSetMetadata?.ColumnInfo;
       const [header, ...data] = (ResultSet?.Rows ?? []).map(cells);
       if (!info?.length || !header || info.some(({ Name }, index) => header[index] !== Name)) throw invalid();
-      while (token && data.length < maxRows) {
-        ({ ResultSet, NextToken: token } = await page(maxRows + 1 - data.length, token));
+      while (token && data.length < rowLimit) {
+        ({ ResultSet, NextToken: token } = await page(rowLimit + 1 - data.length, token));
         data.push(...(ResultSet?.Rows ?? []).map(cells));
       }
       const names = uniqueNames(info.map(({ Name }) => Name));
       const columns = info.map(({ Type }, index) => ({ name: names[index], type: String(Type ?? 'varchar').toLowerCase() }));
       return {
         columns,
-        rows: data.slice(0, maxRows).map(row =>
+        rows: data.slice(0, rowLimit).map(row =>
           Object.fromEntries(columns.map(({ name, type }, index) => [name, convert(row[index], type)]))),
-        truncated: data.length > maxRows || Boolean(token),
+        truncated: data.length > rowLimit || Boolean(token),
         queryExecutionId,
         bytesScanned: execution.Statistics?.DataScannedInBytes ?? 0,
         executionMs: execution.Statistics?.TotalExecutionTimeInMillis ?? execution.Statistics?.EngineExecutionTimeInMillis ?? null,
