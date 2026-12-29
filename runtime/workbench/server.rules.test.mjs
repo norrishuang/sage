@@ -46,7 +46,7 @@ test('editors run and dry-run rules, readers list runs, and only full-scope main
   const executor = { validate: async () => {}, async execute(sql, options) {
     executions.push({ sql, ...options });
     return { columns: [{ name: 'violations', type: 'bigint' }, { name: 'samples', type: 'varchar' }],
-      rows: [{ violations: 3, samples: JSON.stringify([JSON.stringify(['Q-9'])]) }], truncated: false,
+      rows: [{ violations: 3, samples: JSON.stringify([['Q-9']]) }], truncated: false,
       queryExecutionId: '20000000-0000-4000-8000-000000000001', bytesScanned: 10, executionMs: 5 };
   } };
   const traces = [];

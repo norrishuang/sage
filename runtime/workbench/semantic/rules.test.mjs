@@ -93,7 +93,7 @@ function fakeExecutor({ answer } = {}) {
       .map(key => ({ catalog: 'awsdatacatalog', schema: key.split('.')[0], table: key.split('.')[1], none: false, constraints: {} }));
     const check = checkPlan({ tables }, options);
     return answer?.(sql) ?? { columns: [{ name: 'violations', type: 'bigint' }, { name: 'samples', type: 'varchar' }],
-      rows: [{ violations: 2, samples: JSON.stringify([JSON.stringify(['Q-1']), JSON.stringify([null])]) }],
+      rows: [{ violations: 2, samples: JSON.stringify([['Q-1'], [null]]) }],
       truncated: false, queryExecutionId, bytesScanned: 100, executionMs: 7, check };
   } };
 }

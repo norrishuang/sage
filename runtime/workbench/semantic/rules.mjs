@@ -102,7 +102,8 @@ function readSamples(text, keys) {
   if (text === null || text === undefined) return [];
   try {
     const parsed = JSON.parse(text);
-    return parsed.slice(0, sampleLimit).map(item => JSON.parse(item))
+    // Athena formats min_by(array, key, n) as an array of arrays; older fakes sent each sample as JSON text.
+    return parsed.slice(0, sampleLimit).map(item => Array.isArray(item) ? item : JSON.parse(item))
       .filter(values => Array.isArray(values) && values.length)
       .map(values => Object.fromEntries(keys.map((key, index) => [key, clip(values[index] ?? null)])));
   } catch {
