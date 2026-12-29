@@ -17,6 +17,7 @@ const scanStaleMs = 30 * 60 * 1000;
 const historyLimit = 200;
 const scanLimit = 20;
 const trialLimit = 100;
+const ruleRunLimit = 50;
 // The S3 state store is keyed by domain and plant. The semantic model is domain-wide.
 const domainScope = domainId => ({ domainId, plant: 'domain' });
 
@@ -27,7 +28,9 @@ export const semanticFields = {
   'semantic.ontology.import': ['operationId', 'expectedVersion', 'format', 'text', 'mappings'],
   'semantic.submit': ['operationId', 'expectedVersion'],
   'semantic.review': ['operationId', 'revision', 'decision', 'reason'],
-  'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions']
+  'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions'],
+  'semantic.rules.run': ['revision', 'ruleIds'],
+  'semantic.rules.dryRun': ['revision']
 };
 
 const sortKeys = value => Array.isArray(value) ? value.map(sortKeys)
@@ -122,16 +125,19 @@ export function overlayHuman(fresh, current) {
     metrics: merge('metrics', fresh.metrics?.map(remap), current.metrics),
     verifiedQueries: merge('verifiedQueries', fresh.verifiedQueries?.map(query => ({
       ...query, sources: query.sources.map(id => sourceIds.get(id) ?? id) })), current.verifiedQueries),
+    rules: merge('rules', fresh.rules?.map(rule => rule.params?.reference ? { ...remap(rule), params: { ...rule.params,
+      reference: { ...rule.params.reference, source: sourceIds.get(rule.params.reference.source) ?? rule.params.reference.source } } }
+      : remap(rule)), current.rules),
     // Documents are registered by people (SOPs and glossaries), so the current set always wins.
     documents: current.documents?.length ? current.documents : fresh.documents
   };
-  for (const key of ['scopes', 'relationships', 'metrics', 'verifiedQueries', 'documents']) {
+  for (const key of ['scopes', 'relationships', 'metrics', 'verifiedQueries', 'documents', 'rules']) {
     if (!model[key]?.length) delete model[key];
   }
   if (!checkSemanticModel(model).length) return model;
   // Kept elements may point at tables or columns the new scan no longer finds. Only those are lost.
   const trimmed = dropDangling(model);
-  for (const key of ['relationships', 'metrics', 'verifiedQueries']) if (!trimmed[key]?.length) delete trimmed[key];
+  for (const key of ['relationships', 'metrics', 'verifiedQueries', 'rules']) if (!trimmed[key]?.length) delete trimmed[key];
   return checkSemanticModel(trimmed).length ? fresh : trimmed;
 }
 
@@ -462,8 +468,10 @@ export function configureSemantic(env, catalog, dependencies = {}) {
 
   // One stored revision as a caller with these scope values may query it. The approved revision needs no limits beyond
   // its own; any other one is limited by what the approved revision and the Context configuration confirm.
-  async function guarded(domainId, revision, values) {
+  // values '*' stands for every scope value of the Context, as the service identity reads for rule checks.
+  async function guarded(domainId, revision, scopeValues) {
     const { domain, config } = await resolve(domainId);
+    const values = scopeValues === '*' ? domain.plants ?? [] : scopeValues;
     const { approved, scans } = await read(domainId);
     const stored = await getModel(domainId, revision);
     const base = { revision, stored, plants: domain.plants ?? [] };
@@ -486,6 +494,30 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     state.trials = Object.fromEntries([...Object.entries(others).slice(-trialLimit + 1), [key, trial]]);
     return state;
   });
+
+  // Rule runs keep their summary in the state and their per-rule results in an immutable artifact.
+  async function recordRuleRun(domainId, { results, ...summary }) {
+    const text = canonicalJson(results);
+    const digest = createHash('sha256').update(text).digest('hex');
+    await store.putArtifact(domainScope(domainId), 'rule-run', digest, text);
+    const run = { ...summary, results: digest };
+    await update(domainId, state => {
+      state.ruleRuns = [...(state.ruleRuns ?? []), run].slice(-ruleRunLimit);
+      return state;
+    });
+    return run;
+  }
+
+  async function ruleRuns(domainId) {
+    await resolve(domainId);
+    return ((await read(domainId)).ruleRuns ?? []).toReversed();
+  }
+
+  async function ruleRun(domainId, id) {
+    const run = (await ruleRuns(domainId)).find(item => item.id === id);
+    if (!run) fail('NOT_FOUND');
+    return { ...run, results: JSON.parse(await store.getArtifact(domainScope(domainId), 'rule-run', run.results)) };
+  }
 
   async function trials(domainId) {
     await resolve(domainId);
@@ -677,6 +709,11 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     draft: draftFor,
     recordTrial,
     trials,
+    recordRuleRun,
+    ruleRuns,
+    ruleRun,
+    // Every scope value of the Context now, for rule samples.
+    plants: async domainId => (await resolve(domainId)).domain.plants ?? [],
     approved: async domainId => {
       const { approved } = await read(domainId);
       return approved ? { ...approved, model: await getModel(domainId, approved.revision) } : null;

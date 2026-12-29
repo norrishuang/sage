@@ -66,6 +66,12 @@
       "type": "array",
       "maxItems": 128,
       "items": { "$ref": "#/$defs/document" }
+    },
+    "rules": {
+      "description": "Business rules as SQL assertions. The service checks active rules on the full data of the Context.",
+      "type": "array",
+      "maxItems": 256,
+      "items": { "$ref": "#/$defs/rule" }
     }
   },
   "$defs": {
@@ -253,6 +259,83 @@
           "type": "array",
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/camelId" }
+        },
+        "origin": { "$ref": "#/$defs/origin" }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label", "kind", "severity", "status"],
+      "properties": {
+        "id": { "$ref": "#/$defs/camelId" },
+        "label": { "$ref": "#/$defs/text" },
+        "description": { "$ref": "#/$defs/longText" },
+        "kind": { "enum": ["not_null", "unique", "accepted_values", "range", "reference", "custom_sql"] },
+        "source": {
+          "description": "The table the rule checks. Optional for custom_sql only.",
+          "$ref": "#/$defs/slug"
+        },
+        "columns": {
+          "description": "The checked columns. For custom_sql, the result columns that identify a violating row.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/identifier" }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "values": {
+              "description": "accepted_values: the allowed values, all of one type.",
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 256,
+              "uniqueItems": true,
+              "items": { "type": ["string", "number", "boolean"], "maxLength": 200 }
+            },
+            "min": { "description": "range: the smallest allowed value, inclusive.", "type": "number" },
+            "max": { "description": "range: the largest allowed value, inclusive.", "type": "number" },
+            "reference": {
+              "description": "reference: the table and columns that every non-null value must match.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source", "columns"],
+              "properties": {
+                "source": { "$ref": "#/$defs/slug" },
+                "columns": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 8,
+                  "items": { "$ref": "#/$defs/identifier" }
+                }
+              }
+            },
+            "sql": {
+              "description": "custom_sql: one SELECT over tables of this model that returns the violating rows.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 8000
+            }
+          }
+        },
+        "severity": { "enum": ["error", "warning"] },
+        "status": { "enum": ["pending", "active", "disabled"] },
+        "documents": {
+          "description": "The document sections the rule comes from.",
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["document"],
+            "properties": {
+              "document": { "$ref": "#/$defs/slug" },
+              "section": { "type": "string", "pattern": "^[0-9A-Za-z][0-9A-Za-z.-]{0,31}$" }
+            }
+          }
         },
         "origin": { "$ref": "#/$defs/origin" }
       }

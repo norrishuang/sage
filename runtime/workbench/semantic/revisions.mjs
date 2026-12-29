@@ -1,6 +1,6 @@
 // The revision list and revision comparison of one Context, derived from its semantic state. Nothing here reads storage.
 const nested = { sources: ['columns', 'name'], concepts: ['properties', 'id'], documents: ['sections', 'id'] };
-const kinds = ['context', 'scopes', 'sources', 'concepts', 'relationships', 'metrics', 'verifiedQueries', 'documents'];
+const kinds = ['context', 'scopes', 'sources', 'concepts', 'relationships', 'metrics', 'verifiedQueries', 'documents', 'rules'];
 const valueChars = 2000;
 
 const time = value => value ? Date.parse(value) : 0;
