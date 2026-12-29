@@ -1,5 +1,6 @@
 import { semanticPath } from './routes.mjs';
 import { el, facts, link, panel, state as emptyState, timestamp } from './views.mjs';
+import { documentKinds, documentsPanel, loadDocuments } from './documents.mjs';
 
 const root = 'semantic';
 const draftBytes = 1024 * 1024;
@@ -8,7 +9,6 @@ const origins = { scan: '扫描', llm: 'LLM · 待人工确认', human: '人工�
 const cardinalities = { 'one-to-one': '一对一', 'one-to-many': '一对多', 'many-to-one': '多对一', 'many-to-many': '多对多' };
 const columnRoles = { identifier: '标识', dimension: '维度', measure: '度量', time: '时间', attribute: '属性' };
 const sensitivities = { public: '公开', internal: '内部', confidential: '机密', restricted: '受限' };
-const documentKinds = { sop: 'SOP', glossary: '术语表', policy: '制度' };
 const scanStatuses = { running: '扫描中', succeeded: '已完成', failed: '失败' };
 const events = {
   'draft.scan': '扫描生成草稿', 'draft.edit': '编辑草稿', 'draft.adopt': '采用扫描结果', 'review.submitted': '提交审核',
@@ -117,7 +117,7 @@ function writer(actions) {
       const reload = conflicts.has(error.code);
       feedback.replaceChildren(...[
         actions.error(error, retryable ? () => send(path, input, { method, onSuccess, conflict, limit }) : undefined),
-        error.code === 'SEMANTIC_MODEL_INVALID' && Array.isArray(error.details) && el('ul', { class: 'source-list' },
+        ['SEMANTIC_MODEL_INVALID', 'SOURCE_ACCESS_REQUIRED', 'ACCESS_SYNC_FAILED'].includes(error.code) && Array.isArray(error.details) && el('ul', { class: 'source-list' },
           error.details.map(detail => el('li', {}, String(detail)))),
         reload && conflict && muted(conflict),
         (reload || error.code === 'SCAN_BUSY') && button('加载最新状态', () => actions.refresh(), 'reload-semantic')
@@ -664,14 +664,15 @@ export async function semanticView(domain, identity, actions, requested, { pollM
     }
     return models.get(revision);
   }
-  const [shown, pending, approved] = await Promise.all([load(selected ?? data.draft?.revision),
-    load(data.review?.revision), data.review ? load(data.approved?.revision) : null]);
+  const [shown, pending, approved, documents] = await Promise.all([load(selected ?? data.draft?.revision),
+    load(data.review?.revision), data.review ? load(data.approved?.revision) : null, loadDocuments(actions)]);
   const page = {
     unsaved: () => null,
     done: notice => selected ? actions.open(semanticPath(domain.id)) : actions.refresh(notice)
   };
   const model = modelPanel(domain, data, access, actions, page, selected, shown);
-  return [statusPanel(domain, data), scanPanel(data, access, actions, page, pollMs), model,
+  return [statusPanel(domain, data), documentsPanel(domain, access, actions, documents, () => page.unsaved()),
+    scanPanel(data, access, actions, page, pollMs), model,
     submitPanel(data, access, actions, page),
     reviewPanel(domain, identity, data, access, actions, page, pending, approved),
     historyPanel(domain, data.history)].filter(Boolean);

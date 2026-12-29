@@ -220,3 +220,24 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .semantic-pending { padding: 10px 12px; background: #fff8ea; border-left: 3px solid #b98324; font-size: .9rem; }
 .semantic-answer .conclusion { white-space: pre-wrap; overflow-wrap: anywhere; }
 .semantic-answer .semantic-table :is(th, td):first-child { min-width: 6.5rem; }
+
+.sidebar .nav-group { display: grid; gap: 5px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #476365; }
+.nav-group-title { margin: 0 12px; color: #f6fffc; font-size: .8rem; font-weight: 650; line-height: 1.4; }
+.nav-group small { margin: 0 12px 4px; color: #b9d3cb; font-size: .74rem; line-height: 1.45; }
+.admin-toolbar { margin: 0 0 13px; }
+.admin-form { margin-bottom: 13px; }
+.admin-form select, .semantic-table select, .semantic-table input[type='text'], .source-fields select { font: inherit; min-height: 36px; padding: 5px 8px; color: var(--ink); background: white; border: 1px solid var(--line); border-radius: 8px; max-width: 100%; }
+.admin-rows { display: grid; gap: 10px; }
+.admin-confirm { margin-top: 10px; padding: 10px 12px; background: #fff8ea; border-left: 3px solid #b98324; }
+.admin-confirm p { margin: 0 0 6px; }
+.admin-instructions { margin-top: 8px; }
+.admin-instructions pre { font-family: ui-monospace, monospace; font-size: .8rem; }
+.badge.access-ready { background: var(--accent); color: #235e4b; }
+.badge.access-warning { background: #fff0d2; color: #7a4b00; }
+.badge.access-blocked { background: #f8e1da; color: #7a2e1c; }
+.badge.access-static { background: #e8edf0; color: #40545c; }
+.semantic-table td .semantic-options { margin: 0; }
+@media (max-width: 740px) {
+  .sidebar .nav-group { display: flex; flex-wrap: wrap; gap: 4px; width: 100%; margin-top: 4px; padding-top: 6px; }
+  .nav-group-title, .nav-group small { width: 100%; margin: 0 4px; }
+}

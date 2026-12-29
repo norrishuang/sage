@@ -89,7 +89,9 @@ function advancedTopology({ subjects, vocbenchBaseIri, qualification, metrics: s
   metrics.addDependency(sources);
   const release = new ReleaseStack(app, id('Release'), {
     ...props, privateSubnetIds: network.privateSubnetIds, clusterName: network.clusterName,
-    cubeTaskDefinitionArn: metrics.taskDefinitionArn, cubeNamespaceId: metrics.namespaceId,
+    // sageCubeTaskDefinitionOverride pins a revision ARN for one transitional deploy that removes the old
+    // cross-stack export of the Cube task definition ARN.
+    cubeTaskDefinition: app.node.tryGetContext('sageCubeTaskDefinitionOverride') ?? metrics.taskDefinitionFamily, cubeNamespaceId: metrics.namespaceId,
   });
   release.addDependency(metrics);
 

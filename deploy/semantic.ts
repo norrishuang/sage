@@ -23,6 +23,7 @@ export interface SemanticServiceProps {
 }
 
 const statePrefix = 'semantic/';
+const managedPrefixes = [statePrefix, 'admin/', 'documents/'];
 const resultPrefix = 'semantic-results/';
 const sqlResultPrefix = 'context-sql-results/';
 
@@ -53,9 +54,17 @@ export function semanticServiceConfig(scope: Construct, props: SemanticServicePr
   const glueArn = (resource: string, name?: string) => stack.formatArn({ service: 'glue', resource, resourceName: name,
     arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME });
   const statements = [
+    // Administrators attach any Glue database in the account from the Workbench; Lake Formation decides
+    // which metadata and data the role can actually read.
     new iam.PolicyStatement({
       actions: ['glue:GetDatabase', 'glue:GetDatabases', 'glue:GetTable', 'glue:GetTables', 'glue:GetPartitions'],
-      resources: [glueArn('catalog'), ...databases.flatMap(name => [glueArn('database', name), glueArn('table', name + '/*')])],
+      resources: [glueArn('catalog'), glueArn('database', '*'), glueArn('table', '*/*')],
+    }),
+    new iam.PolicyStatement({
+      actions: ['lakeformation:GetDataLakeSettings', 'lakeformation:ListPermissions', 'lakeformation:GrantPermissions',
+        'lakeformation:RevokePermissions', 'lakeformation:BatchGrantPermissions', 'lakeformation:BatchRevokePermissions',
+        'lakeformation:DescribeResource', 'lakeformation:ListResources'],
+      resources: ['*'], conditions: { StringEquals: { 'aws:RequestedRegion': stack.region } },
     }),
     new iam.PolicyStatement({
       actions: ['athena:StartQueryExecution', 'athena:GetQueryExecution', 'athena:GetQueryResults',
@@ -69,7 +78,8 @@ export function semanticServiceConfig(scope: Construct, props: SemanticServicePr
     }),
     new iam.PolicyStatement({
       actions: ['s3:GetObject', 's3:PutObject'],
-      resources: [bucketArn + '/' + statePrefix + '*'],
+      // semantic/: model lifecycle; admin/: managed domains, sources and grants; documents/: SOP and glossary revisions.
+      resources: managedPrefixes.map(prefix => bucketArn + '/' + prefix + '*'),
     }),
     new iam.PolicyStatement({
       actions: ['s3:GetObject', 's3:PutObject', 's3:AbortMultipartUpload', 's3:ListMultipartUploadParts'],
@@ -78,7 +88,7 @@ export function semanticServiceConfig(scope: Construct, props: SemanticServicePr
     new iam.PolicyStatement({ actions: ['s3:GetBucketLocation'], resources: [bucketArn] }),
     new iam.PolicyStatement({
       actions: ['s3:ListBucket'], resources: [bucketArn],
-      conditions: { StringLike: { 's3:prefix': [statePrefix + '*', resultPrefix + '*', sqlResultPrefix + '*'] } },
+      conditions: { StringLike: { 's3:prefix': [...managedPrefixes, resultPrefix, sqlResultPrefix].map(prefix => prefix + '*') } },
     }),
   ];
   for (const location of dataLocations) {
@@ -113,6 +123,9 @@ export function semanticServiceConfig(scope: Construct, props: SemanticServicePr
     policy, permissions, workgroup, sqlWorkgroup,
     taskEnvironment: {
       SAGE_SEMANTIC_BUCKET: bucketName,
+      SAGE_WORKBENCH_ROLE_ARN: taskRole.roleArn,
+      SAGE_AWS_ACCOUNT_ID: stack.account,
+      SAGE_DEPLOYMENT_MODE: stack.node.tryGetContext('sageLightweightDeployment') === true ? 'lightweight' : 'advanced',
       SAGE_SEMANTIC_WORKGROUP: workgroupName,
       SAGE_CONTEXT_SQL_WORKGROUP: sqlWorkgroupName,
       SAGE_SEMANTIC_BASE_IRI: baseIri.replace(/\/?$/, '/'),

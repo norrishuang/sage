@@ -6,6 +6,7 @@ import { before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { checkManifest, contentDigest, loadRegistry, queryFixture } from './release/registry.mjs';
 import { fakeDynamo } from './fake-dynamo.test.mjs';
+import { fakeS3 } from './test-support/fake-s3.mjs';
 import { createApp } from './server.mjs';
 import { configureSources } from './sources/service.mjs';
 import { configureMetrics } from './metrics/service.mjs';
@@ -1504,7 +1505,7 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   assert.deepEqual(data.evidence.tables, ['sage_demo.inventory_snapshot']);
   assert.ok(data.evidence.sections.length);
   assert.deepEqual(invocations[0], { action: 'semantic-turn', domainId: 'replenishment', focus: { plant: ['EAST'] },
-    question: '华东可用库存是多少?', useModel: true, requestId: data.requestId });
+    question: '华东可用库存是多少?', scopeNames: { EAST: '华东工厂', SOUTH: '华南工厂' }, useModel: true, requestId: data.requestId });
   assert.deepEqual(executions[0].grants, { plant: ['EAST'] });
   assert.match(JSON.parse(prompts[1]).previousAttempts[0].error.detail, /column missing/);
   const turn = traces.find(trace => trace.requestId === data.requestId);
@@ -1713,7 +1714,8 @@ test('a lightweight deployment starts with the demo model, shared conversations 
   assert.ok(!Object.keys(lightweight).some(name => /^SAGE_T[4-8]_/.test(name)));
   // The AWS adapters are built from this environment alone. Building them sends no request.
   const { SAGE_DEMO_SEMANTIC_JSON: _demo, ...withoutDemo } = lightweight;
-  assert.equal((await (await service(t, { env: withoutDemo })).request('/health')).status, 200);
+  const bucket = fakeS3();
+  assert.equal((await (await service(t, { env: withoutDemo, adminDependencies: { s3: bucket } })).request('/health')).status, 200);
 
   let origin;
   const invocations = [];
@@ -1727,7 +1729,7 @@ test('a lightweight deployment starts with the demo model, shared conversations 
   const start = () => service(t, { env: lightweight, t9Dependencies: { agent }, semanticDependencies: { store, retrieval, executor, chat },
     accessDependencies: { sts: { send: async () => ({ Credentials: { AccessKeyId: 'k', SecretAccessKey: 's', SessionToken: 't',
       Expiration: new Date(Date.now() + 900_000) } }) }, clientFor: () => ({}) },
-    stateDependencies: { client, now: () => clock.time } });
+    stateDependencies: { client, now: () => clock.time }, adminDependencies: { s3: bucket } });
   // Two tasks behind the load balancer.
   const tasks = [await start(), await start()];
   ({ origin } = tasks[0]);

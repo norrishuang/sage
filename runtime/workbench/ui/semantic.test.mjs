@@ -158,7 +158,7 @@ test('the page shows state, history and the model with catalog text kept inert',
   for (const key of ['sources', 'metrics', 'verifiedQueries', 'documents']) {
     click(page.all(node => node.attributes['data-tab'] === key)[0]);
   }
-  for (const expected of ['SUM(GREATEST(', '备选供应商及报价', '加急补货 SOP']) {
+  for (const expected of ['SUM(GREATEST(', '合格供应商及报价', '加急补货 SOP']) {
     assert.ok(page.textContent.includes(expected), expected);
   }
   // Only the first table is built until another one is opened.

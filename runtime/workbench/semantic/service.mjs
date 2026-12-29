@@ -29,21 +29,57 @@ const sortKeys = value => Array.isArray(value) ? value.map(sortKeys)
 export const canonicalJson = model => JSON.stringify(sortKeys(model));
 export const modelRevision = model => createHash('sha256').update(canonicalJson(model)).digest('hex');
 
+const validGlobs = value => value === undefined || (Array.isArray(value) && value.length <= 50
+  && value.every(item => typeof item === 'string' && glob.test(item)));
+
+// One semantic domain: the Glue databases it scans, with optional table patterns and row scope column per database,
+// and its row scopes. The older form lists databases only and binds each scope to one column in every table.
+export function normalizeDomainConfig(config) {
+  const scopes = config?.scopes ?? [];
+  const sources = config?.sources ?? (Array.isArray(config?.databases)
+    ? config.databases.map(database => ({ database })) : undefined);
+  if (!Array.isArray(sources) || !sources.length || sources.length > 50
+    || !sources.every(source => identifier.test(source?.database ?? '') && validGlobs(source.include)
+      && validGlobs(source.exclude) && (source.scopeColumn === undefined || identifier.test(source.scopeColumn)))
+    || new Set(sources.map(source => source.database)).size !== sources.length
+    || !Array.isArray(scopes) || scopes.length > 16
+    || !scopes.every(scope => /^[a-z][A-Za-z0-9]{0,63}$/.test(scope?.id) && typeof scope.label === 'string'
+      && scope.label.trim() && scope.label.length <= 200
+      && (config.sources ? scope.column === undefined || identifier.test(scope.column) : identifier.test(scope.column)))) {
+    throw new Error('Semantic domain configuration is invalid');
+  }
+  return { databases: sources.map(source => source.database),
+    sources: sources.map(({ database, include, exclude, scopeColumn, access }) => ({ database,
+      ...(include?.length ? { include } : {}), ...(exclude?.length ? { exclude } : {}),
+      ...(scopeColumn ? { scopeColumn } : {}), ...(access ? { access } : {}) })),
+    scopes: scopes.map(({ id, label, column }) => ({ id, label, ...(column ? { column } : {}) })) };
+}
+
 function readDomains(json) {
   if (!json) return {};
   let value;
   try { value = JSON.parse(json); } catch { throw new Error('Semantic domain configuration is invalid'); }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Semantic domain configuration is invalid');
+  const domains = {};
   for (const [domainId, config] of Object.entries(value)) {
-    const scopes = config?.scopes ?? [];
-    if (!/^[a-z][a-z0-9-]{0,63}$/.test(domainId) || !Array.isArray(config?.databases) || !config.databases.length
-      || !config.databases.every(name => identifier.test(name)) || !Array.isArray(scopes)
-      || !scopes.every(scope => /^[a-z][A-Za-z0-9]{0,63}$/.test(scope?.id) && typeof scope.label === 'string'
-        && identifier.test(scope.column))) {
-      throw new Error('Semantic domain configuration is invalid');
-    }
+    if (!/^[a-z][a-z0-9-]{0,63}$/.test(domainId)) throw new Error('Semantic domain configuration is invalid');
+    domains[domainId] = normalizeDomainConfig(config);
   }
-  return value;
+  return domains;
+}
+
+// Binds the row scope of each scanned table to the scope column configured for its database. The first scope of the
+// domain is the one a per-database column names; a scope with its own column applies to every table that has it.
+export function bindSourceScopes(sources, config) {
+  const [first] = config.scopes;
+  if (!first) return sources;
+  const columns = new Map(config.sources.filter(source => source.scopeColumn)
+    .map(source => [source.database, source.scopeColumn]));
+  return sources.map(source => {
+    const column = columns.get(source.database);
+    if (!column || !source.columns.some(item => item.name === column)) return source;
+    return { ...source, rowScopes: { ...source.rowScopes, [first.id]: column } };
+  });
 }
 
 // Keeps reviewer-owned content when a fresh scan replaces scan and LLM content.
@@ -101,7 +137,11 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     if (!catalog.domains.some(domain => domain.id === domainId)) throw new Error('Semantic domain is not in the catalog');
   }
   const store = dependencies.store ?? createS3Store({ bucket, prefix: 'semantic', initialState });
+  // lookup resolves domains that are not in the static catalog (managed domains) with their semantic configuration.
+  // documents returns the current governed documents of a domain; accessGroups the access groups with their effective
+  // grants for Lake Formation sync.
   const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri, verifyQuery, syncAccess,
+    lookup, documents: currentDocuments, accessGroups,
     now = () => new Date(), schedule = task => { task().catch(() => {}); } } = dependencies;
 
   const read = async domainId => (await store.load(domainScope(domainId))).state;
@@ -155,15 +195,16 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     return { version, draft, review, approved, scans: scans.toReversed(), history: history.slice(-50).toReversed() };
   }
 
-  function domainOf(domainId) {
+  // Static domains keep their deployment configuration. Managed domains are resolved for each request.
+  async function resolve(domainId) {
     const domain = catalog.domains.find(item => item.id === domainId);
-    if (!domain) fail('NOT_FOUND');
-    return domain;
+    if (domain) return { domain, config: domains[domainId] };
+    const managed = lookup ? await lookup(domainId) : null;
+    if (!managed?.domain) fail('NOT_FOUND');
+    return { domain: managed.domain, config: managed.config ? normalizeDomainConfig(managed.config) : undefined };
   }
 
-  async function runScan({ domainId, scanId, request, actor, baseVersion }) {
-    const domain = domainOf(domainId);
-    const config = domains[domainId];
+  async function runScan({ domainId, scanId, request, actor, baseVersion, domain, config }) {
     const finish = fields => update(domainId, state => {
       const scan = state.scans.find(item => item.id === scanId);
       if (!scan) return undefined;
@@ -178,8 +219,10 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       return scan;
     });
     try {
+      const filters = Object.fromEntries(config.sources.filter(source => source.include || source.exclude)
+        .map(({ database, include, exclude }) => [database, { include, exclude }]));
       const scanned = await scanner.scanDatabases({ databases: request.databases, include: request.include,
-        exclude: request.exclude });
+        exclude: request.exclude, ...(Object.keys(filters).length ? { filters } : {}) });
       if (!scanned.sources.length) fail('SCAN_EMPTY');
       let sources = scanned.sources;
       const profiled = [];
@@ -198,10 +241,15 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       }
       const { draft: currentDraft } = await read(domainId);
       const current = currentDraft ? await getModel(domainId, currentDraft.revision) : null;
-      const draft = overlayHuman(draftModel({
+      // Registered documents replace the documents of the current draft, so induction reads their latest revisions.
+      const registered = currentDocuments ? await currentDocuments(domainId) : [];
+      const fresh = draftModel({
         domain: { id: domain.id, name: domain.name, aliases: domain.aliases.slice(0, 64) },
-        sources, scopes: config.scopes ?? []
-      }), current);
+        sources: bindSourceScopes(sources, config), scopes: config.scopes ?? []
+      });
+      if (registered.length) fresh.documents = registered;
+      const draft = overlayHuman(fresh, current);
+      if (registered.length) draft.documents = registered;
       let model = draft;
       let induction = null;
       if (request.induce !== false && chat) {
@@ -243,7 +291,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     const previous = approved && approved.revision !== revision ? await getModel(domainId, approved.revision) : null;
     let report;
     try {
-      report = await syncAccess(model, previous);
+      report = await syncAccess(model, previous, accessGroups ? { groups: await accessGroups() } : undefined);
     } catch (error) {
       throw Object.assign(new SageError('ACCESS_SYNC_FAILED'),
         { details: [error instanceof SageError ? error.code : 'ACCESS_SYNC_FAILED'] });
@@ -278,7 +326,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
 
   // Approves the first revision of a domain without a reviewer. An approved revision is never replaced.
   async function bootstrap({ domainId, model, actor, event }) {
-    domainOf(domainId);
+    await resolve(domainId);
     const { approved } = await read(domainId);
     if (approved) return { installed: false, approved };
     const revision = await putModel(domainId, model);
@@ -296,9 +344,10 @@ export function configureSemantic(env, catalog, dependencies = {}) {
   }
 
   const actions = {
-    async 'semantic.state'({ domainId }) {
+    async 'semantic.state'({ domainId, config }) {
       const state = await read(domainId);
-      return { configured: Boolean(domains[domainId]), databases: domains[domainId]?.databases ?? [], ...view(state) };
+      return { configured: Boolean(config), databases: config?.databases ?? [],
+        sources: (config?.sources ?? []).map(({ access, ...source }) => source), ...view(state) };
     },
     async 'semantic.revision'({ domainId, resourceId }) {
       return { revision: resourceId, model: await getModel(domainId, resourceId) };
@@ -308,8 +357,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       if (!scan) fail('NOT_FOUND');
       return { scan };
     },
-    async 'semantic.scan'({ domainId, actor, payload }) {
-      const config = domains[domainId];
+    async 'semantic.scan'({ domainId, domain, config, actor, payload }) {
       if (!config || !scanner || !draftModel) fail('NOT_IMPLEMENTED');
       const databases = payload.databases ?? config.databases;
       const patterns = [payload.include, payload.exclude].filter(value => value !== undefined);
@@ -317,6 +365,11 @@ export function configureSemantic(env, catalog, dependencies = {}) {
         || patterns.some(list => !Array.isArray(list) || list.length > 50 || !list.every(item => glob.test(item)))
         || ['profile', 'induce', 'shareSampleValues'].some(key => payload[key] !== undefined && typeof payload[key] !== 'boolean')) {
         fail('BAD_REQUEST');
+      }
+      // A managed source records whether the Workbench role can read it. Scanning a database it cannot read fails.
+      const blocked = config.sources.filter(source => databases.includes(source.database) && source.access === 'needs_grant');
+      if (blocked.length) {
+        throw Object.assign(new SageError('SOURCE_ACCESS_REQUIRED'), { details: blocked.map(source => source.database) });
       }
       const request = { databases, include: payload.include, exclude: payload.exclude, profile: payload.profile,
         induce: payload.induce, shareSampleValues: payload.shareSampleValues };
@@ -337,7 +390,8 @@ export function configureSemantic(env, catalog, dependencies = {}) {
         return { scan };
       });
       if (started) {
-        schedule(() => runScan({ domainId, scanId: started.id, request, actor, baseVersion: started.baseVersion }));
+        schedule(() => runScan({ domainId, scanId: started.id, request, actor, baseVersion: started.baseVersion,
+          domain, config }));
       }
       return result;
     },
@@ -415,15 +469,16 @@ export function configureSemantic(env, catalog, dependencies = {}) {
 
   return {
     domains: () => Object.keys(domains),
+    config: domainId => domains[domainId],
     getModel,
     bootstrap,
     approved: async domainId => {
       const { approved } = await read(domainId);
       return approved ? { ...approved, model: await getModel(domainId, approved.revision) } : null;
     },
-    handle: ({ action, ...input }) => {
-      domainOf(input.domainId);
-      return actions[action](input);
+    handle: async ({ action, ...input }) => {
+      const { domain, config } = await resolve(input.domainId);
+      return actions[action]({ ...input, domain, config });
     }
   };
 }

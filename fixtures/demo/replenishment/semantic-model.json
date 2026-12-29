@@ -25,7 +25,7 @@
         { "name": "plant_name", "type": "string", "role": "attribute", "description": "工厂名称。", "sampleValues": ["华东工厂", "华南工厂"] },
         { "name": "component_id", "type": "string", "role": "dimension", "description": "组件编码。", "synonyms": ["物料", "零件"], "sampleValues": ["A", "B"] },
         { "name": "component_name", "type": "string", "role": "attribute", "description": "组件名称。" },
-        { "name": "snapshot_at_utc", "type": "timestamp", "role": "time", "description": "库存快照的 UTC 时点。取最新快照时使用 MAX(snapshot_at_utc)。" },
+        { "name": "snapshot_at_utc", "type": "timestamp", "role": "time", "description": "快照时点（UTC）。取最新快照时使用 MAX(snapshot_at_utc)。" },
         { "name": "available_units", "type": "int", "role": "measure", "unit": "件", "description": "快照时点的可用库存。", "synonyms": ["在库", "存货", "可用库存"] },
         { "name": "net_demand_7d_units", "type": "int", "role": "measure", "unit": "件", "description": "未来七天净需求。", "synonyms": ["七天需求", "净需求"] }
       ]
@@ -63,7 +63,7 @@
         { "name": "supplier_id", "type": "string", "role": "dimension", "description": "供应商编码。", "synonyms": ["供应商"] },
         { "name": "supplier_name", "type": "string", "role": "attribute", "description": "供应商名称。" },
         { "name": "valid_from", "type": "date", "role": "time", "description": "资质生效日期，含当天。" },
-        { "name": "valid_to", "type": "date", "role": "time", "description": "资质失效日期，含当天。" }
+        { "name": "valid_to", "type": "date", "role": "time", "description": "资质失效日期，含当天。业务日期晚于此日期的资质已过期，不能作为合格供应商。" }
       ]
     },
     {
@@ -213,10 +213,10 @@
     },
     {
       "id": "short-component-suppliers",
-      "question": "华东工厂短缺组件有哪些在 2026-06-15 有效的备选供应商及报价？",
-      "description": "按 SOP 4.2 先过滤有效资质，再关联报价。",
+      "question": "华东工厂短缺组件有哪些合格供应商及报价？",
+      "description": "按 SOP 4.2 只保留在快照业务日期有效的资质（起止日期均包含），再关联同一供应商的报价。资质过期或缺失的供应商不作为合格备选。",
       "sources": ["inventory-snapshot", "supplier-qualification", "supplier-quote"],
-      "sql": "SELECT i.component_id, i.net_demand_7d_units - i.available_units AS shortage_units, q.supplier_id, q.supplier_name, p.supplier_quote_id, p.quote_version, p.unit_price_cny FROM \"sage_demo\".\"inventory_snapshot\" i JOIN \"sage_demo\".\"supplier_qualification\" q ON q.plant_id = i.plant_id AND q.component_id = i.component_id AND DATE '2026-06-15' BETWEEN q.valid_from AND q.valid_to LEFT JOIN \"sage_demo\".\"supplier_quote\" p ON p.plant_id = q.plant_id AND p.component_id = q.component_id AND p.supplier_id = q.supplier_id WHERE i.plant_id = 'EAST' AND i.net_demand_7d_units > i.available_units ORDER BY i.component_id, p.unit_price_cny",
+      "sql": "SELECT i.component_id, i.net_demand_7d_units - i.available_units AS shortage_units, q.supplier_id, q.supplier_name, p.supplier_quote_id, p.quote_version, p.unit_price_cny FROM \"sage_demo\".\"inventory_snapshot\" i JOIN \"sage_demo\".\"supplier_qualification\" q ON q.plant_id = i.plant_id AND q.component_id = i.component_id AND CAST(i.snapshot_at_utc AS DATE) BETWEEN q.valid_from AND q.valid_to LEFT JOIN \"sage_demo\".\"supplier_quote\" p ON p.plant_id = q.plant_id AND p.component_id = q.component_id AND p.supplier_id = q.supplier_id WHERE i.plant_id = 'EAST' AND i.net_demand_7d_units > i.available_units ORDER BY i.component_id, p.unit_price_cny",
       "origin": "human"
     }
   ],

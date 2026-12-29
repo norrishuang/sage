@@ -37,6 +37,8 @@ npm run check   # tsc、镜像布局检查、Agent 与 Workbench 单元测试
 | `ask/` | Playground 问答范围、AgentCore 调用、模型 SQL 生成 | `t9-turn.mjs`、`t9-agentcore.mjs`、`t9-deepseek.mjs`、`t9-result.mjs` |
 | `mcp/` | Context MCP 工具与受控 Athena 查询 | `t9-context-mcp.mjs`、`t9-sql.mjs` |
 | `scan/` | Glue 表结构扫描、Athena 抽样画像与列角色推断 | 新增 |
+| `admin/` | 自管理业务域、数据源、授权的状态与路由，Glue 浏览与 Lake Formation 权限检查，按请求生效的目录与授权 | 新增 |
+| `documents/` | 业务域文档的修订存储与章节提取 | 新增 |
 | `semantic/` | 语义模型 Schema 与引用校验、初稿生成与 LLM 本体推导、RDF 映射与 RDF4J 图存储、扫描到审批的状态机（`service.mjs`） | 新增 |
 
 | CDK 文件 | 栈或构造 | 原文件 |

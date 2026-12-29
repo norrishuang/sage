@@ -6,10 +6,35 @@ import { randomUUID } from 'node:crypto';
 const loopback = '127.0.0.1';
 const remoteHost = 'api.domains.sage.internal';
 const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, t5Timeout: 90_000, t6Timeout: 120_000, queryTimeout: 120_000, t8Timeout: 240_000, bodyBytes: 8_192,
-  sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024, semanticBodyBytes: 1024 * 1024 };
+  sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024, semanticBodyBytes: 1024 * 1024,
+  adminBodyBytes: 64 * 1024, documentBodyBytes: 300 * 1024, adminTimeout: 60_000 };
 const t4WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/(sources|sops|sources\/[a-z0-9][a-z0-9.-]{0,63}\/scan)$/;
 const t4WriteDomains = new Map([['data-owner-east', ['replenishment']], ['admin', ['replenishment', 'quality']]]);
 const t5Path = /^\/v1\/domains\/([a-z0-9-]+)\/ontologies\/workspaces(?:\/([A-Z][A-Z0-9_-]{0,31})(?:\/(import|edit|editor|mapping|submit|review|export|diff|history|artifacts\/[a-f0-9]{64}))?)?$/;
+
+// P5 catalog administration. Only the admin fixture identity writes, on any domain id, since domains are created at runtime.
+const adminDomain = '[a-z][a-z0-9-]{0,63}';
+const adminDatabase = '[a-z_][a-z0-9_]{0,127}';
+const adminWrites = [
+  ['POST', new RegExp('^/v1/admin/domains$')],
+  ['PUT', new RegExp(`^/v1/admin/domains/${adminDomain}$`)],
+  ['POST', new RegExp(`^/v1/admin/domains/${adminDomain}/archive$`)],
+  ['PUT', new RegExp(`^/v1/admin/domains/${adminDomain}/grants$`)],
+  ['POST', new RegExp(`^/v1/admin/domains/${adminDomain}/sources$`)],
+  ['POST', new RegExp(`^/v1/admin/domains/${adminDomain}/sources/${adminDatabase}/check$`)],
+  ['DELETE', new RegExp(`^/v1/admin/domains/${adminDomain}/sources/${adminDatabase}$`)]
+];
+const documentWritePath = /^\/v1\/domains\/([a-z][a-z0-9-]{0,63})\/documents$/;
+const documentWriteDomains = new Map([['editor-east', ['replenishment']]]);
+
+function allowAdminWrite(url, method, subject) {
+  return subject === 'admin' && adminWrites.some(([allowed, path]) => allowed === method && path.test(url));
+}
+
+function allowDocumentWrite(url, method, subject) {
+  const domain = method === 'POST' && documentWritePath.exec(url)?.[1];
+  return Boolean(domain) && (subject === 'admin' || documentWriteDomains.get(subject)?.includes(domain) === true);
+}
 
 const semanticWritePath = /^\/v1\/domains\/([a-z0-9-]+)\/semantic\/(scans|draft|draft\/adopt|draft\/submit|reviews)$/;
 const t6WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/candidates\/([a-z0-9][a-z0-9.-]{0,127})\/validation$/;
@@ -86,7 +111,7 @@ export function proxy(upstreamPort, identity, subject) {
     const path = req.url.split('?')[0];
     const api = path.startsWith('/v1/');
     const post = req.method === 'POST';
-    const write = post || req.method === 'PUT';
+    const write = post || req.method === 'PUT' || req.method === 'DELETE';
     const t4Domain = post && path === req.url && t4WritePath.exec(path)?.[1];
     const t4Write = t4Domain && t4WriteDomains.get(subject)?.includes(t4Domain);
     const t5 = t5Path.exec(path);
@@ -99,11 +124,13 @@ export function proxy(upstreamPort, identity, subject) {
     const t7DraftDomain = post && t7DraftPath.exec(req.url)?.[1];
     const t7Query = post && (t7QueryPath.test(req.url) || t7DraftDomains.get(subject)?.includes(t7DraftDomain));
     const question = post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path);
+    const adminWrite = allowAdminWrite(req.url, req.method, subject);
+    const documentWrite = allowDocumentWrite(req.url, req.method, subject);
     if (api && (site !== 'same-origin' || (write && req.headers.origin !== origin))) {
       return errorResponse(res, 403, 'FORBIDDEN', '请在同一工作台页面发起操作。');
     }
     if (!(req.method === 'GET' || (!api && req.method === 'HEAD') ||
-        t4Write || t5Write || semanticWrite || t6Write || t7Query || t8Write || question)) {
+        t4Write || t5Write || semanticWrite || t6Write || t7Query || t8Write || question || adminWrite || documentWrite)) {
       return errorResponse(res, 405, 'METHOD_NOT_ALLOWED', '此工作台入口禁止执行该写入操作。');
     }
     const size = Number(req.headers['content-length'] ?? 0);
@@ -112,7 +139,8 @@ export function proxy(upstreamPort, identity, subject) {
     }
     const largeBodyLimit = t5Write ? { import: limits.ontologyBodyBytes, mapping: limits.mappingBodyBytes }[t5[3]] :
       semanticWrite && semantic[2] === 'draft' ? limits.semanticBodyBytes :
-      t4Write && path.endsWith('/sops') ? limits.sopBodyBytes : null;
+      t4Write && path.endsWith('/sops') ? limits.sopBodyBytes :
+      documentWrite ? limits.documentBodyBytes : adminWrite ? limits.adminBodyBytes : null;
     const bodyLimit = largeBodyLimit || limits.bodyBytes;
     if (size > bodyLimit) {
       return errorResponse(res, 413, 'BODY_TOO_LARGE', '请求内容超过长度限制。');
@@ -150,7 +178,7 @@ export function proxy(upstreamPort, identity, subject) {
       reply.on('error', () => res.destroy());
       reply.pipe(res);
     });
-    const timeout = t8Write ? limits.t8Timeout : t7Query || question ? limits.queryTimeout
+    const timeout = adminWrite ? limits.adminTimeout : t8Write ? limits.t8Timeout : t7Query || question ? limits.queryTimeout
       : t6Write ? limits.t6Timeout : t5 || semanticWrite ? limits.t5Timeout : t4Write ? limits.t4Timeout : limits.upstreamTimeout;
     upstream.setTimeout(timeout, () => upstream.destroy());
     upstream.on('error', () => {

@@ -50,15 +50,72 @@ function capRows(rows, limit, bytes) {
   return kept;
 }
 
+// Business names for result columns, from the context the turn retrieved: metric labels and units, column
+// descriptions and scope labels. Result aliases such as shortage_units match metric ids such as shortageUnits.
+const compact = value => String(value).toLowerCase().replace(/[^a-z0-9]/g, '');
+const shortLabel = text => {
+  const head = typeof text === 'string' ? text.split(/[。；;，,（(]/)[0].trim() : '';
+  return head && head.length <= 16 ? head : '';
+};
+export function columnLabels(context = {}) {
+  const labels = new Map();
+  for (const table of context.tables ?? []) {
+    for (const column of table.columns ?? []) {
+      if (labels.has(column.name)) continue;
+      const label = shortLabel(column.description) || column.synonyms?.[0] || column.name;
+      labels.set(column.name, { label, unit: column.unit, measure: column.role === 'measure', time: column.role === 'time' });
+    }
+  }
+  for (const scope of context.scopes ?? []) {
+    for (const column of Object.values(scope.columns ?? {})) labels.set(column, { label: scope.label, scope: scope.id });
+  }
+  for (const metric of context.metrics ?? []) {
+    labels.set('metric:' + compact(metric.id), { label: metric.label, unit: metric.unit, measure: true });
+  }
+  return name => labels.get('metric:' + compact(name)) ?? labels.get(name) ?? { label: name };
+}
+
+const timestamp = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})(:\d{2}(\.\d+)?)?Z?$/;
+function formatValue(value, info, scopeNames) {
+  if (value === null || value === undefined || value === '') return '无';
+  if (info.scope && typeof value === 'string' && scopeNames[value]) return scopeNames[value];
+  if (typeof value === 'number') {
+    const text = Number.isInteger(value) ? value.toLocaleString('zh-CN')
+      : value.toLocaleString('zh-CN', { maximumFractionDigits: 2 });
+    return info.unit ? text + ' ' + info.unit : text;
+  }
+  const text = display(clip(value));
+  const time = timestamp.exec(text);
+  return (time ? time[1] + ' ' + time[2] : text).slice(0, 200);
+}
+
 // Used when result rows may not leave the deployment or the model answer is unavailable.
-export function renderRows({ columns, rows, truncated }, verifiedQuery) {
+export function renderRows({ columns, rows, truncated }, verifiedQuery, { context, scopeNames = {} } = {}) {
   const note = verifiedQuery ? '以下结果来自已审核的查询「' + verifiedQuery.question + '」，请确认其与你的问题一致。\n' : '';
   if (!rows.length) return note + '查询没有返回记录。';
-  const line = row => columns.slice(0, 8).map(({ name }) => name + '：' + display(clip(row[name])).slice(0, 200)).join('，')
-    + (columns.length > 8 ? '，其余 ' + (columns.length - 8) + ' 列见结果表' : '');
+  const label = columnLabels(context);
+  const described = columns.map(({ name }) => ({ name, ...label(name) }));
+  // Measures are numbers, either by their column role or by their values.
+  const measures = described.filter(column => column.measure || rows.every(row => typeof row[column.name] === 'number'));
+  const allKeys = described.filter(column => !measures.includes(column));
+  const keys = allKeys.slice(0, 6);
+  const hidden = allKeys.length - keys.length + Math.max(0, measures.length - 6);
+  const part = (row, column) => column.label + ' ' + formatValue(row[column.name], column, scopeNames);
+  const line = row => {
+    const head = keys.map(column => column.scope ? formatValue(row[column.name], column, scopeNames) : part(row, column)).join('，');
+    const body = measures.slice(0, 6).map(column => part(row, column)).join('，');
+    return head && body ? head + '：' + body : head || body;
+  };
   const shown = rows.slice(0, 5);
-  const count = truncated ? '结果超过返回上限，已返回前 ' + rows.length + ' 条记录。' : '查询返回 ' + rows.length + ' 条记录。';
-  return note + count + (rows.length > shown.length ? '前 ' + shown.length + ' 条：' : '') + '\n' + shown.map(line).join('\n');
+  const sections = (context?.sections ?? []).slice(0, 2)
+    .map(({ title, sectionId, sectionTitle }) => '《' + title + '》' + sectionId + (sectionTitle ? ' ' + sectionTitle : ''));
+  const basis = sections.length ? '\n依据：' + sections.join('；') + '。' : '';
+  if (rows.length === 1 && !truncated) return note + line(rows[0]) + '。' + (hidden ? '其余 ' + hidden + ' 列见结果表。' : '') + basis;
+  const count = truncated ? '结果超过返回上限，以下为前 ' + rows.length + ' 条中的 ' + shown.length + ' 条：'
+    : '共 ' + rows.length + ' 条结果' + (rows.length > shown.length ? '，以下为前 ' + shown.length + ' 条' : '') + '：';
+  const more = rows.length > shown.length || hidden ? '\n' + (hidden ? '其余 ' + hidden + ' 列' : '')
+    + (rows.length > shown.length ? (hidden ? '和' : '') + '其余记录' : '') + '见结果表。' : '';
+  return note + count + '\n' + shown.map(row => '· ' + line(row)).join('\n') + more + basis;
 }
 
 // The tools enforce the caller's grants. A turn is also bound to the scope the user selected, which can be narrower.
@@ -92,18 +149,20 @@ function checkPrevious(previous) {
   return { questions, ...(sql ? { sql, rowCount } : {}) };
 }
 
-function checkRequest({ domainId, question, focus = {}, previous, useModel }) {
+function checkRequest({ domainId, question, focus = {}, previous, useModel, scopeNames = {} }) {
   verify(typeof domainId === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(domainId)
     && typeof question === 'string' && question.trim() && question.length <= maxQuestionChars
     && typeof useModel === 'boolean' && isObject(focus)
     && Object.values(focus).every(values => Array.isArray(values) && values.length && values.every(value => typeof value === 'string')),
   'SEMANTIC_REQUEST');
+  verify(isObject(scopeNames) && Object.keys(scopeNames).length <= 50 && Object.entries(scopeNames)
+    .every(([id, name]) => /^[A-Z][A-Z0-9-]{0,31}$/.test(id) && typeof name === 'string' && name.length <= 100), 'SEMANTIC_REQUEST');
   // Only the model can interpret a follow-up. Without it, each question stands alone.
-  return { domainId, question, focus, useModel, previous: useModel ? checkPrevious(previous) : undefined };
+  return { domainId, question, focus, useModel, scopeNames, previous: useModel ? checkPrevious(previous) : undefined };
 }
 
 export async function runSemanticAgent(payload, authorization, { url = endpoint, fetchImpl = clientFetch, now = Date.now } = {}) {
-  const { domainId, question, focus, useModel, previous } = checkRequest(payload);
+  const { domainId, question, focus, useModel, previous, scopeNames } = checkRequest(payload);
   verify(url?.protocol === 'https:' && url.pathname === '/mcp', 'MCP_CONFIGURATION');
   verify(typeof authorization === 'string' && /^Bearer [A-Za-z0-9_.-]{1,8192}$/i.test(authorization), 'MCP_AUTH');
   const deadline = now() + turnMs;
@@ -236,7 +295,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     }
     const rows = capRows(result.rows, maxRows, maxResultBytes);
     return { context: turn, result: { status: empty ? 'no_records' : 'answered',
-      answer: answer ?? renderRows(empty ? { ...result, rows: [] } : result, verifiedQuery), revision, sql, queryExecutionId,
+      answer: answer ?? renderRows(empty ? { ...result, rows: [] } : result, verifiedQuery, { context, scopeNames }), revision, sql, queryExecutionId,
       columns, rows, truncated: result.truncated || rows.length < result.rows.length, evidence, model } };
   } finally {
     await client.close();

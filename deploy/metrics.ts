@@ -58,7 +58,9 @@ interface T7Props extends cdk.StackProps {
 }
 
 export class MetricsStack extends cdk.Stack {
-  readonly taskDefinitionArn: string;
+  // Family name of the Cube task definition. Consumers reference the family, not a revision ARN, so a new Cube
+  // revision never blocks on a cross-stack export.
+  readonly taskDefinitionFamily: string;
   readonly namespaceId: string;
   constructor(scope: Construct, id: string, props: T7Props) {
     super(scope, id, props);
@@ -162,7 +164,8 @@ export class MetricsStack extends cdk.Stack {
         },
       }),
     });
-    const task = new ecs.FargateTaskDefinition(this, 'Task', { cpu: 1024, memoryLimitMiB: 4096, taskRole });
+    const taskDefinitionFamily = freshName(this, 'sage-cube');
+    const task = new ecs.FargateTaskDefinition(this, 'Task', { family: taskDefinitionFamily, cpu: 1024, memoryLimitMiB: 4096, taskRole });
     const arn = (service: string, resource: string, resourceName: string) => this.formatArn({
       service, resource, resourceName, arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME,
     });
@@ -245,7 +248,7 @@ export class MetricsStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'ServiceName', { value: service.serviceName });
     new cdk.CfnOutput(this, 'WorkgroupName', { value: workgroup.ref });
     new cdk.CfnOutput(this, 'ServiceHost', { value: 'cube.' + namespace.namespaceName });
-    this.taskDefinitionArn = task.taskDefinitionArn;
+    this.taskDefinitionFamily = taskDefinitionFamily;
     this.namespaceId = namespace.namespaceId;
     new cdk.CfnOutput(this, 'ModelBindings', { value: JSON.stringify(pinned.map(({ revision, definitionDigest }) =>
       ({ revision, definitionDigest }))) });
