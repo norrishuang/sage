@@ -69,7 +69,7 @@ export function state(title, body, action) {
 
 const errors = {
   UNAUTHENTICATED: ['需要有效会话', '请通过组织提供的工作台入口重新进入。'],
-  FORBIDDEN: ['当前身份无权访问', '请检查所选业务域、工厂或操作权限。'],
+  FORBIDDEN: ['当前身份无权访问', '请检查所选 Context、工厂或操作权限。'],
   NOT_FOUND: ['找不到请求的内容', '请检查链接，或返回列表查看可用内容。'],
   NO_ACTIVE_RELEASE: ['暂无生效口径', '当前业务范围尚无可用的发布。'],
   IDENTITY_UNAVAILABLE: ['暂时无法验证身份', '请稍后重试。'],
@@ -102,11 +102,11 @@ const errors = {
   CONFLICT: ['内容已被其他人更新', '请重新加载最新内容，核对后再提交。'],
   INVALID_CATALOG: ['业务目录内容无效', '请按下列提示修改后重试。'],
   UNPROCESSABLE: ['提交的内容未通过校验', '请按下列提示修改后重试。'],
-  DOMAIN_EXISTS: ['业务域标识已存在', '请换一个业务域标识。'],
-  DOMAIN_STATIC: ['此业务域由部署配置定义', '只能查看，不能在工作台修改。'],
-  DOMAIN_ARCHIVED: ['此业务域已归档', '已归档的业务域不能再修改。'],
+  CONTEXT_EXISTS: ['Context 标识已存在', '请换一个 Context 标识。'],
+  CONTEXT_STATIC: ['此 Context 由部署配置定义', '只能查看，不能在工作台修改。'],
+  CONTEXT_ARCHIVED: ['此 Context 已归档', '已归档的 Context 不能再修改。'],
   PLANT_EXISTS: ['范围值已存在', '此范围值已定义。请直接勾选已有的范围值。'],
-  SOURCE_EXISTS: ['数据库已挂载', '此数据库已挂载到该业务域。'],
+  SOURCE_EXISTS: ['数据库已挂载', '此数据库已挂载到该 Context。'],
   SOURCE_ACCESS_REQUIRED: ['工作台尚无 Lake Formation 权限', '请 Lake Formation 管理员执行下列命令，然后重试。'],
   ACCESS_SYNC_FAILED: ['Lake Formation 权限同步未完成', '请按下列提示处理后重试。'],
   GLUE_UNAVAILABLE: ['暂时无法读取 Glue 目录', '请稍后重试。'],
@@ -152,8 +152,8 @@ function list(rows) {
 
 export function domainPicker(module, domains, selected) {
   if (domains.length < 2) return null;
-  return el('nav', { class: 'filters', 'aria-label': '按业务域筛选' },
-    [{ name: '全部业务域', id: undefined }, ...domains].map(({ name, id }) => {
+  return el('nav', { class: 'filters', 'aria-label': '按 Context 筛选' },
+    [{ name: '全部 Context', id: undefined }, ...domains].map(({ name, id }) => {
       const tab = link(pagePath(module, null, id), name);
       if (selected === id) tab.setAttribute('aria-current', 'true');
       return tab;
@@ -200,7 +200,7 @@ export function domainSection(module, domain, data) {
     module === 'validation' ? report(data.validation) : rows.length ? list(rows.map(item => ({
       ...item, href: pagePath(module, item.id, domain.id), label: item.state,
       subtitle: item.subtitle ?? item.binding?.revision ?? item.ref?.revision ?? item.operationId
-    }))) : muted('该业务域暂无可查看的记录。'),
+    }))) : muted('该 Context 暂无可查看的记录。'),
     data.activeError && problem(data.activeError));
 }
 
@@ -302,7 +302,7 @@ function evidenceItem(item) {
 }
 
 export function answerView(result, domains) {
-  const name = domains.find(domain => domain.id === result.domainId)?.name ?? result.domainId;
+  const name = domains.find(domain => domain.id === result.contextId)?.name ?? result.contextId;
   const noRecords = result.status === 'no_records';
   const view = result.view === 'preview' ? '草稿口径' : '已生效口径';
   const businessDate = result.businessDate ?? result.evidence?.find(item => item.businessDate)?.businessDate;
@@ -320,7 +320,7 @@ export function answerView(result, domains) {
     businessDate && muted('适用日期 ' + businessDate),
     result.effectiveAt && muted('口径生效于 ' + timestamp(result.effectiveAt)),
     expandable('查看依据', rows.length > 0 && facts(rows),
-      facts([['业务域', name], ['工厂', plantName(result.plant)], ['适用日期', businessDate],
+      facts([['Context', name], ['工厂', plantName(result.plant)], ['适用日期', businessDate],
         ['数据时点', timestamp(result.dataAsOf)], ['数据快照', code(result.snapshotId)],
         [result.view === 'preview' ? '候选修订' : '生效清单', code(result.releaseId)]]),
       result.definition && facts([['指标', measureNames[result.definition.measure] ?? result.definition.measure],

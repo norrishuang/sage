@@ -165,28 +165,28 @@ test('administrators create a domain, attach a source, grant access and the sema
   const empty = await request('/v1/admin/catalog', { subject: 'admin' });
   assert.equal(empty.status, 200);
   assert.equal(empty.data.version, 0);
-  assert.deepEqual(empty.data.domains.map(({ id, managed }) => [id, managed]), [['replenishment', false], ['quality', false]]);
+  assert.deepEqual(empty.data.contexts.map(({ id, managed }) => [id, managed]), [['replenishment', false], ['quality', false]]);
   assert.deepEqual(empty.data.accessGroups, [{ id: 'north-sales', idpGroups: ['idp-north'] }]);
   assert.equal((await request('/v1/me', { subject: 'admin' })).data.capabilities.catalogAdmin, true);
 
   const domain = { id: 'ecommerce', name: '电商', aliases: ['订单', 'GMV'], description: '线上订单', scope: { id: 'region', label: '区域' },
     plants: ['NORTH', 'WEST'] };
   const plants = [{ id: 'NORTH', name: '华北区', aliases: ['华北'] }, { id: 'WEST', name: '西部区', aliases: ['西部'] }];
-  error(await request('/v1/admin/domains', { subject: 'editor-east', body: { operationId: 'c', expectedVersion: 0, domain, plants } }),
+  error(await request('/v1/admin/contexts', { subject: 'editor-east', body: { operationId: 'c', expectedVersion: 0, context: domain, plants } }),
     403, 'FORBIDDEN');
-  const invalid = await request('/v1/admin/domains', { subject: 'admin', body: { operationId: 'c0', expectedVersion: 0,
-    domain: { ...domain, id: 'Ecommerce' }, plants } });
+  const invalid = await request('/v1/admin/contexts', { subject: 'admin', body: { operationId: 'c0', expectedVersion: 0,
+    context: { ...domain, id: 'Ecommerce' }, plants } });
   error(invalid, 422, 'ADMIN_INPUT_INVALID');
-  assert.deepEqual(invalid.data.error.details, ['domain.id must match ^[a-z][a-z0-9-]{0,63}$']);
-  error(await request('/v1/admin/domains', { subject: 'admin', body: { operationId: 'c1', expectedVersion: 0,
-    domain: { ...domain, id: 'quality' }, plants } }), 409, 'DOMAIN_EXISTS');
-  const created = await request('/v1/admin/domains', { subject: 'admin', body: { operationId: 'c', expectedVersion: 0, domain, plants } });
+  assert.deepEqual(invalid.data.error.details, ['context.id must match ^[a-z][a-z0-9-]{0,63}$']);
+  error(await request('/v1/admin/contexts', { subject: 'admin', body: { operationId: 'c1', expectedVersion: 0,
+    context: { ...domain, id: 'quality' }, plants } }), 409, 'CONTEXT_EXISTS');
+  const created = await request('/v1/admin/contexts', { subject: 'admin', body: { operationId: 'c', expectedVersion: 0, context: domain, plants } });
   assert.equal(created.status, 200, JSON.stringify(created.data));
   assert.equal(created.data.version, 1);
-  error(await request('/v1/admin/domains', { subject: 'admin', body: { operationId: 'c2', expectedVersion: 0,
-    domain: { ...domain, id: 'finance' } } }), 409, 'REVISION_CONFLICT');
-  error(await request('/v1/admin/domains/replenishment', { subject: 'admin', method: 'PUT', body: { operationId: 'u', expectedVersion: 1,
-    domain: { name: 'x', scope: domain.scope, plants: ['EAST'] } } }), 409, 'DOMAIN_STATIC');
+  error(await request('/v1/admin/contexts', { subject: 'admin', body: { operationId: 'c2', expectedVersion: 0,
+    context: { ...domain, id: 'finance' } } }), 409, 'REVISION_CONFLICT');
+  error(await request('/v1/admin/contexts/replenishment', { subject: 'admin', method: 'PUT', body: { operationId: 'u', expectedVersion: 1,
+    context: { name: 'x', scope: domain.scope, plants: ['EAST'] } } }), 409, 'CONTEXT_STATIC');
 
   // Glue browsing and attaching a source: the Workbench role is a data lake administrator, so it grants itself.
   const databases = await request('/v1/admin/glue/databases', { subject: 'admin' });
@@ -194,16 +194,16 @@ test('administrators create a domain, attach a source, grant access and the sema
     locationUri: 's3://lake/sales/', access: 'none' }], lakeFormation: { workbenchIsAdmin: true } });
   const tables = await request('/v1/admin/glue/databases/sales_mart/tables', { subject: 'admin' });
   assert.deepEqual(tables.data.tables.map(({ name, locationRegistered }) => [name, locationRegistered]), [['orders', true]]);
-  const attached = await request('/v1/admin/domains/ecommerce/sources', { subject: 'admin', body: { operationId: 's', expectedVersion: 1,
+  const attached = await request('/v1/admin/contexts/ecommerce/sources', { subject: 'admin', body: { operationId: 's', expectedVersion: 1,
     source: { database: 'sales_mart', include: ['orders*'], scopeColumn: 'region_code' } } });
   assert.equal(attached.status, 200, JSON.stringify(attached.data));
   assert.equal(attached.data.source.access, 'ready');
   assert.equal(lake.calls.filter(name => name === 'GrantPermissionsCommand').length, 2);
-  const replayed = await request('/v1/admin/domains/ecommerce/sources', { subject: 'admin', body: { operationId: 's', expectedVersion: 1,
+  const replayed = await request('/v1/admin/contexts/ecommerce/sources', { subject: 'admin', body: { operationId: 's', expectedVersion: 1,
     source: { database: 'sales_mart', include: ['orders*'], scopeColumn: 'region_code' } } });
   assert.equal(replayed.data.replayed, true);
   assert.equal(lake.calls.filter(name => name === 'GrantPermissionsCommand').length, 2);
-  const checked = await request('/v1/admin/domains/ecommerce/sources/sales_mart/check', { subject: 'admin', method: 'POST' });
+  const checked = await request('/v1/admin/contexts/ecommerce/sources/sales_mart/check', { subject: 'admin', method: 'POST' });
   assert.equal(checked.data.source.access, 'ready');
   assert.equal(checked.data.version, 3);
 
@@ -214,44 +214,44 @@ test('administrators create a domain, attach a source, grant access and the sema
     { principal: { type: 'subject', id: 'rita' }, role: 'reviewer', plants: ['NORTH', 'WEST'] },
     { principal: { type: 'subject', id: 'mia' }, role: 'admin', plants: ['NORTH'] }
   ];
-  error(await request('/v1/admin/domains/ecommerce/grants', { subject: 'admin', method: 'PUT', body: { operationId: 'g0', expectedVersion: 3,
+  error(await request('/v1/admin/contexts/ecommerce/grants', { subject: 'admin', method: 'PUT', body: { operationId: 'g0', expectedVersion: 3,
     grants: [{ ...grants[0], role: 'superuser' }] } }), 422, 'ADMIN_INPUT_INVALID');
-  const granted = await request('/v1/admin/domains/ecommerce/grants', { subject: 'admin', method: 'PUT',
+  const granted = await request('/v1/admin/contexts/ecommerce/grants', { subject: 'admin', method: 'PUT',
     body: { operationId: 'g', expectedVersion: 3, grants } });
   assert.equal(granted.data.version, 4);
   // A managed domain admin manages its domain, but cannot create domains or change others.
-  error(await request('/v1/admin/domains/ecommerce/grants', { subject: 'carol', method: 'PUT',
+  error(await request('/v1/admin/contexts/ecommerce/grants', { subject: 'carol', method: 'PUT',
     body: { operationId: 'g2', expectedVersion: 4, grants } }), 403, 'FORBIDDEN');
-  assert.equal((await request('/v1/admin/domains/ecommerce/grants', { subject: 'mia', method: 'PUT',
+  assert.equal((await request('/v1/admin/contexts/ecommerce/grants', { subject: 'mia', method: 'PUT',
     body: { operationId: 'g3', expectedVersion: 4, grants } })).data.version, 5);
-  error(await request('/v1/admin/domains', { subject: 'mia', body: { operationId: 'm', expectedVersion: 5,
-    domain: { ...domain, id: 'finance' } } }), 403, 'FORBIDDEN');
-  assert.ok(['admin.domain.create', 'admin.source.attach', 'admin.source.check', 'admin.domain.grants']
+  error(await request('/v1/admin/contexts', { subject: 'mia', body: { operationId: 'm', expectedVersion: 5,
+    context: { ...domain, id: 'finance' } } }), 403, 'FORBIDDEN');
+  assert.ok(['admin.context.create', 'admin.source.attach', 'admin.source.check', 'admin.context.grants']
     .every(action => traces.some(trace => trace.action === action && trace.status === 200)));
   assert.deepEqual(traces.find(trace => trace.action === 'admin.source.attach').admin,
     { version: 2, database: 'sales_mart', access: 'ready' });
 
   const member = await token('grace', { groups: ['idp-north'] });
   const me = (await request('/v1/me', { bearer: member })).data;
-  assert.deepEqual(me.domains.map(({ id, plants: values }) => [id, values]), [['replenishment', ['EAST']], ['ecommerce', ['NORTH']]]);
+  assert.deepEqual(me.contexts.map(({ id, plants: values }) => [id, values]), [['replenishment', ['EAST']], ['ecommerce', ['NORTH']]]);
   assert.deepEqual(me.plants, [{ id: 'EAST', name: '华东工厂' }, { id: 'NORTH', name: '华北区' }]);
 
   // Documents: editors upload, planners cannot.
-  error(await request('/v1/domains/ecommerce/documents', { bearer: member }), 403, 'FORBIDDEN');
-  error(await request('/v1/domains/ecommerce/documents', { subject: 'carol', body: { operationId: 'd0',
+  error(await request('/v1/contexts/ecommerce/documents', { bearer: member }), 403, 'FORBIDDEN');
+  error(await request('/v1/contexts/ecommerce/documents', { subject: 'carol', body: { operationId: 'd0',
     document: { kind: 'sop', title: '大文件', text: 'a'.repeat(300 * 1024) } } }), 413, 'DOCUMENT_TOO_LARGE');
-  const uploaded = await request('/v1/domains/ecommerce/documents', { subject: 'carol', body: { operationId: 'd1',
+  const uploaded = await request('/v1/contexts/ecommerce/documents', { subject: 'carol', body: { operationId: 'd1',
     document: { kind: 'sop', title: 'Refund SOP', version: 'v1', text: sop } } });
   assert.equal(uploaded.status, 200, JSON.stringify(uploaded.data));
   assert.deepEqual(uploaded.data.document.sections.map(({ id }) => id), ['1', '2']);
-  const listed = await request('/v1/domains/ecommerce/documents', { subject: 'rita' });
+  const listed = await request('/v1/contexts/ecommerce/documents', { subject: 'rita' });
   assert.deepEqual(listed.data.documents.map(({ id, revision }) => [id, revision]), [['refund-sop', 1]]);
-  const text = await request('/v1/domains/ecommerce/documents/refund-sop/revisions/1', { subject: 'rita' });
+  const text = await request('/v1/contexts/ecommerce/documents/refund-sop/revisions/1', { subject: 'rita' });
   assert.equal(text.data.text, sop);
   assert.equal(traces.find(trace => trace.action === 'documents.upload' && trace.status === 200).document.sections, 2);
 
   // A scan of the managed domain uses its sources, table patterns, scope column and documents.
-  const base = '/v1/domains/ecommerce/semantic';
+  const base = '/v1/contexts/ecommerce/semantic';
   const state = await request(base, { subject: 'carol' });
   assert.deepEqual([state.data.configured, state.data.databases], [true, ['sales_mart']]);
   error(await request(base + '/scans', { subject: 'carol', body: { operationId: 'scan-x', databases: ['other'] } }), 400, 'BAD_REQUEST');
@@ -273,32 +273,34 @@ test('administrators create a domain, attach a source, grant access and the sema
   approvedRevision = revision;
 
   // MCP and the Playground see the managed domain with the group's scope values.
-  const { domains } = await rpc(member, 'list_domains', {});
-  assert.deepEqual(domains.map(({ domainId, revision: value, scopes }) => [domainId, value, scopes.map(({ id, allowedValues }) => [id, allowedValues])]),
+  const { contexts } = await rpc(member, 'list_contexts', {});
+  assert.deepEqual(contexts.map(({ contextId, revision: value, scopes }) => [contextId, value, scopes.map(({ id, allowedValues }) => [id, allowedValues])]),
     [['replenishment', null, []], ['ecommerce', revision, [['region', ['NORTH']]]]]);
-  const context = await rpc(member, 'search_context', { domainId: 'ecommerce', question: '退款审批' });
+  const context = await rpc(member, 'search_context', { contextId: 'ecommerce', question: '退款审批' });
   assert.equal(context.revision, revision);
   assert.deepEqual(context.allowedScopeValues, { region: ['NORTH'] });
   assert.ok(context.sections.some(section => section.documentId === 'refund-sop'));
   const answer = await request('/v1/ask', { bearer: member, body: { question: '华北电商订单有多少？' } });
   assert.equal(answer.status, 200, JSON.stringify(answer.data));
-  assert.equal(answer.data.domainId, 'ecommerce');
+  assert.equal(answer.data.contextId, 'ecommerce');
   assert.equal(answer.data.plant, 'NORTH');
-  assert.deepEqual([invocations[0].domainId, invocations[0].focus, invocations[0].scopeNames.NORTH], ['ecommerce', { region: ['NORTH'] }, '华北区']);
+  assert.deepEqual([invocations[0].contextId, invocations[0].focus, invocations[0].scopeNames.NORTH], ['ecommerce', { region: ['NORTH'] }, '华北区']);
   error(await request('/v1/ask', { bearer: member, body: { question: '西部电商订单有多少？' } }), 403, 'FORBIDDEN');
 
   // Archiving removes the domain and its grants at once; its semantic state stays.
-  const archived = await request('/v1/admin/domains/ecommerce/archive', { subject: 'admin', body: { operationId: 'a', expectedVersion: 5 } });
-  assert.equal(archived.data.domain.archived, true);
-  assert.deepEqual((await request('/v1/me', { bearer: member })).data.domains.map(({ id }) => id), ['replenishment']);
-  assert.deepEqual((await rpc(member, 'list_domains', {})).domains.map(({ domainId }) => domainId), ['replenishment']);
+  const archived = await request('/v1/admin/contexts/ecommerce/archive', { subject: 'admin', body: { operationId: 'a', expectedVersion: 5 } });
+  assert.equal(archived.data.context.archived, true);
+  assert.deepEqual((await request('/v1/me', { bearer: member })).data.contexts.map(({ id }) => id), ['replenishment']);
+  assert.deepEqual((await rpc(member, 'list_contexts', {})).contexts.map(({ contextId }) => contextId), ['replenishment']);
   error(await request(base, { subject: 'carol' }), 403, 'FORBIDDEN');
   error(await request('/v1/ask', { bearer: member, body: { question: '华北电商订单有多少？' } }), 403, 'FORBIDDEN');
-  error(await request('/v1/admin/domains/ecommerce/grants', { subject: 'admin', method: 'PUT',
-    body: { operationId: 'g4', expectedVersion: 6, grants } }), 409, 'DOMAIN_ARCHIVED');
+  error(await request('/v1/admin/contexts/ecommerce/grants', { subject: 'admin', method: 'PUT',
+    body: { operationId: 'g4', expectedVersion: 6, grants } }), 409, 'CONTEXT_ARCHIVED');
   const catalog = (await request('/v1/admin/catalog', { subject: 'admin' })).data;
-  assert.equal(catalog.domains.find(({ id }) => id === 'ecommerce').archived, true);
+  assert.equal(catalog.contexts.find(({ id }) => id === 'ecommerce').archived, true);
   assert.equal(catalog.history[0].event, 'domain.archived');
+  assert.equal(catalog.history[0].contextId, 'ecommerce');
+  assert.doesNotMatch(JSON.stringify(catalog), /"domain(s|Id|Name)?":/);
   assert.ok(JSON.parse(s3.objects.get('admin/catalog.json').body).domains[0].sources.length);
 });
 
@@ -315,45 +317,45 @@ test('a role without Lake Formation administration gets needs_grant with command
     adminDependencies: { s3: fakeS3(), glue: lake.glue, lakeformation: lake.lakeformation },
     semanticDependencies: { store: memorySemanticStore(), scanner: { scanDatabases: async () => { throw new Error('no'); } }, draftModel }
   });
-  await request('/v1/admin/domains', { subject: 'admin', body: { operationId: 'c', expectedVersion: 0, domain: { id: 'finance',
+  await request('/v1/admin/contexts', { subject: 'admin', body: { operationId: 'c', expectedVersion: 0, context: { id: 'finance',
     name: '财务', scope: { id: 'region', label: '区域' }, plants: ['EAST'] } } });
-  const attached = await request('/v1/admin/domains/finance/sources', { subject: 'admin', body: { operationId: 's', expectedVersion: 1,
+  const attached = await request('/v1/admin/contexts/finance/sources', { subject: 'admin', body: { operationId: 's', expectedVersion: 1,
     source: { database: 'sales_mart' } } });
   assert.equal(attached.data.source.access, 'needs_grant');
   assert.match(attached.data.source.instructions[1], /^aws lakeformation grant-permissions --principal DataLakePrincipalIdentifier=arn:aws-cn:iam::123456789012:role\/sage-workbench --resource '\{"Table":\{"DatabaseName":"sales_mart","TableWildcard":\{\}\}\}'/);
-  error(await request('/v1/admin/domains/finance/sources', { subject: 'admin', body: { operationId: 's2', expectedVersion: 2,
+  error(await request('/v1/admin/contexts/finance/sources', { subject: 'admin', body: { operationId: 's2', expectedVersion: 2,
     source: { database: 'sales_mart' } } }), 409, 'SOURCE_EXISTS');
   // The creator is the first admin of the domain and can scan it, which fails until the grant exists.
-  const scan = await request('/v1/domains/finance/semantic/scans', { subject: 'admin', body: { operationId: 'scan' } });
+  const scan = await request('/v1/contexts/finance/semantic/scans', { subject: 'admin', body: { operationId: 'scan' } });
   error(scan, 409, 'SOURCE_ACCESS_REQUIRED');
   assert.deepEqual(scan.data.error.details, ['sales_mart']);
-  const removed = await request('/v1/admin/domains/finance/sources/sales_mart', { subject: 'admin', method: 'DELETE',
+  const removed = await request('/v1/admin/contexts/finance/sources/sales_mart', { subject: 'admin', method: 'DELETE',
     body: { operationId: 'r', expectedVersion: 2 } });
-  assert.deepEqual(removed.data.domain.sources, []);
+  assert.deepEqual(removed.data.context.sources, []);
 });
 
 test('a static-only deployment is unchanged and admin writes are not available', async t => {
   const { request } = await service(t);
   const me = (await request('/v1/me', { subject: 'planner-east' })).data;
-  assert.deepEqual(me.domains.map(({ id, plants }) => [id, plants]), [['replenishment', ['EAST']]]);
+  assert.deepEqual(me.contexts.map(({ id, plants }) => [id, plants]), [['replenishment', ['EAST']]]);
   assert.deepEqual(me.capabilities, { mode: 'advanced', legacyModules: true, catalogAdmin: false });
   assert.deepEqual(me.plants, [{ id: 'EAST', name: '华东工厂' }]);
   const catalog = await request('/v1/admin/catalog', { subject: 'admin' });
   assert.equal(catalog.data.version, 0);
-  assert.deepEqual(catalog.data.domains.map(({ id, managed }) => [id, managed]), [['replenishment', false], ['quality', false]]);
-  error(await request('/v1/admin/domains', { subject: 'admin', body: { operationId: 'c', expectedVersion: 0,
-    domain: { id: 'x', name: 'x', scope: { id: 'region', label: 'r' }, plants: ['EAST'] } } }), 501, 'NOT_IMPLEMENTED');
+  assert.deepEqual(catalog.data.contexts.map(({ id, managed }) => [id, managed]), [['replenishment', false], ['quality', false]]);
+  error(await request('/v1/admin/contexts', { subject: 'admin', body: { operationId: 'c', expectedVersion: 0,
+    context: { id: 'x', name: 'x', scope: { id: 'region', label: 'r' }, plants: ['EAST'] } } }), 501, 'NOT_IMPLEMENTED');
   error(await request('/v1/admin/glue/databases', { subject: 'admin' }), 501, 'NOT_IMPLEMENTED');
-  error(await request('/v1/domains/replenishment/documents', { subject: 'editor-east' }), 501, 'NOT_IMPLEMENTED');
+  error(await request('/v1/contexts/replenishment/documents', { subject: 'editor-east' }), 501, 'NOT_IMPLEMENTED');
   error(await request('/v1/admin/unknown', { subject: 'admin' }), 404, 'NOT_FOUND');
-  assert.equal((await request('/v1/domains/replenishment/manifest', { subject: 'planner-east' })).status, 200);
+  assert.equal((await request('/v1/contexts/replenishment/manifest', { subject: 'planner-east' })).status, 200);
 
   // A lightweight deployment hides the legacy pipeline and its routes.
   const light = await service(t, { env: { ...env, SAGE_DEPLOYMENT_MODE: 'lightweight' } });
   const lightMe = (await light.request('/v1/me', { subject: 'editor-east' })).data;
   assert.deepEqual(lightMe.modules, ['playground']);
   assert.deepEqual(lightMe.capabilities, { mode: 'lightweight', legacyModules: false, catalogAdmin: false });
-  error(await light.request('/v1/domains/replenishment/manifest', { subject: 'planner-east' }), 404, 'NOT_FOUND');
-  error(await light.request('/v1/domains/replenishment/ontologies/workspaces', { subject: 'editor-east' }), 404, 'NOT_FOUND');
+  error(await light.request('/v1/contexts/replenishment/manifest', { subject: 'planner-east' }), 404, 'NOT_FOUND');
+  error(await light.request('/v1/contexts/replenishment/ontologies/workspaces', { subject: 'editor-east' }), 404, 'NOT_FOUND');
   assert.throws(() => createApp({ env: { ...env, SAGE_DEPLOYMENT_MODE: 'other' } }), /deployment mode/);
 });

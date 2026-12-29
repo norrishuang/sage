@@ -66,7 +66,7 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 部署完成后，演示业务域 `replenishment`（华东工厂 `EAST`）已有自动批准的语义模型，修订审批人显示为 `demo-bootstrap`。为验收账号配置 `planner` 角色（或对应的访问组）后：
 
 1. 在 Playground 提问，例如“华东工厂下周缺多少件？”“缺料组件有哪些合格供应商和报价？”。回答附带 SQL、Athena 执行 ID、语义模型修订和 SOP 条款。
-2. 用 MCP 客户端依次调用 `list_domains`、`search_context` 与 `execute_sql`，见 [Context 与 MCP 指南](context.md)。
+2. 用 MCP 客户端依次调用 `list_contexts`、`search_context` 与 `execute_sql`，见 [Context 与 MCP 指南](context.md)。
 3. 在工作台“语义模型”页查看演示模型的表、概念、关系、指标和已验证查询，或发起一次扫描体验从 Glue 生成草稿、审核与批准的流程。
 
 ## 高级治理模式：导入数据并发布
@@ -85,7 +85,7 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 1. 数据负责人在工作台登记库存指标、资质和供应三张表，分别使用来源 ID `inventory-east`、`supplier-qualification-east` 和 `supply-east`。登记获批的加急补货 SOP，ID 为 `expedited-replenishment`，包含供货核验条款 4.2。
 2. 编辑者导入生产 OWL，配置 R2RML 与已登记的库存、资质来源，再送审。R2RML 使用应用的[补货与资质词汇](../extensions/rdf4j/qualification-shapes.ttl)。审核者批准后封存项目版本。质量负责人用已接入的资质快照运行 RDF4J 校验。
 3. 编辑者准备首个候选，核对 Ontop 与 Cube 对账结果。由独立审核者批准具体候选，再由发布者切换生效指针。正式问答与 BI 从该时点起共享同一份发布清单。
-4. 分别用企业授权身份检查 `GET /v1/me`、`POST /v1/ask` 与 `POST /v1/domains/replenishment/metrics/query`。问答和 BI 应返回同一业务快照与生效版本，未授权身份应被拒绝。检查 Workbench 的两个 ALB 目标健康、AgentCore `WEB` 端点为 READY，并把工作台健康告警接入运维通知。
+4. 分别用企业授权身份检查 `GET /v1/me`、`POST /v1/ask` 与 `POST /v1/contexts/replenishment/metrics/query`。问答和 BI 应返回同一业务快照与生效版本，未授权身份应被拒绝。检查 Workbench 的两个 ALB 目标健康、AgentCore `WEB` 端点为 READY，并把工作台健康告警接入运维通知。
 
 ## 接入自有 Glue Catalog
 

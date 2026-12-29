@@ -106,7 +106,7 @@ export function resolveAskScope({ catalog, grants, question, turn, optionId, mat
 export function clarificationOptions(scopes, plantName) {
   // Conversations are stored as JSON, so an option keeps only the keys of its scope.
   return scopes.map(scope => ({ scope: { domain: { id: scope.domain.id }, plant: scope.plant }, optionId: randomUUID(),
-    domainId: scope.domain.id, domainName: scope.domain.name, plant: scope.plant, plantName: plantName(scope.plant) }));
+    contextId: scope.domain.id, contextName: scope.domain.name, plant: scope.plant, plantName: plantName(scope.plant) }));
 }
 
 const recentQuestions = 3;

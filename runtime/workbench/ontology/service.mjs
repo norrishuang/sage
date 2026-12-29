@@ -289,7 +289,7 @@ export function configureOntology(env, catalog, t4, { adapter, store, now = Date
       checkTransition(action, state.current, actor);
       if (action === 'editor') {
         return { workspace: await toPublic(scope, state.current),
-          editor: { mode: 'embedded', url: '/ontologies/workspaces/' + scope.plant + '/editor?domain=' + scope.domainId } };
+          editor: { mode: 'embedded', url: '/advanced/ontologies/workspaces/' + scope.plant + '/editor?context=' + scope.domainId } };
       }
 
       if (state.history.length >= 256) fail('LIMIT_EXCEEDED');

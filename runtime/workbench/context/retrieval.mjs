@@ -348,7 +348,7 @@ const renderScopes = (model, tables) => (model.scopes ?? []).map(({ id, label })
 function guidanceFor(model, result, overview) {
   const unscoped = model.scopes?.length ? result.tables.filter(table => !Object.keys(table.rowScopes).length).map(tableName) : [];
   return [
-    overview && 'Nothing in the model matched the question. This is the domain overview; ask for clarification if it does not cover the question.',
+    overview && 'Nothing in the model matched the question. This is the Context overview; ask for clarification if it does not cover the question.',
     model.scopes?.length && "Filter every table that has a row scope column by the caller's allowed values.",
     unscoped.length && `No row scope column on ${unscoped.join(', ')}. Join to a scoped table before returning its rows.`,
     result.joins.length && 'Join only on the listed column pairs, using every pair.',

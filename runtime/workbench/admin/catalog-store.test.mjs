@@ -40,9 +40,9 @@ test('domains are created with history, replayed by operation and protected by t
     'OPERATION_CONFLICT');
   await code(store.createDomain({ actor: admin, operationId: 'op-2', expectedVersion: 0, domain: { ...domain, id: 'finance' } }),
     'REVISION_CONFLICT');
-  await code(store.createDomain({ actor: admin, operationId: 'op-3', expectedVersion: 1, domain }), 'DOMAIN_EXISTS');
+  await code(store.createDomain({ actor: admin, operationId: 'op-3', expectedVersion: 1, domain }), 'CONTEXT_EXISTS');
   await code(store.createDomain({ actor: admin, operationId: 'op-4', expectedVersion: 1, domain: { ...domain, id: 'replenishment' } }),
-    'DOMAIN_EXISTS');
+    'CONTEXT_EXISTS');
   await code(store.createDomain({ actor: admin, operationId: 'op-5', expectedVersion: 1, domain: { ...domain, id: 'finance' },
     plants: [{ id: 'EAST', name: '重定义' }] }), 'PLANT_EXISTS');
   await code(store.createDomain({ actor: admin, operationId: 'op-6', expectedVersion: 1, domain: { ...domain, id: 'finance',
@@ -53,12 +53,12 @@ test('domains are created with history, replayed by operation and protected by t
   }
   await assert.rejects(store.createDomain({ actor: admin, operationId: 'op-9', expectedVersion: 1,
     domain: { ...domain, id: 'Bad', scope: { id: 'region' } } }), error => error.code === 'ADMIN_INPUT_INVALID'
-    && error.details.includes('domain.id must match ^[a-z][a-z0-9-]{0,63}$')
-    && error.details.includes('domain.scope is missing label'));
+    && error.details.includes('context.id must match ^[a-z][a-z0-9-]{0,63}$')
+    && error.details.includes('context.scope is missing label'));
   await assert.rejects(store.createDomain({ actor: admin, operationId: 'op-6b', expectedVersion: 1, domain: { ...domain, id: 'finance',
     plants: ['SOUTH'] } }), error => /unknown scope values SOUTH/.test(error.details[0]));
   await code(store.updateDomain({ actor: admin, operationId: 'op-7', expectedVersion: 1, domainId: 'replenishment',
-    domain: { name: 'x', scope: domain.scope, plants: ['EAST'] } }), 'DOMAIN_STATIC');
+    domain: { name: 'x', scope: domain.scope, plants: ['EAST'] } }), 'CONTEXT_STATIC');
   await code(store.updateDomain({ actor: admin, operationId: 'op-8', expectedVersion: 1, domainId: 'missing',
     domain: { name: 'x', scope: domain.scope, plants: ['EAST'] } }), 'NOT_FOUND');
   assert.equal((await store.read()).version, 1);
@@ -97,7 +97,7 @@ test('a write that loses the ETag race reloads and re-checks the version and the
   assert.equal(replay.replayed, true);
   assert.equal(replay.domain.archived, true);
   await code(store.setGrants({ actor: admin, operationId: 'late', expectedVersion: 2, domainId: 'ecommerce', grants: [] }),
-    'DOMAIN_ARCHIVED');
+    'CONTEXT_ARCHIVED');
   const state = await store.read();
   assert.deepEqual(state.history.map(({ event }) => event), ['domain.created', 'domain.archived']);
 });

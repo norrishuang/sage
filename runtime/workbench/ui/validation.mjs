@@ -33,7 +33,7 @@ const candidateApi = id => 'candidates/' + encodeURIComponent(id) + '/validation
 const text = value => el('p', { class: 'muted' }, value);
 
 export function validationPath(domainId, candidateId, reportId) {
-  const params = new URLSearchParams({ domain: domainId, candidate: candidateId });
+  const params = new URLSearchParams({ context: domainId, candidate: candidateId });
   return pagePath('validation', reportId) + '?' + params;
 }
 

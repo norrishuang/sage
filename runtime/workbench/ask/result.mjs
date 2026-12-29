@@ -83,7 +83,7 @@ export async function runReleaseTurn({ agent, t7, t8, manifest, plant, plantName
   requestId, trace, preview, useModel, sqlEvidence = {}, fail = unavailable }) {
   const { domainId, scope: { snapshotId, dataAsOf } } = manifest;
   trace.agent = { backend: 'agentcore', phases: [], invocations: [] };
-  const planned = await agent({ action: 'plan', question, domainId, plant, requestId, previous, useModel });
+  const planned = await agent({ action: 'plan', question, contextId: domainId, plant, requestId, previous, useModel });
   const plan = verifyPlan(planned.plan, domainId, fail);
   trace.agent.phases.push('plan');
   if (planned.invocationRequestId) trace.agent.invocations.push({ phase: 'plan', requestId: planned.invocationRequestId });

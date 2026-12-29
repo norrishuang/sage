@@ -32,27 +32,28 @@ async function connect({ grants, approved = { revision, model, approvedAt: '2026
   return { client, call, calls, audits };
 }
 
-test('domains, context and table descriptions come from the approved model', async () => {
+test('Contexts, search results and table descriptions come from the approved model', async () => {
   const { client, call } = await connect();
   assert.deepEqual((await client.listTools()).tools.map(tool => tool.name),
-    ['list_domains', 'search_context', 'describe_table', 'execute_sql']);
-  const { domains } = (await call('list_domains', {})).structuredContent;
-  assert.deepEqual(domains.map(domain => [domain.domainId, domain.revision, domain.scopes[0].allowedValues]),
+    ['list_contexts', 'search_context', 'describe_table', 'execute_sql']);
+  const { contexts } = (await call('list_contexts', {})).structuredContent;
+  assert.deepEqual(contexts.map(context => [context.contextId, context.revision, context.scopes[0].allowedValues]),
     [['replenishment', revision, ['EAST']]]);
-  const context = (await call('search_context', { domainId: 'replenishment', question: '华东工厂下周缺多少件？' })).structuredContent;
+  const context = (await call('search_context', { contextId: 'replenishment', question: '华东工厂下周缺多少件？' })).structuredContent;
   assert.equal(context.revision, revision);
+  assert.deepEqual([context.contextId, context.context.id, 'domain' in context], ['replenishment', 'replenishment', false]);
   assert.deepEqual(context.allowedScopeValues, { plant: ['EAST'] });
   assert.ok(context.tables.some(table => table.table === 'inventory_snapshot'));
   assert.ok(context.rules.some(rule => /plant_id IN/.test(rule)));
-  const table = (await call('describe_table', { domainId: 'replenishment', table: 'supplier_quote' })).structuredContent.table;
+  const table = (await call('describe_table', { contextId: 'replenishment', table: 'supplier_quote' })).structuredContent.table;
   assert.ok(table.columns.some(column => column.name === 'unit_price_cny'));
-  const missing = await call('describe_table', { domainId: 'replenishment', table: 'nope' });
+  const missing = await call('describe_table', { contextId: 'replenishment', table: 'nope' });
   assert.equal(missing.structuredContent.error.code, 'NOT_FOUND');
 });
 
 test('execute_sql passes the approved tables and the caller scope to the executor', async () => {
   const { call, calls, audits } = await connect();
-  const result = await call('execute_sql', { domainId: 'replenishment', revision, sql: 'SELECT 1' });
+  const result = await call('execute_sql', { contextId: 'replenishment', revision, sql: 'SELECT 1' });
   assert.equal(result.isError, undefined);
   assert.equal(result.structuredContent.queryExecutionId, '00000000-0000-0000-0000-000000000001');
   const { options } = calls[0];
@@ -60,7 +61,7 @@ test('execute_sql passes the approved tables and the caller scope to the executo
   assert.deepEqual(options.grants, { plant: ['EAST'] });
   assert.deepEqual(options.allowedTables.get('sage_demo.supplier_quote'), { sourceId: 'supplier-quote', rowScopes: { plant: 'plant_id' } });
   assert.equal(audits.at(-1).queryExecutionId, '00000000-0000-0000-0000-000000000001');
-  const stale = await call('execute_sql', { domainId: 'replenishment', revision: 'c'.repeat(64), sql: 'SELECT 1' });
+  const stale = await call('execute_sql', { contextId: 'replenishment', revision: 'c'.repeat(64), sql: 'SELECT 1' });
   assert.equal(stale.structuredContent.error.code, 'RELEASE_STALE');
   assert.equal(calls.length, 1);
 });
@@ -69,20 +70,20 @@ test('agent-actionable SQL errors keep their fields and other failures stay opaq
   const errors = [Object.assign(new SageError('SQL_SCOPE_REQUIRED'), { table: 'sage_demo.inventory_snapshot', column: 'plant_id', allowed: ['EAST'] }),
     new Error('arn:aws-cn:iam::123456789012:role/secret leaked')];
   const { call } = await connect({ executor: { execute: async () => { throw errors.shift(); } } });
-  const scoped = (await call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error;
+  const scoped = (await call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error;
   assert.deepEqual([scoped.code, scoped.column, scoped.allowed], ['SQL_SCOPE_REQUIRED', 'plant_id', ['EAST']]);
-  const opaque = await call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' });
+  const opaque = await call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' });
   assert.equal(opaque.structuredContent.error.code, 'TOOL_UNAVAILABLE');
   assert.doesNotMatch(JSON.stringify(opaque), /arn:aws-cn/);
 });
 
 test('domains without an ask grant or an approved model are refused', async () => {
   const { call } = await connect({ grants: [{ role: 'bi_reader', domainId: 'replenishment', plants: ['EAST'] }] });
-  assert.equal((await call('search_context', { domainId: 'replenishment', question: '缺多少' })).structuredContent.error.code, 'FORBIDDEN');
+  assert.equal((await call('search_context', { contextId: 'replenishment', question: '缺多少' })).structuredContent.error.code, 'FORBIDDEN');
   const other = await connect({ grants: [{ role: 'planner', domainId: 'quality', plants: ['SOUTH'] }] });
-  assert.equal((await other.call('search_context', { domainId: 'quality', question: '合格率' })).structuredContent.error.code,
+  assert.equal((await other.call('search_context', { contextId: 'quality', question: '合格率' })).structuredContent.error.code,
     'NO_SEMANTIC_MODEL');
-  assert.equal((await other.call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error.code,
+  assert.equal((await other.call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error.code,
     'FORBIDDEN');
 });
 
@@ -95,12 +96,12 @@ test('execute_sql uses the data role and plants of the access group', async () =
     resolve: (...args) => { assert.deepEqual(args, [identity, 'replenishment']); return resolved; },
     athenaFor: async (...args) => { assert.deepEqual(args, [identity, resolved]); return athena; }
   } });
-  const { domains } = (await call('list_domains', {})).structuredContent;
-  assert.deepEqual(domains[0].scopes[0].allowedValues, ['EAST']);
-  assert.ok(!('accessError' in domains[0]));
-  const context = (await call('search_context', { domainId: 'replenishment', question: '缺多少' })).structuredContent;
+  const { contexts } = (await call('list_contexts', {})).structuredContent;
+  assert.deepEqual(contexts[0].scopes[0].allowedValues, ['EAST']);
+  assert.ok(!('accessError' in contexts[0]));
+  const context = (await call('search_context', { contextId: 'replenishment', question: '缺多少' })).structuredContent;
   assert.deepEqual(context.allowedScopeValues, { plant: ['EAST'] });
-  const result = await call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' });
+  const result = await call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' });
   assert.deepEqual(result.structuredContent.dataAccess, { mode: 'group', groupId: 'planners' });
   assert.equal(calls[0].options.athena, athena);
   assert.equal(calls[0].options.workgroup, 'sage-sql-planners');
@@ -111,23 +112,23 @@ test('execute_sql uses the data role and plants of the access group', async () =
 
 test('the service identity keeps the executor defaults, and access errors never run SQL', async () => {
   const service = await connect({ dataAccess: { resolve: () => ({ mode: 'service' }) } });
-  const result = await service.call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' });
+  const result = await service.call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' });
   assert.deepEqual(result.structuredContent.dataAccess, { mode: 'service', groupId: null });
   assert.ok(!('athena' in service.calls[0].options) && !('workgroup' in service.calls[0].options));
 
   const ambiguous = await connect({ dataAccess: { resolve: () => {
     throw Object.assign(new SageError('ACCESS_AMBIGUOUS'), { groups: ['a', 'b'] });
   } } });
-  const { error } = (await ambiguous.call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' })).structuredContent;
+  const { error } = (await ambiguous.call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' })).structuredContent;
   assert.deepEqual([error.code, error.groups], ['ACCESS_AMBIGUOUS', ['a', 'b']]);
-  const search = await ambiguous.call('search_context', { domainId: 'replenishment', question: '缺多少' });
+  const search = await ambiguous.call('search_context', { contextId: 'replenishment', question: '缺多少' });
   assert.equal(search.isError, true);
   assert.deepEqual(search.structuredContent.error, error);
-  const [domain] = (await ambiguous.call('list_domains', {})).structuredContent.domains;
-  assert.deepEqual([domain.domainId, domain.accessError, domain.scopes[0].allowedValues], ['replenishment', error, []]);
+  const [entry] = (await ambiguous.call('list_contexts', {})).structuredContent.contexts;
+  assert.deepEqual([entry.contextId, entry.accessError, entry.scopes[0].allowedValues], ['replenishment', error, []]);
   const unavailable = await connect({ dataAccess: { resolve: () => ({ mode: 'group', groupId: 'a', plants: ['EAST'] }),
     athenaFor: async () => { throw new SageError('ACCESS_UNAVAILABLE'); } } });
-  assert.equal((await unavailable.call('execute_sql', { domainId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error.code, 'ACCESS_UNAVAILABLE');
+  assert.equal((await unavailable.call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error.code, 'ACCESS_UNAVAILABLE');
   assert.equal(unavailable.audits.at(-1).dataAccess.groupId, 'a');
   assert.equal(ambiguous.calls.length + unavailable.calls.length, 0);
 });

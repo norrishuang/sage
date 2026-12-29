@@ -213,6 +213,9 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .semantic-form { display: grid; gap: 10px; padding: 12px; background: #f4f8f6; border-radius: 8px; }
 .semantic-form label, .semantic-field { display: grid; gap: 6px; margin-top: 10px; font-size: .86rem; font-weight: 650; }
 .semantic-form input, .semantic-form textarea, .semantic-field textarea { width: 100%; padding: 8px; font: inherit; font-weight: 400; color: var(--ink); background: white; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+.semantic-form .semantic-options label { display: flex; margin-top: 0; font-weight: 400; }
+.semantic-form .semantic-options input { width: auto; }
+.semantic-table code[title] { white-space: nowrap; }
 .semantic-field .semantic-json { font-family: ui-monospace, monospace; font-size: .8rem; line-height: 1.5; }
 .badge.origin-scan { background: #e8edf0; color: #40545c; }
 .badge.origin-llm { background: #fff0d2; color: #7a4b00; border: 1px dashed #b98324; }
@@ -224,8 +227,12 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .sidebar .nav-group { display: grid; gap: 5px; margin-top: 14px; padding-top: 12px; border-top: 1px solid #476365; }
 .nav-group-title { margin: 0 12px; color: #f6fffc; font-size: .8rem; font-weight: 650; line-height: 1.4; }
 .nav-group small { margin: 0 12px 4px; color: #b9d3cb; font-size: .74rem; line-height: 1.45; }
+.context-tabs { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 18px; border-bottom: 1px solid var(--line); }
+.context-tabs a { padding: 9px 12px; color: var(--muted); border-bottom: 3px solid transparent; font-size: .92rem; font-weight: 650; text-decoration: none; white-space: nowrap; }
+.context-tabs a:hover, .context-tabs a[aria-current] { color: var(--teal); border-color: var(--teal); }
 .admin-toolbar { margin: 0 0 13px; }
 .admin-form { margin-bottom: 13px; }
+.admin-form h2 { margin: 0; font-size: 1.13rem; }
 .admin-form select, .semantic-table select, .semantic-table input[type='text'], .source-fields select { font: inherit; min-height: 36px; padding: 5px 8px; color: var(--ink); background: white; border: 1px solid var(--line); border-radius: 8px; max-width: 100%; }
 .admin-rows { display: grid; gap: 10px; }
 .admin-confirm { margin-top: 10px; padding: 10px 12px; background: #fff8ea; border-left: 3px solid #b98324; }

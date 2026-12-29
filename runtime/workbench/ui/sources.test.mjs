@@ -24,8 +24,8 @@ test('T4 details and immutable SOP links have independent browser entry points',
   const revision = managedPath('sop', 'east-replenishment', 'replenishment', 1);
   const parsed = new URL(revision, 'http://localhost');
   assert.deepEqual(parseRoute(parsed.pathname), { module: 'sources', kind: 'sop', id: 'east-replenishment', revision: '1' });
-  assert.equal(parsed.searchParams.get('domain'), 'replenishment');
-  for (const path of [revision, '/sources/glue/inventory-east?domain=replenishment', '/sources/stock']) {
+  assert.equal(parsed.searchParams.get('context'), 'replenishment');
+  for (const path of [revision, '/advanced/sources/glue/inventory-east?context=replenishment', '/advanced/sources/stock']) {
     const response = await fetch('http://127.0.0.1:' + port + path);
     assert.equal(response.status, 200);
     assert.match(response.headers.get('content-type'), /^text\/html/);
@@ -34,8 +34,8 @@ test('T4 details and immutable SOP links have independent browser entry points',
   const module = await fetch('http://127.0.0.1:' + port + '/sage-ui/sources.mjs', { method: 'HEAD' });
   assert.equal(module.status, 200);
   assert.match(module.headers.get('content-type'), /^text\/javascript/);
-  assert.equal(parseRoute('/sources/glue/inventory-east/revisions/1'), null);
-  assert.equal(parseRoute('/sources/sop/east-replenishment/revisions/0'), null);
+  assert.equal(parseRoute('/advanced/sources/glue/inventory-east/revisions/1'), null);
+  assert.equal(parseRoute('/advanced/sources/sop/east-replenishment/revisions/0'), null);
 });
 
 test('the Ningxia launcher forwards the three scoped writes only for authorized fixture roles', async t => {
@@ -48,7 +48,7 @@ test('the Ningxia launcher forwards the three scoped writes only for authorized 
   const owner = await listen(t, proxy(upstreamPort, undefined, 'data-owner-east'));
   const editor = await listen(t, proxy(upstreamPort, undefined, 'editor-east'));
   const planner = await listen(t, proxy(upstreamPort, undefined, 'planner-east'));
-  const base = '/v1/domains/replenishment/';
+  const base = '/v1/contexts/replenishment/';
   const post = async (port, path, overrides = {}, body = '{}') => {
     const origin = 'http://127.0.0.1:' + port;
     const res = await fetch(origin + path, { method: 'POST', body, headers: {
@@ -62,7 +62,7 @@ test('the Ningxia launcher forwards the three scoped writes only for authorized 
     assert.equal(await post(editor, base + suffix), 405);
     assert.equal(await post(planner, base + suffix), 405);
   }
-  assert.equal(await post(owner, '/v1/domains/quality/sources'), 405);
+  assert.equal(await post(owner, '/v1/contexts/quality/sources'), 405);
   assert.equal(await post(owner, base + 'candidates'), 405);
   assert.equal(await post(owner, base + 'sources?plant=EAST'), 405);
   assert.equal(await post(owner, base + 'sources', { origin: 'http://localhost:5000' }), 403);

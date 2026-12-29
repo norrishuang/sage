@@ -7,6 +7,7 @@ import { configureIdentity, permits, readAccessGroups } from './authz/identity.m
 import { createRateLimiter, readRateLimits } from './authz/rate-limit.mjs';
 import { fixtureMetadata, loadRegistry, queryFixture } from './release/registry.mjs';
 import { fail, SageError } from './errors.mjs';
+import { publicNames } from './public-names.mjs';
 import { configureSources } from './sources/service.mjs';
 import { configureOntology } from './ontology/service.mjs';
 import { configureValidation } from './validation/service.mjs';
@@ -53,7 +54,7 @@ const messages = {
   RELEASE_STALE: [409, '候选制品、数据或证据已变化，请重新准备并提交审核。'],
   RECONCILIATION_FAILED: [409, 'Cube 汇总与 Ontop 明细未能在同一快照对账。'],
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
-  SCAN_BUSY: [409, '该业务域已有扫描正在运行，请稍后查询。'],
+  SCAN_BUSY: [409, '该 Context 已有扫描正在运行，请稍后查询。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
   ACCESS_SYNC_FAILED: [409, 'Lake Formation 权限同步未完成，修订未批准。请按 details 处理后重新批准。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
@@ -62,11 +63,11 @@ const messages = {
   IDENTITY_UNAVAILABLE: [503, '当前无法验证登录身份，请稍后重试。'],
   METRICS_SOURCE_UNAVAILABLE: [503, '指标绑定的登记数据源当前不可读。'],
   TOOL_UNAVAILABLE: [503, '当前无法读取业务数据，请稍后重试。'],
-  DOMAIN_EXISTS: [409, '业务域编号已存在，请换一个编号。'],
-  DOMAIN_STATIC: [409, '该业务域由部署配置定义，只能查看，不能在工作台修改。'],
-  DOMAIN_ARCHIVED: [409, '该业务域已归档，不能再修改。'],
+  CONTEXT_EXISTS: [409, 'Context 编号已存在，请换一个编号。'],
+  CONTEXT_STATIC: [409, '该 Context 由部署配置定义，只能查看，不能在工作台修改。'],
+  CONTEXT_ARCHIVED: [409, '该 Context 已归档，不能再修改。'],
   PLANT_EXISTS: [409, '该范围取值已由部署配置定义，不能重新定义。'],
-  SOURCE_EXISTS: [409, '该数据库已接入此业务域。'],
+  SOURCE_EXISTS: [409, '该数据库已接入此 Context。'],
   SOURCE_ACCESS_REQUIRED: [409, 'Workbench 角色尚无该数据库的 Lake Formation 权限，请按 details 授权后重新检查。'],
   ADMIN_INPUT_INVALID: [422, '管理输入未通过校验，请按 details 修改后重试。'],
   DOCUMENT_TOO_LARGE: [413, '文档超过 256 KB 的大小限制。'],
@@ -85,7 +86,7 @@ class ApiError extends Error {
 }
 
 const reject = code => { throw new ApiError(code); };
-const scopeSelectors = ['candidateId', 'releaseId', 'revision', 'plant', 'factory', 'domain', 'domainId', 'roles'];
+const scopeSelectors = ['candidateId', 'releaseId', 'revision', 'plant', 'factory', 'context', 'contextId', 'roles'];
 const route = (method, tail, permission, action = permission) => ({ method, tail, permission, action });
 const t5Fields = {
   list: null, workspace: null, diff: null, history: null, artifact: null,
@@ -286,9 +287,10 @@ function guardManifest(manifest, domainId, plants, missingCode) {
   return manifest;
 }
 
-export function createApp({ env = process.env, audit = record => console.log(JSON.stringify(record)),
+export function createApp({ env = process.env, audit: writeAudit = record => console.log(JSON.stringify(record)),
   registry = loadRegistry({ production: env.SAGE_PRODUCTION === 'true', domains: env.SAGE_DOMAINS_JSON }), execute = queryFixture, t4Dependencies, t5Dependencies, t6Dependencies, t7Dependencies,
   t8Dependencies, t9Dependencies, semanticDependencies, accessDependencies, stateDependencies, adminDependencies } = {}) {
+  const audit = record => writeAudit(publicNames(record));
   const t9Mode = env.SAGE_T9_MODE;
   if (t9Mode !== undefined && !['candidate', 'active'].includes(t9Mode)) throw new Error('Invalid T9 mode');
   const agent = t9Mode && (t9Dependencies?.agent ?? configureAgentCore(env));
@@ -415,14 +417,14 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         if (req.method !== 'POST' || !semanticRelay) reject('NOT_FOUND');
         // Relay calls come only from AgentCore within a /v1/ask turn, which is already counted.
-        const input = await readQuestion(req, ['domainId', 'question', 'revision', ...(semanticRelayAction === 'sql'
+        const input = await readQuestion(req, ['contextId', 'question', 'revision', ...(semanticRelayAction === 'sql'
           ? ['focus', 'previous', 'previousAttempts'] : ['columns', 'rows', 'sql', 'truncated'])], 160 * 1024);
-        const { domainId, revision } = input;
+        const { contextId: domainId, revision } = input;
         if (typeof domainId !== 'string' || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) reject('BAD_REQUEST');
         const allowed = plantAccess(grants, domainId, 'ask');
         if (!catalog.domains.some(({ id }) => id === domainId) || !allowed.length) reject('FORBIDDEN');
-        Object.assign(trace, { domainId, policyDecision: 'allowed', model: { revision } });
-        return semanticRelay[semanticRelayAction]({ ...input, allowed }, trace.model);
+        Object.assign(trace, { contextId: domainId, policyDecision: 'allowed', model: { revision } });
+        return semanticRelay[semanticRelayAction]({ ...input, domainId, allowed }, trace.model);
       }
       if (mcpOrigin && (pathname === '/mcp' || pathname === '/internal/model/sql')) {
         const authorize = (domainId, plant) => {
@@ -446,9 +448,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           return;
         }
         if (req.method !== 'POST' || !model) reject('NOT_FOUND');
-        const input = await readQuestion(req, ['question', 'domainId', 'plant', 'releaseId', 'plan', 'operations']);
+        const input = await readQuestion(req, ['question', 'contextId', 'plant', 'releaseId', 'plan', 'operations']);
         const operations = input.operations;
-        if (typeof input.domainId !== 'string' || typeof input.plant !== 'string' || typeof input.releaseId !== 'string'
+        if (typeof input.contextId !== 'string' || typeof input.plant !== 'string' || typeof input.releaseId !== 'string'
           || !Array.isArray(operations) || !operations.length || new Set(operations).size !== operations.length
           || operations.some(operation => !['inventory', 'supply'].includes(operation))) reject('BAD_REQUEST');
         const manifest = await context.getRelease(input);
@@ -458,7 +460,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (pathname === '/v1/me' && req.method === 'GET') {
         trace.action = 'me';
         return { issuer, subject, roles: [...new Set(grants.map(grant => grant.role))], accessGroups,
-          domains: displayScopes(grants, catalog), modules,
+          contexts: displayScopes(grants, catalog), modules,
           // Names of the scope values this identity holds grants on, static and managed.
           plants: catalog.plants.filter(({ id }) => grants.some(grant => grant.plants.includes(id)))
             .map(({ id, name }) => ({ id, name })),
@@ -469,7 +471,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (pathname.startsWith('/v1/admin/')) {
         if (!adminRoute) reject('NOT_FOUND');
         trace.action = adminRoute.action;
-        if (adminRoute.scope === 'domain') trace.domainId = adminRoute.params[0];
+        if (adminRoute.scope === 'context') trace.contextId = adminRoute.params[0];
         if (!adminAllowed(adminRoute, { grants, staticGrants })) reject('FORBIDDEN');
         trace.policyDecision = 'allowed';
         const bodyPresent = req.headers['content-length'] !== undefined && req.headers['content-length'] !== '0'
@@ -486,9 +488,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         }
         return result;
       }
-      if (pathname === '/v1/domains' && req.method === 'GET') {
-        trace.action = 'domains.list';
-        return { domains: displayScopes(grants, catalog) };
+      if (pathname === '/v1/contexts' && req.method === 'GET') {
+        trace.action = 'contexts.list';
+        return { contexts: displayScopes(grants, catalog) };
       }
       if (req.method === 'POST' && (pathname === '/v1/ask' ||
         (t9Mode === 'candidate' && pathname === '/v1/ask/t9'))) {
@@ -507,12 +509,12 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         return answer(question, 'ask', grants);
       }
 
-      const path = /^\/v1\/domains\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
+      const path = /^\/v1\/contexts\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
       const documentEndpoint = path && matchDocumentRoute(req.method, path[2]);
       if (documentEndpoint) {
         const [, domainId] = path;
         trace.action = documentEndpoint.action;
-        trace.domainId = domainId;
+        trace.contextId = domainId;
         if (!plantAccess(grants, domainId, documentEndpoint.permission).length) reject('FORBIDDEN');
         trace.policyDecision = 'allowed';
         const payload = documentEndpoint.fields ? await readBody(req, documentEndpoint.fields, documentBodyLimit) : undefined;
@@ -526,7 +528,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
             sections: document.sections.length, ...(result.replayed ? { replayed: true } : {}),
             ...(result.unchanged ? { unchanged: true } : {}) };
         }
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       const semanticEndpoint = path && semanticRoutes.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (semanticEndpoint) {
@@ -534,7 +536,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const [, resourceId] = semanticEndpoint.path.exec(tail);
         const { action, permission } = semanticEndpoint;
         trace.action = action;
-        trace.domainId = domainId;
+        trace.contextId = domainId;
         if (!plantAccess(grants, domainId, permission).length) reject('FORBIDDEN');
         if (!semantic) reject('NOT_IMPLEMENTED');
         trace.policyDecision = 'allowed';
@@ -545,17 +547,22 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const result = await semantic.handle({ action, domainId, resourceId, actor: { issuer, subject }, payload });
         trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision,
           scanId: result.scan?.id, version: result.version };
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       // A lightweight deployment has no T4-T8 pipeline routes.
-      if (path && mode === 'lightweight') reject('NOT_FOUND');
-      const ontologyEndpoint = path && t5Routes.find(entry => entry.method === req.method && entry.path.test(path[2]));
+      if (!path || mode === 'lightweight') reject('NOT_FOUND');
+      return publicNames(await pipeline(path, auth.identity));
+    }
+
+    // The T4-T8 routes return stored records and manifests, whose keys publicNames translates.
+    async function pipeline(path, { issuer, subject, grants }) {
+      const ontologyEndpoint = t5Routes.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (ontologyEndpoint) {
         const [, domainId, tail] = path;
         const [, plant, digest] = ontologyEndpoint.path.exec(tail);
         const { action, permission } = ontologyEndpoint;
         trace.action = 't5.' + action;
-        trace.domainId = domainId;
+        trace.contextId = domainId;
         const plants = plantAccess(grants, domainId, permission);
         if (!plants.length || (plant && !plants.includes(plant))) reject('FORBIDDEN');
         if (!t5) reject('NOT_IMPLEMENTED');
@@ -566,9 +573,9 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const payload = fields ? await readBody(req, ['operationId', 'expectedRevision', ...fields], limit) : undefined;
         const result = await t5({ action, domainId, plant, plants, digest, actor: { issuer, subject }, payload,
           audit: probe => (trace.t4Probes ??= []).push(probe), auditResult: details => { trace.t5 = details; } });
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
-      const endpoint = path && maintenance.find(entry => entry.method === req.method && entry.path.test(path[2]));
+      const endpoint = maintenance.find(entry => entry.method === req.method && entry.path.test(path[2]));
       if (!endpoint) reject('NOT_FOUND');
 
       const [, domainId, tail] = path;
@@ -577,7 +584,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const plants = plantAccess(grants, domainId, endpoint.permission);
       if (plants.length === 0) reject('FORBIDDEN');
       const domain = catalog.domains.find(({ id }) => id === domainId);
-      trace.domainId = domainId;
+      trace.contextId = domainId;
       const metricsContext = { domainId, grants, requestId };
       const releaseAction = endpoint.action === 'candidates.review' ? 'review'
         : endpoint.action.startsWith('release.') ? endpoint.action.slice('release.'.length) : null;
@@ -598,12 +605,12 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         trace.contentSha256 = manifest?.contentSha256 ?? prepared?.manifest.contentSha256;
         trace.t8 = { pointerVersion: event?.pointerVersion ?? result.pointerVersion, eventId: event?.eventId,
           preparationId: prepared?.preparationId ?? payload?.preparationId, replayed };
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       if (['metrics.query', 'metrics.draft', 'metrics.draft.query'].includes(endpoint.action)) {
         if (!t7?.enabled(domainId)) reject('NOT_IMPLEMENTED');
         trace.policyDecision = 'allowed';
-        if (endpoint.action === 'metrics.draft') return { domainId, view: 'draft', catalog: t7.list(metricsContext, 'draft') };
+        if (endpoint.action === 'metrics.draft') return { contextId: domainId, view: 'draft', catalog: t7.list(metricsContext, 'draft') };
         const payload = await readBody(req, ['plant', 'snapshotId', 'groupBy', 'component']);
         const result = await t7.query(metricsContext, payload, endpoint.action === 'metrics.query' ? 'published' : 'draft');
         const { plant, snapshotId, dataAsOf, view, provenance, status } = result;
@@ -625,7 +632,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const result = await t4({ ...t4Context, payload });
         const plant = result.source?.plant ?? result.sop?.plant;
         if (plant) trace.plant = plant;
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       const qualityScope = t6?.scope(domainId, resourceId);
       if (qualityScope && ['validation.run', 'validation.candidate', 'validation.report', 'release.publish', 'candidates.read']
@@ -643,7 +650,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           payload, reportId: pathRevision, probes: probe => (trace.t6Probes ??= []).push(probe),
           auditResult: details => { trace.t6 = details; } });
         if (endpoint.action === 'release.publish') reject('NOT_IMPLEMENTED');
-        return { domainId, ...result };
+        return { contextId: domainId, ...result };
       }
       if (t6?.managesDomain(domainId) && endpoint.action === 'release.publish') {
         const ref = domain.candidates.find(({ id }) => id === resourceId);
@@ -667,15 +674,15 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       if (Object.hasOwn(releasedMetadata, endpoint.action)) {
         const active = await pin(domain);
         if (!active && endpoint.action === 'sources.read' && t4) {
-          return { domainId, sources: [], sops: [], ...await t4(t4Context) };
+          return { contextId: domainId, sources: [], sops: [], ...await t4(t4Context) };
         }
         if (!active && endpoint.action === 'validation.read' && t6?.managesDomain(domainId)) {
-          return { domainId, validation: null, validationCandidates: await t6.list(domainId, plants) };
+          return { contextId: domainId, validation: null, validationCandidates: await t6.list(domainId, plants) };
         }
         const controlledMetrics = endpoint.action === 'metrics.read' && t7?.enabled(domainId)
           ? { catalog: t7.list({ ...metricsContext, manifest: active }), canPreviewDraft: t7.canPreviewDraft(metricsContext) } : {};
         if (controlledMetrics.catalog && (!active || !active.scope.plants.every(plant => plants.includes(plant)))) {
-          return { domainId, ...controlledMetrics };
+          return { contextId: domainId, ...controlledMetrics };
         }
         const manifest = guardManifest(active, domainId, plants, 'NO_ACTIVE_RELEASE');
         if (manifest.state !== 'effective') reject('NO_ACTIVE_RELEASE');
@@ -684,7 +691,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           ? (t4 ? await t4(t4Context) : { managedSources: [], managedSops: [] }) : {};
         const quality = endpoint.action === 'validation.read' && t6
           ? { validationCandidates: await t6.list(domainId, plants) } : {};
-        return { domainId, releaseId: manifest.releaseId, kind: manifest.kind,
+        return { contextId: domainId, releaseId: manifest.releaseId, kind: manifest.kind,
           ...releasedMetadata[endpoint.action](manifest), ...managed, ...quality, ...controlledMetrics };
       }
       if (endpoint.action === 'preview') {
@@ -699,14 +706,14 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           .map(({ id, manifest }) => ({ candidateId: id, releaseId: manifest.releaseId,
             contentSha256: manifest.contentSha256, scope: manifest.scope }));
         const managed = t6 ? await t6.list(domainId, plants) : [];
-        return { domainId, candidates: [...candidates, ...managed.map(({ candidateId, plant }) => (
-          { candidateId, scope: { domainId, plants: [plant] }, validationManaged: true }
+        return { contextId: domainId, candidates: [...candidates, ...managed.map(({ candidateId, plant }) => (
+          { candidateId, scope: { contextId: domainId, plants: [plant] }, validationManaged: true }
         ))] };
       }
       if (endpoint.action === 'candidates.read') {
         const candidate = guardManifest(getManifest(domain.candidates.find(({ id }) => id === resourceId)?.revisionId), domainId, plants, 'NOT_FOUND');
         trace.releaseId = candidate.releaseId;
-        return { domainId, candidateId: resourceId, manifest: candidate };
+        return { contextId: domainId, candidateId: resourceId, manifest: candidate };
       }
       reject('NOT_IMPLEMENTED');
     }
@@ -722,7 +729,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel } : undefined };
           trace.resolution = options.length ? 'ambiguous' : 'unmatched';
           return { status: 'clarification_required', conversationId: turn.id,
-            clarification: options.length ? '请确认要查询哪项业务和哪个工厂。' : '请补充要查询的业务事项或使用可见业务域的示例。',
+            clarification: options.length ? '请确认要查询哪项业务和哪个工厂。' : '请补充要查询的业务事项或使用可见 Context 的示例。',
             options: options.map(({ scope, ...publicOption }) => publicOption) };
         }
 
@@ -759,14 +766,14 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
 
     async function answerSemantic({ domain, plant, question, approved: { revision, model: semanticModel, approvedAt }, useModel, previous,
       bearer }) {
-      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed', semantic: { revision } });
+      Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed', semantic: { revision } });
       const focus = Object.fromEntries((semanticModel.scopes ?? []).map(({ id }) => [id, [plant]]));
       let response;
       let result;
       try {
         // Plant names let the agent phrase answers without sending result rows to a model.
         const scopeNames = Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50));
-        response = await agent({ action: 'semantic-turn', domainId: domain.id, focus, question, scopeNames,
+        response = await agent({ action: 'semantic-turn', contextId: domain.id, focus, question, scopeNames,
           ...(previous ? { previous } : {}), useModel, requestId }, bearer);
         result = semanticResult(response, revision, useModel);
       } catch {
@@ -777,12 +784,12 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         sqlProvider, attempts, queryExecutionId: result.queryExecutionId,
         ...(/^SQL_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}) };
       trace.resolution = result.status;
-      return { body: { ...result, mode: 'semantic', domainId: domain.id, plant, approvedAt,
+      return { body: { ...result, mode: 'semantic', contextId: domain.id, plant, approvedAt,
         context: { protocol: 'mcp', revision, sqlProvider, attempts }, view: 'published' } };
     }
 
     async function answerT9({ domain, plant, question, grants, previous, candidate, candidateId, useModel = false, bearer }) {
-      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
+      Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed' });
       const manifest = candidate ?? await pin(domain);
       trace.releasePinnedAt = new Date().toISOString();
       if (!manifest || manifest.domainId !== domain.id || !manifest.scope.plants.includes(plant)
@@ -799,7 +806,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
           response = { result: { ...result, mode: 'fixture', snapshotId: manifest.scope.snapshotId } };
         } else if (!preview && mcpOrigin && manifest.kind === 'product') {
           response = await agent({ action: 'context-turn', question, previous, useModel, requestId,
-            releaseId, domainId: domain.id, plant, plantName: plantName(plant) }, bearer);
+            releaseId, contextId: domain.id, plant, plantName: plantName(plant) }, bearer);
           const { context, result } = response;
           if (context?.releaseId !== releaseId || context.protocol !== 'mcp' || !result
             || (result.status !== 'clarification_required' && (!resultMatchesManifest(result, manifest)
@@ -816,7 +823,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       const { result, planHistory, context } = response;
       trace.tools = result.evidence?.map(({ toolId, revision }) => ({ toolId, revision }));
       trace.resolution = result.status;
-      return { planHistory, body: { ...result, domainId: domain.id, plant, releaseId, contentSha256, effectiveAt,
+      return { planHistory, body: { ...result, contextId: domain.id, plant, releaseId, contentSha256, effectiveAt,
         ...(candidate ? { candidateId } : {}), ...(context ? { context } : {}), view: preview ? 'preview' : 'published' } };
     }
 
@@ -842,16 +849,16 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
         const ambiguous = scope.length > 1;
         const clarification = ambiguous
           ? '请确认这次问题的业务范围。'
-          : '请补充要查询的业务事项或使用可见业务域的示例。';
+          : '请补充要查询的业务事项或使用可见 Context 的示例。';
         trace.resolution = ambiguous ? 'ambiguous' : 'unmatched';
         return { status: 'clarification_required', clarification, options: scope.map(({ domain, plant }) =>
-          ({ domainId: domain.id, domainName: domain.name, plant, plantName: catalog.plants.find(item => item.id === plant).name })) };
+          ({ contextId: domain.id, contextName: domain.name, plant, plantName: catalog.plants.find(item => item.id === plant).name })) };
       }
       const [{ domain, plant }] = scope;
       if (agent && candidate?.kind === 'product') {
         return (await answerT9({ domain, plant, question: normalized, grants, candidate, candidateId })).body;
       }
-      Object.assign(trace, { domainId: domain.id, plant, policyDecision: 'allowed' });
+      Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed' });
       const manifest = candidate ?? await pin(domain);
       trace.releasePinnedAt = new Date().toISOString();
       if (!manifest || manifest.domainId !== domain.id || !manifest.scope.plants.includes(plant)
@@ -868,7 +875,7 @@ export function createApp({ env = process.env, audit = record => console.log(JSO
       }
       trace.tools = result.evidence.map(({ toolId, revision }) => ({ toolId, revision }));
       trace.resolution = result.status;
-      return { ...result, domainId: domain.id, plant, releaseId, contentSha256, effectiveAt,
+      return { ...result, contextId: domain.id, plant, releaseId, contentSha256, effectiveAt,
         ...(candidate ? { candidateId } : {}), view: candidate ? 'preview' : 'published' };
     }
   });

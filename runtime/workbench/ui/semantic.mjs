@@ -1,6 +1,6 @@
-import { semanticPath } from './routes.mjs';
+import { contextPath, semanticPath } from './routes.mjs';
 import { el, facts, link, panel, state as emptyState, timestamp } from './views.mjs';
-import { documentKinds, documentsPanel, loadDocuments } from './documents.mjs';
+import { documentKinds } from './documents.mjs';
 
 const root = 'semantic';
 const draftBytes = 1024 * 1024;
@@ -26,7 +26,7 @@ const scanErrors = {
 };
 const inductionKinds = { concepts: '概念', relationships: '关系', metrics: '指标', verifiedQueries: '已验证查询', columns: '列' };
 const diffKinds = {
-  domain: '业务域', scopes: '授权维度', sources: '数据表', concepts: '概念', relationships: '关系', metrics: '指标',
+  domain: 'Context', scopes: '授权维度', sources: '数据表', concepts: '概念', relationships: '关系', metrics: '指标',
   verifiedQueries: '已验证查询', documents: '文档'
 };
 const conflicts = new Set(['REVISION_CONFLICT', 'OPERATION_CONFLICT', 'WORKFLOW_CONFLICT']);
@@ -139,11 +139,11 @@ function writer(actions) {
   };
 }
 
-function statusPanel(domain, data) {
+function statusPanel(data) {
   const { draft, review, approved } = data;
   const revision = (item, by, at) => item
     ? [el('div', {}, hash(item.revision)), el('small', { class: 'muted' }, [actor(by), timestamp(at)].filter(Boolean).join(' · '))] : '无';
-  return panel(domain.name + ' · 模型状态', facts([
+  return panel('模型状态', facts([
     ['已配置的数据库', joined(data.databases) ?? '无'], ['版本', String(data.version)],
     ['草稿', revision(draft, draft?.updatedBy, draft?.updatedAt)],
     ['待审核', revision(review, review?.submittedBy, review?.submittedAt)],
@@ -274,7 +274,7 @@ function scanPanel(data, access, actions, page, pollMs) {
   else output.append(muted('暂无扫描记录。'));
 
   return panel('目录扫描',
-    !data.configured && muted('此业务域尚未配置可扫描的数据库。请联系业务管理员。'),
+    !data.configured && muted('此 Context 尚未挂载可扫描的数据库。请联系 Context 管理员在「数据源」中挂载。'),
     access.edit && data.configured && el('form', { class: 'source-form', onsubmit: event => {
       event.preventDefault();
       if (!start.hidden && !start.disabled) submit();
@@ -647,57 +647,75 @@ function historyPanel(domain, history) {
     item.reason && el('p', { class: 'sop-text' }, '意见：' + item.reason)))) : muted('暂无操作记录。'));
 }
 
-export async function semanticView(domain, identity, actions, requested, { pollMs = 3000 } = {}) {
+const failed = (actions, error) => {
+  if (actions.signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
+  return { error };
+};
+const readModel = (actions, revision) =>
+  actions.read(root + '/revisions/' + revision).catch(error => failed(actions, error));
+
+// null when this deployment has no semantic backend for the Context.
+export async function semanticState(actions) {
+  try {
+    return await actions.read(root);
+  } catch (error) {
+    if (error.code !== 'NOT_IMPLEMENTED') throw error;
+    return null;
+  }
+}
+
+const notConnected = () => [emptyState('语义模型尚未接入', '请联系业务管理员确认此环境的语义模型配置。')];
+
+// 语义模型 tab: scans, the draft and its editor, submission and review.
+export async function modelTab(domain, identity, actions, requested, { pollMs = 3000 } = {}) {
   if (requested && !/^[a-f0-9]{64}$/.test(requested)) throw invalid('NOT_FOUND');
-  const data = await actions.read(root);
+  const data = await semanticState(actions);
+  if (!data) return notConnected();
   const access = semanticAccess(domain);
   const selected = requested || null;
   const models = new Map();
   // One revision often serves as the draft, the submission and a scan result.
   function load(revision) {
     if (!revision) return null;
-    if (!models.has(revision)) {
-      models.set(revision, actions.read(root + '/revisions/' + revision).catch(error => {
-        if (actions.signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
-        return { error };
-      }));
-    }
+    if (!models.has(revision)) models.set(revision, readModel(actions, revision));
     return models.get(revision);
   }
-  const [shown, pending, approved, documents] = await Promise.all([load(selected ?? data.draft?.revision),
-    load(data.review?.revision), data.review ? load(data.approved?.revision) : null, loadDocuments(actions)]);
+  const [shown, pending, approved] = await Promise.all([load(selected ?? data.draft?.revision),
+    load(data.review?.revision), data.review ? load(data.approved?.revision) : null]);
   const page = {
     unsaved: () => null,
-    done: notice => selected ? actions.open(semanticPath(domain.id)) : actions.refresh(notice)
+    done: notice => selected ? actions.open(semanticPath(domain.id), notice) : actions.refresh(notice)
   };
   const model = modelPanel(domain, data, access, actions, page, selected, shown);
-  return [statusPanel(domain, data), documentsPanel(domain, access, actions, documents, () => page.unsaved()),
-    scanPanel(data, access, actions, page, pollMs), model,
+  return [statusPanel(data), scanPanel(data, access, actions, page, pollMs), model,
     submitPanel(data, access, actions, page),
-    reviewPanel(domain, identity, data, access, actions, page, pending, approved),
-    historyPanel(domain, data.history)].filter(Boolean);
+    reviewPanel(domain, identity, data, access, actions, page, pending, approved)].filter(Boolean);
 }
 
-export async function semanticPage(domains, identity, actionsFor, revision, options) {
-  if (domains.length === 1) {
-    const [domain] = domains;
-    const actions = actionsFor(domain);
-    try {
-      return await semanticView(domain, identity, actions, revision, options);
-    } catch (error) {
-      if (error.code !== 'NOT_IMPLEMENTED') throw error;
-      return [emptyState('语义模型尚未接入', '请联系业务管理员确认此环境的语义模型配置。')];
-    }
+// 本体 tab: concepts and relationships of the effective revision, or of the newest one while none is approved.
+export async function ontologyTab(domain, actions) {
+  const data = await semanticState(actions);
+  if (!data) return notConnected();
+  const [label, current] = [['已生效修订', data.approved], ['待审核修订', data.review], ['草稿', data.draft]]
+    .find(([, item]) => item) ?? [];
+  if (!current) {
+    return [emptyState('尚无本体内容', '扫描数据源并保存草稿后，此处会列出概念与关系。',
+      link(contextPath(domain.id, 'model'), '前往语义模型', 'button'))];
   }
-  return Promise.all(domains.map(async domain => {
-    const actions = actionsFor(domain);
-    try {
-      const node = statusPanel(domain, await actions.read(root));
-      node.append(link(semanticPath(domain.id), '查看与维护', 'button'));
-      return node;
-    } catch (error) {
-      if (actions.signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
-      return panel(domain.name, actions.error(error, () => actions.refresh()));
-    }
-  }));
+  const { model, error } = await readModel(actions, current.revision);
+  return [panel('概念与关系', el('p', { class: 'muted' }, label + ' ', hash(current.revision), '。此处只读，请在',
+    link(contextPath(domain.id, 'model'), '语义模型'), '中修改。'),
+  error ? actions.error(error, () => actions.refresh()) : tabs.concepts[1](model))];
+}
+
+// 发布 tab: where the draft, the submission and the effective revision stand, and what happened before.
+export async function releasesTab(domain, actions) {
+  const data = await semanticState(actions);
+  if (!data) return notConnected();
+  const current = [['草稿', data.draft], ['待审核修订', data.review], ['已生效修订', data.approved]].filter(([, item]) => item);
+  return [statusPanel(data),
+    current.length > 0 && panel('查看修订', el('div', { class: 'suggestions' }, current.map(([label, { revision }]) =>
+      link(semanticPath(domain.id, revision), '查看' + label, 'secondary')),
+    data.review && link(semanticPath(domain.id), '前往审核', 'secondary'))),
+    historyPanel(domain, data.history)].filter(Boolean);
 }

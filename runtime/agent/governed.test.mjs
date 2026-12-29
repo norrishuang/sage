@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import { makeServer } from './agent.mjs';
 import { planTurn, renderTurn } from './governed.mjs';
 
-const ask = (question, previous) => planTurn({ question, domainId: 'replenishment', previous });
+const ask = (question, previous) => planTurn({ question, contextId: 'replenishment', previous });
 const scope = { plantName: '华东工厂', dataAsOf: '2026-06-15T01:00:00.000Z' };
 
 test('plans stock, demand, shortage, BOM, supply and aggregate questions as distinct operations', async () => {
@@ -14,7 +14,7 @@ test('plans stock, demand, shortage, BOM, supply and aggregate questions as dist
   const total = await ask('华东有几种组件缺料，共缺多少？');
   assert.deepEqual(total, { status: 'ready', intents: ['shortage', 'shortage_count'], modelStatus: 'fixed' });
   assert.equal((await ask('Which components are in shortage?')).component, undefined);
-  assert.deepEqual(await planTurn({ question: '合格多少批？', domainId: 'quality' }),
+  assert.deepEqual(await planTurn({ question: '合格多少批？', contextId: 'quality' }),
     { status: 'ready', intents: ['quality'], modelStatus: 'fixed' });
 });
 
@@ -35,17 +35,17 @@ test('clarifies missing or ambiguous components and handles short follow-up repl
 
 test('sends only the opted-in original question through the existing model relay', async () => {
   const question = '华东第一个原料的缺料情况';
-  const fixed = await planTurn({ question, domainId: 'replenishment' }, () => assert.fail('model called'));
+  const fixed = await planTurn({ question, contextId: 'replenishment' }, () => assert.fail('model called'));
   assert.equal(fixed.modelStatus, 'fixed');
   const model = async (...args) => {
     assert.deepEqual(args, [question]);
     return 'A';
   };
-  const chosen = await planTurn({ question, domainId: 'replenishment', useModel: true,
+  const chosen = await planTurn({ question, contextId: 'replenishment', useModel: true,
     previous: { component: 'B', intents: ['stock'] } }, model);
   assert.equal(chosen.modelStatus, 'used');
   assert.equal(chosen.component, 'A');
-  const fallback = await planTurn({ question: '第一种组件的库存', domainId: 'replenishment', useModel: true }, () => {
+  const fallback = await planTurn({ question: '第一种组件的库存', contextId: 'replenishment', useModel: true }, () => {
     throw new Error('relay unavailable');
   });
   assert.equal(fallback.component, 'A');
@@ -88,7 +88,7 @@ test('AgentCore HTTP protocol keeps governed planning and rendering separate fro
     assert.equal(reply.status, 200);
     return reply.json();
   };
-  const request = { action: 'plan', domainId: 'replenishment', question: '组件 A 库存和需求' };
+  const request = { action: 'plan', contextId: 'replenishment', question: '组件 A 库存和需求' };
   assert.equal((await invoke({ ...request, releaseId: 'untrusted' })).status, 400);
   assert.equal((await invoke({ ...request, previous: { role: 'admin' } })).status, 400);
   assert.equal((await invoke({ ...request, useModel: 'true' })).status, 400);

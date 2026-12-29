@@ -8,23 +8,23 @@ const remoteHost = 'api.domains.sage.internal';
 const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, t5Timeout: 90_000, t6Timeout: 120_000, queryTimeout: 120_000, t8Timeout: 240_000, bodyBytes: 8_192,
   sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024, semanticBodyBytes: 1024 * 1024,
   adminBodyBytes: 64 * 1024, documentBodyBytes: 300 * 1024, adminTimeout: 60_000 };
-const t4WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/(sources|sops|sources\/[a-z0-9][a-z0-9.-]{0,63}\/scan)$/;
+const t4WritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/(sources|sops|sources\/[a-z0-9][a-z0-9.-]{0,63}\/scan)$/;
 const t4WriteDomains = new Map([['data-owner-east', ['replenishment']], ['admin', ['replenishment', 'quality']]]);
-const t5Path = /^\/v1\/domains\/([a-z0-9-]+)\/ontologies\/workspaces(?:\/([A-Z][A-Z0-9_-]{0,31})(?:\/(import|edit|editor|mapping|submit|review|export|diff|history|artifacts\/[a-f0-9]{64}))?)?$/;
+const t5Path = /^\/v1\/contexts\/([a-z0-9-]+)\/ontologies\/workspaces(?:\/([A-Z][A-Z0-9_-]{0,31})(?:\/(import|edit|editor|mapping|submit|review|export|diff|history|artifacts\/[a-f0-9]{64}))?)?$/;
 
-// P5 catalog administration. Only the admin fixture identity writes, on any domain id, since domains are created at runtime.
-const adminDomain = '[a-z][a-z0-9-]{0,63}';
+// P5 catalog administration. Only the admin fixture identity writes, on any Context id, since Contexts are created at runtime.
+const adminContext = '[a-z][a-z0-9-]{0,63}';
 const adminDatabase = '[a-z_][a-z0-9_]{0,127}';
 const adminWrites = [
-  ['POST', new RegExp('^/v1/admin/domains$')],
-  ['PUT', new RegExp(`^/v1/admin/domains/${adminDomain}$`)],
-  ['POST', new RegExp(`^/v1/admin/domains/${adminDomain}/archive$`)],
-  ['PUT', new RegExp(`^/v1/admin/domains/${adminDomain}/grants$`)],
-  ['POST', new RegExp(`^/v1/admin/domains/${adminDomain}/sources$`)],
-  ['POST', new RegExp(`^/v1/admin/domains/${adminDomain}/sources/${adminDatabase}/check$`)],
-  ['DELETE', new RegExp(`^/v1/admin/domains/${adminDomain}/sources/${adminDatabase}$`)]
+  ['POST', new RegExp('^/v1/admin/contexts$')],
+  ['PUT', new RegExp(`^/v1/admin/contexts/${adminContext}$`)],
+  ['POST', new RegExp(`^/v1/admin/contexts/${adminContext}/archive$`)],
+  ['PUT', new RegExp(`^/v1/admin/contexts/${adminContext}/grants$`)],
+  ['POST', new RegExp(`^/v1/admin/contexts/${adminContext}/sources$`)],
+  ['POST', new RegExp(`^/v1/admin/contexts/${adminContext}/sources/${adminDatabase}/check$`)],
+  ['DELETE', new RegExp(`^/v1/admin/contexts/${adminContext}/sources/${adminDatabase}$`)]
 ];
-const documentWritePath = /^\/v1\/domains\/([a-z][a-z0-9-]{0,63})\/documents$/;
+const documentWritePath = /^\/v1\/contexts\/([a-z][a-z0-9-]{0,63})\/documents$/;
 const documentWriteDomains = new Map([['editor-east', ['replenishment']]]);
 
 function allowAdminWrite(url, method, subject) {
@@ -36,18 +36,18 @@ function allowDocumentWrite(url, method, subject) {
   return Boolean(domain) && (subject === 'admin' || documentWriteDomains.get(subject)?.includes(domain) === true);
 }
 
-const semanticWritePath = /^\/v1\/domains\/([a-z0-9-]+)\/semantic\/(scans|draft|draft\/adopt|draft\/submit|reviews)$/;
-const t6WritePath = /^\/v1\/domains\/([a-z0-9-]+)\/candidates\/([a-z0-9][a-z0-9.-]{0,127})\/validation$/;
-const t7QueryPath = /^\/v1\/domains\/[a-z0-9-]+\/metrics\/query$/;
-const t7DraftPath = /^\/v1\/domains\/([a-z0-9-]+)\/metrics\/draft\/query$/;
+const semanticWritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/semantic\/(scans|draft|draft\/adopt|draft\/submit|reviews)$/;
+const t6WritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/candidates\/([a-z0-9][a-z0-9.-]{0,127})\/validation$/;
+const t7QueryPath = /^\/v1\/contexts\/[a-z0-9-]+\/metrics\/query$/;
+const t7DraftPath = /^\/v1\/contexts\/([a-z0-9-]+)\/metrics\/draft\/query$/;
 const t7DraftDomains = new Map([['metric-owner-east', ['replenishment']], ['editor-east', ['replenishment']],
   ['admin', ['replenishment', 'quality']]]);
 const t6RunDomains = new Map([
   ['quality-owner-east', ['replenishment']], ['quality-owner-south', ['quality']],
   ['admin', ['replenishment', 'quality']]
 ]);
-const t8CandidateWritePath = /^\/v1\/domains\/([a-z0-9-]+)\/candidates\/[a-z0-9][a-z0-9.-]{0,127}\/(prepare|review|publish)$/;
-const t8RollbackPath = /^\/v1\/domains\/([a-z0-9-]+)\/releases\/[a-z0-9][a-z0-9.-]{0,127}\/rollback$/;
+const t8CandidateWritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/candidates\/[a-z0-9][a-z0-9.-]{0,127}\/(prepare|review|publish)$/;
+const t8RollbackPath = /^\/v1\/contexts\/([a-z0-9-]+)\/releases\/[a-z0-9][a-z0-9.-]{0,127}\/rollback$/;
 const t8Roles = { prepare: 'editor-east', review: 'reviewer-east', publish: 'publisher-east', rollback: 'publisher-east' };
 
 function allowReleaseWrite(path, subject) {
@@ -123,7 +123,7 @@ export function proxy(upstreamPort, identity, subject) {
     const t8Write = post && allowReleaseWrite(req.url, subject);
     const t7DraftDomain = post && t7DraftPath.exec(req.url)?.[1];
     const t7Query = post && (t7QueryPath.test(req.url) || t7DraftDomains.get(subject)?.includes(t7DraftDomain));
-    const question = post && /^\/v1\/(ask|domains\/[a-z0-9-]+\/preview)$/.test(path);
+    const question = post && /^\/v1\/(ask|contexts\/[a-z0-9-]+\/preview)$/.test(path);
     const adminWrite = allowAdminWrite(req.url, req.method, subject);
     const documentWrite = allowDocumentWrite(req.url, req.method, subject);
     if (api && (site !== 'same-origin' || (write && req.headers.origin !== origin))) {
@@ -202,7 +202,7 @@ export async function queryBi(base, input, identity) {
   }
   const body = JSON.stringify(input);
   const response = await new Promise((resolve, reject) => {
-    const req = request(new URL('/v1/domains/replenishment/metrics/query', target), {
+    const req = request(new URL('/v1/contexts/replenishment/metrics/query', target), {
       method: 'POST', agent: false, signal: AbortSignal.timeout(120_000), headers: {
         authorization: `Bearer ${identity()}`, 'content-type': 'application/json', accept: 'application/json',
         'content-length': Buffer.byteLength(body)

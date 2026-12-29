@@ -9,9 +9,9 @@ import { allowedDomains, parseRoute } from './routes.mjs';
 test('T8 releases preserve the route and restrict each write to its authorized factory', () => {
   const retained = new URL(releasePath('release-1', 'replenishment', true), 'http://localhost');
   assert.deepEqual(parseRoute(retained.pathname), { module: 'releases', id: 'release-1' });
-  assert.equal(retained.searchParams.get('domain'), 'replenishment');
+  assert.equal(retained.searchParams.get('context'), 'replenishment');
   assert.equal(retained.searchParams.get('record'), 'release');
-  assert.deepEqual(parseRoute('/releases/ontology/preview'), { module: 'preview', id: 'ontology' });
+  assert.deepEqual(parseRoute('/advanced/releases/ontology/preview'), { module: 'preview', id: 'ontology' });
   const roles = { editor: 'prepare', reviewer: 'review', publisher: 'publish', planner: null, quality_owner: null };
   for (const [role, allowed] of Object.entries(roles)) {
     const domain = { id: 'replenishment', grants: [{ role, plants: ['EAST'] }] };
@@ -75,8 +75,8 @@ test('T8 launcher permits only same-origin writes for the scoped fixture identit
   }));
   const actors = ['editor-east', 'reviewer-east', 'publisher-east', 'planner-east', 'admin'];
   const [editor, reviewer, publisher, planner, admin] = await Promise.all(actors.map(actor => listen(proxy(upstream, undefined, actor))));
-  const candidate = '/v1/domains/replenishment/candidates/ontology';
-  const rollback = '/v1/domains/replenishment/releases/release-1/rollback';
+  const candidate = '/v1/contexts/replenishment/candidates/ontology';
+  const rollback = '/v1/contexts/replenishment/releases/release-1/rollback';
   const body = JSON.stringify({ operationId: 'replay', expectedPointerVersion: 0 });
   async function post(port, path, { site = 'same-origin', method = 'POST' } = {}) {
     const base = 'http://127.0.0.1:' + port;

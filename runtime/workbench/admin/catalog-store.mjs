@@ -1,4 +1,4 @@
-// Managed business domains, scope values and grants, kept as one JSON object in the Workbench state bucket.
+// Managed Contexts (business domains), scope values and grants, kept as one JSON object in the Workbench state bucket.
 // Every write is conditional on the object's ETag, checks the caller's expected version and appends to history.
 // A repeated operationId with the same request returns the first result.
 import { createHash } from 'node:crypto';
@@ -111,22 +111,22 @@ function readDomainInput(input, create) {
   const rules = checker();
   const { check } = rules;
   const fields = ['name', 'scope', 'plants'];
-  if (!keysOnly(input, create ? ['id', ...fields] : fields, ['aliases', 'description'], 'domain', rules)) rules.done();
-  if (create) check(patterns.domainId.test(input.id ?? ''), 'domain.id must match ^[a-z][a-z0-9-]{0,63}$');
-  check(label(input.name), 'domain.name must be 1-100 characters');
+  if (!keysOnly(input, create ? ['id', ...fields] : fields, ['aliases', 'description'], 'context', rules)) rules.done();
+  if (create) check(patterns.domainId.test(input.id ?? ''), 'context.id must match ^[a-z][a-z0-9-]{0,63}$');
+  check(label(input.name), 'context.name must be 1-100 characters');
   check(input.description === undefined || (typeof input.description === 'string' && input.description.length <= 4000),
-    'domain.description must be text of up to 4000 characters');
-  if (keysOnly(input.scope, ['id', 'label'], [], 'domain.scope', rules)) {
-    check(patterns.scopeId.test(input.scope.id ?? ''), 'domain.scope.id must match ^[a-z][A-Za-z0-9]{0,63}$');
-    check(label(input.scope.label), 'domain.scope.label must be 1-100 characters');
+    'context.description must be text of up to 4000 characters');
+  if (keysOnly(input.scope, ['id', 'label'], [], 'context.scope', rules)) {
+    check(patterns.scopeId.test(input.scope.id ?? ''), 'context.scope.id must match ^[a-z][A-Za-z0-9]{0,63}$');
+    check(label(input.scope.label), 'context.scope.label must be 1-100 characters');
   }
   if (check(Array.isArray(input.plants) && input.plants.length > 0 && input.plants.length <= limits.plantsPerDomain,
-    `domain.plants must list 1-${limits.plantsPerDomain} scope values`)) {
+    `context.plants must list 1-${limits.plantsPerDomain} scope values`)) {
     check(input.plants.every(plant => typeof plant === 'string' && patterns.scopeValue.test(plant)),
-      'domain.plants must contain scope value ids such as NORTH');
-    check(unique(input.plants), 'domain.plants repeats a scope value');
+      'context.plants must contain scope value ids such as NORTH');
+    check(unique(input.plants), 'context.plants repeats a scope value');
   }
-  const aliases = readAliases(input.aliases, 'domain.aliases', rules);
+  const aliases = readAliases(input.aliases, 'context.aliases', rules);
   rules.done();
   return { ...(create ? { id: input.id } : {}), name: input.name.trim(), aliases,
     description: input.description ?? '', scope: { id: input.scope.id, label: input.scope.label.trim() }, plants: input.plants };
@@ -145,7 +145,7 @@ export function readGrants(grants, domain, accessGroupIds) {
     check(Object.hasOwn(rolePermissions, grant.role), `${field}.role must be one of ${Object.keys(rolePermissions).join(', ')}`);
     check(Array.isArray(grant.plants) && grant.plants.length > 0 && unique(grant.plants)
       && grant.plants.every(plant => typeof plant === 'string' && domain.plants.includes(plant)),
-    `${field}.plants must be distinct scope values of the domain (${domain.plants.join(', ')})`);
+    `${field}.plants must be distinct scope values of the Context (${domain.plants.join(', ')})`);
     if (keysOnly(grant.principal, ['type', 'id'], [], field + '.principal', rules)) {
       const { type, id } = grant.principal;
       if (type === 'group') check(typeof id === 'string' && accessGroupIds.includes(id), `${field}.principal.id is not a configured access group`);
@@ -222,10 +222,10 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
   }
 
   function managedDomain(state, domainId, { allowArchived = false } = {}) {
-    if (staticDomains.has(domainId)) fail('DOMAIN_STATIC');
+    if (staticDomains.has(domainId)) fail('CONTEXT_STATIC');
     const domain = state.domains.find(item => item.id === domainId);
     if (!domain) fail('NOT_FOUND');
-    if (domain.archived && !allowArchived) fail('DOMAIN_ARCHIVED');
+    if (domain.archived && !allowArchived) fail('CONTEXT_ARCHIVED');
     return domain;
   }
 
@@ -252,7 +252,7 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
   function checkPlants(state, plants) {
     const known = new Set([...staticPlants, ...state.plants.map(({ id }) => id)]);
     const unknown = plants.filter(plant => !known.has(plant));
-    if (unknown.length) bad('domain.plants uses unknown scope values ' + unknown.join(', ') + '; add them under plants');
+    if (unknown.length) bad('context.plants uses unknown scope values ' + unknown.join(', ') + '; add them under plants');
   }
 
   const history = (state, entry) => state.history.push(entry);
@@ -273,7 +273,7 @@ export function createCatalogStore({ document, staticCatalog, accessGroupIds = [
       const plants = readPlantEntries(entries);
       return write({ operationId, expectedVersion, request: { action: 'domain.create', domain: input, plants: entries },
         change(state, at) {
-          if (staticDomains.has(domain.id) || state.domains.some(item => item.id === domain.id)) fail('DOMAIN_EXISTS');
+          if (staticDomains.has(domain.id) || state.domains.some(item => item.id === domain.id)) fail('CONTEXT_EXISTS');
           if (state.domains.length >= limits.domains) fail('LIMIT_EXCEEDED');
           const added = applyPlants(state, plants);
           checkPlants(state, domain.plants);

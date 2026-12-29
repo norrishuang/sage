@@ -2,31 +2,29 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { action, click, Element, installDocument, named, until } from '../test-support/fake-dom.mjs';
 import { launch } from '../test-support/ui-harness.mjs';
-import { semanticPage } from './semantic.mjs';
+import { documentsTab } from './documents.mjs';
 
 installDocument();
 
 const attack = '<img src=x onerror=alert(1)><script>alert(2)</script>';
 const at = '2026-12-28T01:00:00.000Z';
-const semantic = { configured: true, databases: ['sage_demo'], version: 3, draft: null, review: null, approved: null, scans: [], history: [] };
 const documents = [{
   id: 'expedite-sop', kind: 'sop', title: '加急补货 SOP', version: '2026-12', revision: 2, updatedBy: { subject: 'editor-east' }, updatedAt: at,
   sections: [{ id: '3.1', title: '判定短缺', summary: attack }, { id: '3.2', title: '审批', summary: '主管审批' }]
 }, { id: 'glossary', kind: 'glossary', title: attack, revision: 1, sections: [] }];
 
 async function openDocuments(t, { subject = 'editor-east', role = 'editor', respond = () => null, list = documents } = {}) {
-  const session = await launch(t, { subject, base: '/v1/domains/replenishment/', respond: (call, calls) => respond(call, calls) ??
-    (call.path === 'semantic' ? [200, semantic] : call.path === 'documents' && call.method === 'GET' ? [200, { documents: list }] : null) });
-  const domain = { id: 'replenishment', name: '补货', grants: [{ role, plants: ['EAST'] }] };
+  const session = await launch(t, { subject, base: '/v1/contexts/replenishment/', respond: (call, calls) => respond(call, calls) ??
+    (call.path === 'documents' && call.method === 'GET' ? [200, { documents: list }] : null) });
   const page = new Element('main');
-  page.append(...(await semanticPage([domain], { issuer: 'idp', subject }, () => session.actions, null, { pollMs: 20 })).flat(Infinity));
+  page.append(...await documentsTab(role === 'editor', session.actions));
   const panel = page.all(node => node.attributes['data-panel'] === 'documents')[0];
   return { ...session, page, panel };
 }
 
 const file = (text, name = 'sop.md') => new File([text], name, { type: 'text/markdown' });
 
-test('documents of the domain are listed with sections and revisions, and their text stays inert', async t => {
+test('documents of the Context are listed with sections and revisions, and their text stays inert', async t => {
   const { panel } = await openDocuments(t, { respond: call => call.path === 'documents/expedite-sop/revisions/1'
     ? [200, { document: { ...documents[0], revision: 1, version: '2026-06' }, text: '# 3.1 判定短缺\n' + attack }] : null });
   const [sop, glossary] = panel.all(node => node.attributes['data-document']);

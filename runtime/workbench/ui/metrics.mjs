@@ -19,7 +19,7 @@ export function metricSection(domain, { metrics }) {
     el('li', {}, link(pagePath('metrics', metric.id, domain.id), [
       el('span', {}, el('strong', {}, metric.label), el('small', {}, metric.description)),
       el('span', { class: 'metric-unit' }, metric.unit), icon('arrow')
-    ])))) : el('p', { class: 'muted' }, '该业务域暂无可查询的指标。'));
+    ])))) : el('p', { class: 'muted' }, '该 Context 暂无可查询的指标。'));
 }
 
 function selectField(label, control, hint) {

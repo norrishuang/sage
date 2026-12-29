@@ -39,7 +39,7 @@ function candidateScopes(config, catalog) {
 
 // Reuse the conditional S3 store. Every candidate gets its own state key and artifact namespace.
 const storageScope = ({ domainId, plant, candidateId }) => ({ domainId, plant: plant + '/' + candidateId });
-const link = (scope, path) => path + '?' + new URLSearchParams({ domain: scope.domainId });
+const link = (scope, path) => path + '?' + new URLSearchParams({ context: scope.domainId });
 const reportError = (code, message) => ({ code, message });
 const emptySample = () => reportError('EMPTY_SAMPLE', '该范围未读到资质记录。');
 const noTargets = () => reportError('NO_TARGETS', 'SHACL 未覆盖本次资质样本。');
@@ -107,10 +107,10 @@ export function configureValidation(env, catalog, t4, t5, { store, sampler, vali
     }));
     if (extras.length) validateMapping(sealed.mappingTurtle, [{ id: source.id, database: source.database, table: source.table,
       columns: binding.columns }, ...extras]);
-    const artifactHref = link(scope, '/ontologies/workspaces/' + scope.plant + '/artifacts/' + artifact.sha256);
+    const artifactHref = link(scope, '/advanced/ontologies/workspaces/' + scope.plant + '/artifacts/' + artifact.sha256);
     return { source, sealed, refs: {
       source: { id: source.id, revision: source.sourceRevision, sha256: sourceSha256, database: source.database,
-        table: source.table, href: link(scope, '/sources/glue/' + source.id) },
+        table: source.table, href: link(scope, '/advanced/sources/glue/' + source.id) },
       ontology: { revision, sha256: artifact.sha256, href: artifactHref },
       mapping: { revision: mapping.revision, sha256: mapping.sha256, href: artifactHref },
       ...(extras.length && { additionalSources: extras })

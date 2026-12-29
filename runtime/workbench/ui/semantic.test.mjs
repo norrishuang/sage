@@ -6,11 +6,11 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { proxy } from '../test-support/workbench-proxy.mjs';
 import { allowedDomains, parseRoute, semanticPath } from './routes.mjs';
-import { semanticAccess, semanticDiff, semanticPage } from './semantic.mjs';
+import { modelTab, semanticAccess, semanticDiff } from './semantic.mjs';
 import { serveUi } from './static.mjs';
 import { problem } from './views.mjs';
 
-const base = '/v1/domains/replenishment/semantic';
+const base = '/v1/contexts/replenishment/semantic';
 const hashes = { draft: 'a'.repeat(64), review: 'b'.repeat(64), approved: 'c'.repeat(64), scan: 'd'.repeat(64) };
 const demo = () => JSON.parse(readFileSync(new URL('../../../fixtures/demo/replenishment/semantic-model.json', import.meta.url)));
 
@@ -105,7 +105,7 @@ async function openPage(t, { subject = 'editor-east', role = 'editor', data = st
   t.after(() => controller.abort());
   const events = [];
   async function api(path, body, method = 'POST') {
-    const response = await fetch(origin + '/v1/domains/replenishment/' + path, { signal: controller.signal,
+    const response = await fetch(origin + '/v1/contexts/replenishment/' + path, { signal: controller.signal,
       headers: { 'sec-fetch-site': 'same-origin', ...(body ? { origin, 'content-type': 'application/json' } : {}) },
       ...(body ? { method, body: JSON.stringify(body) } : {}) });
     const reply = await response.json();
@@ -116,16 +116,15 @@ async function openPage(t, { subject = 'editor-east', role = 'editor', data = st
     refresh: notice => events.push(['refresh', notice]), open: href => events.push(['open', href]) };
   const domain = { id: 'replenishment', name: '补货', grants: [{ role, plants: ['EAST'] }] };
   const page = new Element('main');
-  page.append(...(await semanticPage([domain], { issuer: 'idp', subject }, () => actions, revision, { pollMs: 20 })).flat(Infinity));
+  page.append(...(await modelTab(domain, { issuer: 'idp', subject }, actions, revision, { pollMs: 20 })).flat(Infinity));
   return { page, calls, events, controller, writes: () => calls.filter(call => call.method !== 'GET') };
 }
 
 test('semantic model route is served and limited to the roles that read ontologies', () => {
-  assert.deepEqual(parseRoute('/semantic'), { module: 'semantic' });
-  assert.equal(parseRoute('/semantic/other'), null);
+  assert.deepEqual(parseRoute('/contexts/replenishment/model'), { module: 'contexts', id: 'replenishment', tab: 'model' });
   const url = new URL(semanticPath('replenishment', hashes.scan), 'http://localhost');
-  assert.equal(url.pathname, '/semantic');
-  assert.deepEqual(Object.fromEntries(url.searchParams), { domain: 'replenishment', revision: hashes.scan });
+  assert.equal(url.pathname, '/contexts/replenishment/model');
+  assert.deepEqual(Object.fromEntries(url.searchParams), { revision: hashes.scan });
   for (const [role, visible, access] of [
     ['editor', 1, { edit: true, review: false }], ['reviewer', 1, { edit: false, review: true }],
     ['quality_owner', 1, { edit: false, review: false }], ['admin', 1, { edit: true, review: true }],
@@ -135,26 +134,24 @@ test('semantic model route is served and limited to the roles that read ontologi
     assert.equal(allowedDomains([domain], 'semantic').length, visible);
     assert.deepEqual(semanticAccess(domain), access);
   }
-  for (const path of ['/semantic', '/sage-ui/semantic.mjs']) {
+  for (const path of ['/contexts/replenishment/model', '/sage-ui/semantic.mjs']) {
     let status;
     assert.equal(serveUi({ method: 'GET' }, { writeHead: value => { status = value; }, end() {} }, path), true);
     assert.equal(status, 200);
   }
 });
 
-test('the page shows state, history and the model with catalog text kept inert', async t => {
+test('the page shows state and the model with catalog text kept inert', async t => {
   const attack = '<img src=x onerror=alert(1)><script>alert(2)</script>';
   const model = demo();
   Object.assign(model.concepts[0], { description: attack, origin: 'llm' });
   model.sources[0].columns[1].sampleValues = [attack, 7];
-  const { page } = await openPage(t, { models: { [hashes.draft]: model }, data: state({ approved,
-    history: [{ event: 'review.reject', revision: hashes.draft, actor: { subject: 'reviewer-east' }, at: approved.approvedAt, reason: attack }] }) });
+  const { page } = await openPage(t, { models: { [hashes.draft]: model }, data: state({ approved }) });
   assert.match(page.textContent, /sage_demo、sage_ops/);
   assert.ok(page.textContent.includes(hashes.approved.slice(0, 12)));
   assert.match(page.textContent, /组件库存头寸 —用于成品→ 物料清单条目 （一对多，plant_id = plant_id，component_id = component_id）/);
   assert.match(page.textContent, /LLM 生成的 1 项内容待人工确认/);
   assert.equal(page.all(node => node.attributes.class === 'badge origin-llm').length, 1);
-  assert.match(page.textContent, /退回/);
   for (const key of ['sources', 'metrics', 'verifiedQueries', 'documents']) {
     click(page.all(node => node.attributes['data-tab'] === key)[0]);
   }
@@ -164,7 +161,7 @@ test('the page shows state, history and the model with catalog text kept inert',
   // Only the first table is built until another one is opened.
   assert.ok(page.textContent.includes('available_units'));
   assert.ok(!page.textContent.includes('unit_price_cnydecimal'));
-  assert.ok(page.textContent.split(attack).length - 1 >= 3);
+  assert.ok(page.textContent.split(attack).length - 1 >= 2);
   assert.equal(page.all(node => ['img', 'script'].includes(node.tag)).length, 0);
   assert.ok(!readFileSync(new URL('semantic.mjs', import.meta.url), 'utf8').includes('innerHTML'));
 });

@@ -1,8 +1,9 @@
-// Self-service administration: managed business domains, their Glue sources and grants, and the governed documents of
+// Self-service administration: managed Contexts (business domains), their Glue sources and grants, and the governed documents of
 // every domain. server.mjs authenticates, checks the permission of each route and reads the body; this module does the
 // rest and reports what the audit record should say.
 import { S3Client } from '@aws-sdk/client-s3';
 import { fail } from '../errors.mjs';
+import { publicNames } from '../public-names.mjs';
 import { permits } from '../authz/identity.mjs';
 import { createCatalogStore, createS3Document, readSourceInput } from './catalog-store.mjs';
 import { createEffectiveCatalog } from './effective.mjs';
@@ -12,19 +13,19 @@ import { createDocumentStore, createS3Objects } from '../documents/store.mjs';
 const database = '([a-z_][a-z0-9_]{0,127})';
 const domain = '([a-z][a-z0-9-]{0,63})';
 const write = ['operationId', 'expectedVersion'];
-// scope: "any" needs catalog.admin on some domain, "static" a static (deployment) admin grant, "domain" catalog.admin
-// on the domain of the path or a static admin grant.
+// scope: "any" needs catalog.admin on some Context, "static" a static (deployment) admin grant, "context" catalog.admin
+// on the Context of the path or a static admin grant.
 const adminRoutes = [
   ['GET', '/v1/admin/catalog', 'admin.catalog.read', 'any'],
-  ['POST', '/v1/admin/domains', 'admin.domain.create', 'static', [...write, 'domain', 'plants']],
-  ['PUT', `/v1/admin/domains/${domain}`, 'admin.domain.update', 'domain', [...write, 'domain', 'plants']],
-  ['POST', `/v1/admin/domains/${domain}/archive`, 'admin.domain.archive', 'domain', write],
-  ['PUT', `/v1/admin/domains/${domain}/grants`, 'admin.domain.grants', 'domain', [...write, 'grants']],
+  ['POST', '/v1/admin/contexts', 'admin.context.create', 'static', [...write, 'context', 'plants']],
+  ['PUT', `/v1/admin/contexts/${domain}`, 'admin.context.update', 'context', [...write, 'context', 'plants']],
+  ['POST', `/v1/admin/contexts/${domain}/archive`, 'admin.context.archive', 'context', write],
+  ['PUT', `/v1/admin/contexts/${domain}/grants`, 'admin.context.grants', 'context', [...write, 'grants']],
   ['GET', '/v1/admin/glue/databases', 'admin.glue.databases', 'any'],
   ['GET', `/v1/admin/glue/databases/${database}/tables`, 'admin.glue.tables', 'any'],
-  ['POST', `/v1/admin/domains/${domain}/sources`, 'admin.source.attach', 'domain', [...write, 'source']],
-  ['POST', `/v1/admin/domains/${domain}/sources/${database}/check`, 'admin.source.check', 'domain', ['operationId', 'expectedVersion'], true],
-  ['DELETE', `/v1/admin/domains/${domain}/sources/${database}`, 'admin.source.remove', 'domain', write]
+  ['POST', `/v1/admin/contexts/${domain}/sources`, 'admin.source.attach', 'context', [...write, 'source']],
+  ['POST', `/v1/admin/contexts/${domain}/sources/${database}/check`, 'admin.source.check', 'context', ['operationId', 'expectedVersion'], true],
+  ['DELETE', `/v1/admin/contexts/${domain}/sources/${database}`, 'admin.source.remove', 'context', write]
 ].map(([method, path, action, scope, fields = null, optionalBody = false]) =>
   ({ method, path: new RegExp('^' + path + '$'), action, scope, fields, optionalBody }));
 
@@ -98,11 +99,11 @@ export function configureAdmin({ env, registry, accessGroups, staticSemantic = (
   async function catalogView() {
     const state = store ? await store.read() : { version: 0, plants: [], domains: [], history: [] };
     return { version: state.version,
-      domains: [...staticDomains(), ...state.domains.map(item => ({ ...item, managed: true }))],
+      contexts: [...staticDomains(), ...state.domains.map(item => ({ ...item, managed: true }))],
       plants: [...staticCatalog.plants.map(plant => ({ ...plant, managed: false })),
         ...state.plants.map(plant => ({ ...plant, managed: true }))],
       accessGroups: accessGroups.map(({ id, idpGroups }) => ({ id, idpGroups })),
-      history: state.history.slice(-50).toReversed() };
+      history: publicNames(state.history.slice(-50).toReversed()) };
   }
 
   const assessment = ({ access, checkedAt, instructions }) => ({ access, checkedAt, ...(instructions ? { instructions } : {}) });
@@ -111,10 +112,12 @@ export function configureAdmin({ env, registry, accessGroups, staticSemantic = (
     'admin.catalog.read': () => catalogView(),
     'admin.glue.databases': () => required(browser).listDatabases(),
     'admin.glue.tables': ({ params: [name] }) => required(browser).listTables(name),
-    'admin.domain.create': ({ actor, payload }) => required(store).createDomain({ actor, ...payload }),
-    'admin.domain.update': ({ actor, payload, params: [domainId] }) => required(store).updateDomain({ actor, domainId, ...payload }),
-    'admin.domain.archive': ({ actor, payload, params: [domainId] }) => required(store).archiveDomain({ actor, domainId, ...payload }),
-    'admin.domain.grants': ({ actor, payload, params: [domainId] }) => required(store).setGrants({ actor, domainId, ...payload }),
+    'admin.context.create': ({ actor, payload: { context, ...payload } }) =>
+      required(store).createDomain({ actor, domain: context, ...payload }),
+    'admin.context.update': ({ actor, payload: { context, ...payload }, params: [domainId] }) =>
+      required(store).updateDomain({ actor, domainId, domain: context, ...payload }),
+    'admin.context.archive': ({ actor, payload, params: [domainId] }) => required(store).archiveDomain({ actor, domainId, ...payload }),
+    'admin.context.grants': ({ actor, payload, params: [domainId] }) => required(store).setGrants({ actor, domainId, ...payload }),
     async 'admin.source.attach'({ actor, payload, params: [domainId] }) {
       required(store);
       const source = readSourceInput(payload.source);
@@ -147,11 +150,12 @@ export function configureAdmin({ env, registry, accessGroups, staticSemantic = (
     store,
     browser,
     async handle({ action, ...input }) {
-      const result = await actions[action](input);
+      // Stored results and replays keep the internal key, so the rename happens here for both.
+      const { domain: context, ...result } = await actions[action](input);
       if (action.startsWith('admin.') && !['admin.catalog.read', 'admin.glue.databases', 'admin.glue.tables'].includes(action)) {
         effective.invalidate();
       }
-      return result;
+      return { ...result, ...(context ? { context } : {}) };
     }
   };
 }
