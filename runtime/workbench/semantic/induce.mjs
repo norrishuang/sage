@@ -471,8 +471,9 @@ function applyOutput(model, output, reserved) {
     merge('verified query', 'verifiedQueries', raw, { existing, next, errors: candidate => {
       const reads = Array.isArray(candidate.sources) ? candidate.sources : [];
       const metrics = Array.isArray(candidate.metrics) ? (model.metrics ?? []).filter(({ id }) => candidate.metrics.includes(id)) : [];
-      const errors = probe(model, { sources: [...reads, ...metrics.map(metric => metric.source)], metrics,
-        verifiedQueries: [candidate] });
+      // The metrics a query names may have dimensions on other concepts, so the concept layer comes along.
+      const errors = probe(model, { sources: model.sources.map(source => source.id), concepts: model.concepts,
+        ...(model.relationships && { relationships: model.relationships }), metrics, verifiedQueries: [candidate] });
       if (errors.length) return errors;
       return checkQuerySql(candidate.sql, new Set(reads.map(id => sources.get(id)).map(s => s.database + '.' + s.table)));
     } });

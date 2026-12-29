@@ -281,3 +281,18 @@ test('structured metric parts are checked one by one and invalid parts are dropp
   assert.match(dropped['relationship:quoteQualification2'], /would give metric lowestPrice a second join path/);
   assert.equal(report.accepted.metrics, 3);
 });
+
+test('a verified query that names a metric with a joined dimension is kept', async () => {
+  const relationship = { id: 'quoteQualification', label: '资质', from: 'SupplierQuote', to: 'SupplierQualification',
+    cardinality: 'many-to-one', join: ['plant_id', 'component_id', 'supplier_id'].map(name => ({ from: name, to: name })) };
+  const output = {
+    relationships: [relationship],
+    metrics: [{ id: 'lowestPrice', label: '最低单价', source: 'supplier-quote', measure: { agg: 'MIN', column: 'unit_price_cny' },
+      dimensions: ['supplier_id', 'SupplierQualification.supplier_name'] }],
+    verifiedQueries: [{ id: 'lowest-quote', question: '各供应商最低报价是多少？', sources: ['supplier-quote'], metrics: ['lowestPrice'],
+      sql: 'SELECT supplier_id, MIN(unit_price_cny) AS lowest FROM sage_demo.supplier_quote GROUP BY supplier_id' }]
+  };
+  const { model, report } = await induceModel({ draft: draft(), chat: fakeChat(output) });
+  assert.deepEqual(report.dropped, []);
+  assert.deepEqual(model.verifiedQueries.map(query => query.id), ['lowest-quote']);
+});
