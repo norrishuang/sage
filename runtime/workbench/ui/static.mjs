@@ -25,6 +25,9 @@ const assets = new Map([
   ['/sage-ui/context-releases.mjs', asset('context-releases.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-model.mjs', asset('context-model.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-trial.mjs', asset('context-trial.mjs', 'text/javascript; charset=utf-8')],
+  ['/sage-ui/context-metric-form.mjs', asset('context-metric-form.mjs', 'text/javascript; charset=utf-8')],
+  // The metric rules the server validates with. The UI imports them as ../semantic/, so they are served there.
+  ['/semantic/metric-definition.mjs', asset('../semantic/metric-definition.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology.mjs', asset('context-ontology.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology-graph.mjs', asset('context-ontology-graph.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology-import.mjs', asset('context-ontology-import.mjs', 'text/javascript; charset=utf-8')],
