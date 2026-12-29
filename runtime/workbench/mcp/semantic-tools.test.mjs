@@ -7,6 +7,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import * as retrieval from '../context/retrieval.mjs';
 import { SageError } from '../errors.mjs';
 import { createSemanticTools } from './semantic-tools.mjs';
+import { checkPlan } from './sql-guard.mjs';
 
 const model = JSON.parse(readFileSync(new URL('../../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
 const revision = 'b'.repeat(64);
@@ -131,4 +132,28 @@ test('the service identity keeps the executor defaults, and access errors never 
   assert.equal((await unavailable.call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error.code, 'ACCESS_UNAVAILABLE');
   assert.equal(unavailable.audits.at(-1).dataAccess.groupId, 'a');
   assert.equal(ambiguous.calls.length + unavailable.calls.length, 0);
+});
+
+test('a Context without a dimension needs no scope filter, and a model that still has one stays closed', async () => {
+  const open = structuredClone(model);
+  delete open.scopes;
+  for (const source of open.sources) delete source.rowScopes;
+  const grants = [{ role: 'planner', domainId: 'replenishment', plants: [] }];
+  const { call, calls } = await connect({ grants, approved: { revision, model: open, approvedAt: '2026-12-28T00:00:00.000Z' } });
+  assert.deepEqual((await call('list_contexts', {})).structuredContent.contexts.map(({ contextId, scopes }) => [contextId, scopes]),
+    [['replenishment', []]]);
+  const context = (await call('search_context', { contextId: 'replenishment', question: '缺多少' })).structuredContent;
+  assert.deepEqual([context.allowedScopeValues, context.scopes], [{}, []]);
+  assert.doesNotMatch(JSON.stringify([context.rules, context.guidance]), /scope/);
+  assert.equal((await call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' })).isError, undefined);
+  const { options } = calls[0];
+  assert.deepEqual([options.grants, [...options.allowedTables.values()].every(({ rowScopes }) => !Object.keys(rowScopes).length)], [{}, true]);
+  assert.equal((await call('search_context', { contextId: 'quality', question: '合格率' })).structuredContent.error.code, 'FORBIDDEN');
+
+  const table = 'sage_demo.inventory_snapshot';
+  const plan = { tables: [{ catalog: 'awsdatacatalog', schema: 'sage_demo', table: 'inventory_snapshot', none: false, constraints: {} }] };
+  assert.deepEqual(checkPlan(plan, options), { tables: [table], scopes: {} });
+  const pending = await connect({ grants });
+  await pending.call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' });
+  assert.throws(() => checkPlan(plan, pending.calls[0].options), { code: 'SQL_SCOPE_REQUIRED', allowed: [] });
 });

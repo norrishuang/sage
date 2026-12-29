@@ -298,7 +298,10 @@ export function createGlueBrowser({ glue = new GlueClient({ maxAttempts: 2 }), l
     for (const location of locations) {
       if (await registered(location) === false) unregistered.push(location);
     }
-    if (!unregistered.length) return { access: 'ready', granted, checkedAt };
+    // The columns of each table, for the check of the permission column. The caller does not store them.
+    const columns = tables.map(table => ({ name: String(table.Name ?? ''), columns: [...table.StorageDescriptor?.Columns ?? [],
+      ...table.PartitionKeys ?? []].map(column => String(column.Name ?? '').toLowerCase()) }));
+    if (!unregistered.length) return { access: 'ready', granted, checkedAt, tables: columns };
     // Suggests the database location when it covers the tables, else the first path segment of each table location.
     const databaseArn = locationArn(found?.LocationUri, partition);
     const targets = [...new Set(unregistered.map(location => {
@@ -307,7 +310,7 @@ export function createGlueBrowser({ glue = new GlueClient({ maxAttempts: 2 }), l
       const [bucket, first] = arn.slice(`arn:${partition}:s3:::`.length).split('/');
       return `arn:${partition}:s3:::${bucket}${first ? '/' + first : ''}`;
     }))].slice(0, 20);
-    return { access: 'location_unregistered', instructions: targets.map(registerInstruction), granted, checkedAt,
+    return { access: 'location_unregistered', instructions: targets.map(registerInstruction), granted, checkedAt, tables: columns,
       unregisteredLocations: unregistered.length };
   }
 

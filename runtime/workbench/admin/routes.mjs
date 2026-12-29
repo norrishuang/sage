@@ -2,30 +2,34 @@
 // every domain. server.mjs authenticates, checks the permission of each route and reads the body; this module does the
 // rest and reports what the audit record should say.
 import { S3Client } from '@aws-sdk/client-s3';
-import { fail } from '../errors.mjs';
+import { fail, SageError } from '../errors.mjs';
 import { publicNames } from '../public-names.mjs';
 import { permits } from '../authz/identity.mjs';
-import { createCatalogStore, createS3Document, readSourceInput } from './catalog-store.mjs';
+import { createCatalogStore, createS3Document, invalid, readSourceInput } from './catalog-store.mjs';
 import { createEffectiveCatalog } from './effective.mjs';
 import { createGlueBrowser } from './glue-browser.mjs';
+import { matches } from '../scan/catalog.mjs';
 import { createDocumentStore, createS3Objects } from '../documents/store.mjs';
 
 const database = '([a-z_][a-z0-9_]{0,127})';
 const domain = '([a-z][a-z0-9-]{0,63})';
 const write = ['operationId', 'expectedVersion'];
 // scope: "any" needs catalog.admin on some Context, "static" a static (deployment) admin grant, "context" catalog.admin
-// on the Context of the path or a static admin grant.
+// on the Context of the path or a static admin grant. Browsing Glue and attaching, checking or removing data sources
+// bring new data under a Context and can make the Workbench grant itself and group roles access, so only static
+// (platform) administrators may do it; a Context administrator granted through the managed catalog may not.
 const adminRoutes = [
   ['GET', '/v1/admin/catalog', 'admin.catalog.read', 'any'],
   ['POST', '/v1/admin/contexts', 'admin.context.create', 'static', [...write, 'context', 'plants']],
   ['PUT', `/v1/admin/contexts/${domain}`, 'admin.context.update', 'context', [...write, 'context', 'plants']],
   ['POST', `/v1/admin/contexts/${domain}/archive`, 'admin.context.archive', 'context', write],
   ['PUT', `/v1/admin/contexts/${domain}/grants`, 'admin.context.grants', 'context', [...write, 'grants']],
-  ['GET', '/v1/admin/glue/databases', 'admin.glue.databases', 'any'],
-  ['GET', `/v1/admin/glue/databases/${database}/tables`, 'admin.glue.tables', 'any'],
-  ['POST', `/v1/admin/contexts/${domain}/sources`, 'admin.source.attach', 'context', [...write, 'source']],
-  ['POST', `/v1/admin/contexts/${domain}/sources/${database}/check`, 'admin.source.check', 'context', ['operationId', 'expectedVersion'], true],
-  ['DELETE', `/v1/admin/contexts/${domain}/sources/${database}`, 'admin.source.remove', 'context', write]
+  ['POST', `/v1/admin/contexts/${domain}/access/sync`, 'admin.access.sync', 'context', write, true],
+  ['GET', '/v1/admin/glue/databases', 'admin.glue.databases', 'static'],
+  ['GET', `/v1/admin/glue/databases/${database}/tables`, 'admin.glue.tables', 'static'],
+  ['POST', `/v1/admin/contexts/${domain}/sources`, 'admin.source.attach', 'static', [...write, 'source']],
+  ['POST', `/v1/admin/contexts/${domain}/sources/${database}/check`, 'admin.source.check', 'static', ['operationId', 'expectedVersion'], true],
+  ['DELETE', `/v1/admin/contexts/${domain}/sources/${database}`, 'admin.source.remove', 'static', write]
 ].map(([method, path, action, scope, fields = null, optionalBody = false]) =>
   ({ method, path: new RegExp('^' + path + '$'), action, scope, fields, optionalBody }));
 
@@ -64,8 +68,10 @@ export function adminAllowed(route, { grants, staticGrants }) {
 }
 
 // registry: the static catalog. accessGroups: the configured access groups. staticSemantic(domainId): the static
-// semantic configuration of a domain. dependencies: { document, objects, glue, lakeformation, s3, now } for tests.
-export function configureAdmin({ env, registry, accessGroups, staticSemantic = () => undefined, dependencies = {}, onError }) {
+// semantic configuration of a domain. syncAccess(domainId): applies the effective grants of a domain to Lake Formation and
+// returns the outcome, or null when there is nothing to sync. dependencies: { document, objects, glue, lakeformation, s3, now } for tests.
+export function configureAdmin({ env, registry, accessGroups, staticSemantic = () => undefined, syncAccess = async () => null,
+  dependencies = {}, onError }) {
   const { catalog: staticCatalog, scopeCatalog = staticCatalog } = registry;
   const bucket = env.SAGE_SEMANTIC_BUCKET;
   const s3 = dependencies.s3 ?? (bucket && (!dependencies.document || !dependencies.objects) ? new S3Client({ maxAttempts: 2 }) : undefined);
@@ -106,7 +112,33 @@ export function configureAdmin({ env, registry, accessGroups, staticSemantic = (
       history: publicNames(state.history.slice(-50).toReversed()) };
   }
 
-  const assessment = ({ access, checkedAt, instructions }) => ({ access, checkedAt, ...(instructions ? { instructions } : {}) });
+  // unscopedTables: included tables without the permission column, whose rows every member can read.
+  const assessment = ({ access, checkedAt, instructions, tables = [] }, { scope }, source) => {
+    const unscoped = scope ? tables.filter(({ name, columns }) => (!source.include?.length || source.include.some(glob => matches(glob, name)))
+      && !source.exclude?.some(glob => matches(glob, name)) && !columns.includes(source.scopeColumn)).map(({ name }) => name) : [];
+    return { access, checkedAt, ...(instructions ? { instructions } : {}),
+      ...(unscoped.length ? { unscopedTables: unscoped.slice(0, 50) } : {}) };
+  };
+
+  // Applies the stored grants to Lake Formation. The change itself is already saved, so a failure is an outcome to
+  // report and retry, not an error of the request.
+  async function sync(domainId, actor) {
+    let access;
+    try {
+      access = await syncAccess(domainId);
+    } catch (error) {
+      access = { syncedAt: now().toISOString(), created: 0, updated: 0, deleted: 0, granted: 0, revoked: 0,
+        errors: [{ operation: 'sync', entry: domainId, error: error instanceof SageError ? error.code : 'ACCESS_SYNC_FAILED' }] };
+    }
+    if (!access) return null;
+    try {
+      await store.recordAccessSync({ actor, domainId, access });
+    } catch (error) {
+      // Lake Formation has the outcome in the response already. Only the record is missing.
+      onError?.(error);
+    }
+    return access;
+  }
 
   const actions = {
     'admin.catalog.read': () => catalogView(),
@@ -118,6 +150,9 @@ export function configureAdmin({ env, registry, accessGroups, staticSemantic = (
       required(store).updateDomain({ actor, domainId, domain: context, ...payload }),
     'admin.context.archive': ({ actor, payload, params: [domainId] }) => required(store).archiveDomain({ actor, domainId, ...payload }),
     'admin.context.grants': ({ actor, payload, params: [domainId] }) => required(store).setGrants({ actor, domainId, ...payload }),
+    async 'admin.access.sync'({ params: [domainId] }) {
+      return { domain: await required(store).domain(domainId, { allowArchived: true }), version: (await store.read()).version };
+    },
     async 'admin.source.attach'({ actor, payload, params: [domainId] }) {
       required(store);
       const source = readSourceInput(payload.source);
@@ -127,15 +162,18 @@ export function configureAdmin({ env, registry, accessGroups, staticSemantic = (
         request: { action: 'source.attach', domainId, source: payload.source } });
       if (checked.replay) return checked.replay;
       if (checked.domain.sources.some(item => item.database === source.database)) fail('SOURCE_EXISTS');
+      if (source.scopeColumn && !checked.domain.scope) {
+        invalid(['source.scopeColumn needs a row-level dimension on the Context']);
+      }
       const result = await required(browser).assess(source.database, { grant: true });
       return store.attachSource({ actor, operationId, expectedVersion, domainId, source: payload.source,
-        assessment: assessment(result) });
+        assessment: assessment(result, checked.domain, source) });
     },
     async 'admin.source.check'({ actor, params: [domainId, name] }) {
       const record = await required(store).domain(domainId);
-      if (!record.sources.some(item => item.database === name)) fail('NOT_FOUND');
+      const source = record.sources.find(item => item.database === name) ?? fail('NOT_FOUND');
       const result = await required(browser).assess(name, { grant: true });
-      return store.recordSourceCheck({ actor, domainId, database: name, assessment: assessment(result) });
+      return store.recordSourceCheck({ actor, domainId, database: name, assessment: assessment(result, record, source) });
     },
     'admin.source.remove': ({ actor, payload, params: [domainId, name] }) =>
       required(store).removeSource({ actor, domainId, database: name, ...payload }),
@@ -151,11 +189,15 @@ export function configureAdmin({ env, registry, accessGroups, staticSemantic = (
     browser,
     async handle({ action, ...input }) {
       // Stored results and replays keep the internal key, so the rename happens here for both.
-      const { domain: context, ...result } = await actions[action](input);
+      const { domain: context, accessChanged, ...result } = await actions[action](input);
       if (action.startsWith('admin.') && !['admin.catalog.read', 'admin.glue.databases', 'admin.glue.tables'].includes(action)) {
         effective.invalidate();
       }
-      return { ...result, ...(context ? { context } : {}) };
+      // Changes of access apply at once. A replayed request syncs again, because the first one may have stopped before.
+      const access = ['admin.context.grants', 'admin.context.archive', 'admin.access.sync'].includes(action) || accessChanged
+        ? { access: await sync(input.params[0], input.actor) } : {};
+      return { ...result, ...(context ? { context: { ...context, ...(access.access ? { accessSync: access.access } : {}) } } : {}),
+        ...access };
     }
   };
 }

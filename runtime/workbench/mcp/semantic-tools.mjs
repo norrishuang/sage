@@ -2,7 +2,7 @@
 // describe tables and run agent-written SQL under the caller's row scope.
 import { z } from 'zod';
 import { SageError } from '../errors.mjs';
-import { permits } from '../authz/identity.mjs';
+import { permits, permitted } from '../authz/identity.mjs';
 
 const contextId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const revision = z.string().regex(/^[a-f0-9]{64}$/);
@@ -31,13 +31,15 @@ const errorFields = ['reason', 'detail', 'tables', 'table', 'column', 'allowed',
 export function createSemanticTools({ semantic, retrieval, executor, catalog, dataAccess, limitSql = async () => {}, audit = () => {} }) {
   const indexes = new Map();
 
+  // Empty for a Context without a row-level dimension: its models have no scopes, so no filter is required. A model
+  // that still has scopes then allows no value and every statement is refused.
   function allowedScopes(grants, domain) {
     return [...new Set(grants.filter(grant => grant.domainId === domain && permits(grant, 'ask'))
       .flatMap(grant => grant.plants))];
   }
 
   async function approved(domain, grants, expected, domains = catalog.domains) {
-    if (!domains.some(item => item.id === domain) || !allowedScopes(grants, domain).length) {
+    if (!domains.some(item => item.id === domain) || !permitted(grants, domain, 'ask')) {
       throw new SageError('FORBIDDEN');
     }
     const current = await semantic.approved(domain);
@@ -95,12 +97,12 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
     const known = requestCatalog.domains;
     server.registerTool('list_contexts', {
       description: 'List the Contexts (business domains) this identity may query, with the approved semantic model revision, '
-        + 'row scopes and the scope values the identity may read. A Context with accessError cannot be queried.',
+        + 'row scopes and the scope values the identity may read (none when the Context has no row-level dimension). A Context with accessError cannot be queried.',
       inputSchema: {}, annotations: readOnly
     }, wrap('mcp.list_contexts', requestId, async () => {
       const contexts = [];
       for (const domain of known) {
-        if (!allowedScopes(grants, domain.id).length) continue;
+        if (!permitted(grants, domain.id, 'ask')) continue;
         let values = [];
         let accessError;
         try {
@@ -136,7 +138,7 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
         allowedScopeValues: scopeGrants(current.model, values), context: summary, ...context,
         rules: [
           'Send one SELECT statement. Qualify tables as "database"."table".',
-          'Every table with a row scope column must be filtered to allowed scope values, for example WHERE plant_id IN (\'EAST\').',
+          ...(current.model.scopes?.length ? ['Every table with a row scope column must be filtered to allowed scope values, for example WHERE plant_id IN (\'EAST\').'] : []),
           'Results are capped at 1000 rows. Aggregate in SQL instead of returning raw rows.',
           'Use metric expressions as given. Content with origin llm or scan is unconfirmed; prefer human content.'
         ] };
@@ -156,7 +158,7 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
 
     server.registerTool('execute_sql', {
       description: 'Run one read-only Athena SELECT over the approved tables of a Context. The server checks the '
-        + 'statement with Athena EXPLAIN, rejects tables outside the model and requires row-scope filters, then '
+        + 'statement with Athena EXPLAIN, rejects tables outside the model and requires filters on row scope columns, if any, then '
         + 'returns up to 1000 rows with the Athena query execution ID.',
       inputSchema: { contextId, sql: z.string().min(1).max(20000), revision: revision.optional() },
       annotations: readOnly

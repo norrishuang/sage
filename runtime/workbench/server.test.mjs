@@ -248,6 +248,8 @@ test('cross-domain and cross-factory scopes, spoofed headers and token claims ca
   error(await request('/v1/ask', { subject: 'planner-east', body: { question: '华东和华南各缺多少库存？' } }), 403, 'FORBIDDEN');
   error(await request(manifestPath, { subject: 'planner-south' }), 403, 'FORBIDDEN');
   error(await request('/v1/ask', { subject: 'unknown-user', body: { question: east } }), 403, 'FORBIDDEN');
+  error(await request('/v1/ask', { bearer, headers, body: { question: east, contextId: 'quality' } }), 403, 'FORBIDDEN');
+  assert.equal((await request('/v1/ask', { bearer, body: { question: '缺口是多少？', contextId: 'replenishment' } })).data.plant, 'EAST');
   const allowed = await request('/v1/ask', { bearer, headers, body: { question: east } });
   assert.equal(allowed.data.plant, 'EAST');
 });
@@ -1464,6 +1466,43 @@ test('semantic model routes enforce roles, bodies and independent review', async
   assert.equal(approved.data.approved.revision, revision);
   assert.equal(approved.data.approved.graphIri, null);
   assert.ok(traces.some(trace => trace.action === 'semantic.review' && trace.semantic?.revision === revision));
+
+  // Revisions, their comparison and a rollback through the normal review.
+  const as = subject => (path, body, method) => request(base + path, { subject, body, method });
+  const [editor, reviewer, planner] = ['editor-east', 'reviewer-east', 'planner-east'].map(as);
+  const next = structuredClone(model);
+  next.metrics[0].label = '新名称';
+  const changed = (await editor('/draft', { operationId: 'edit-2', expectedVersion: 1, model: next }, 'PUT')).data.draft.revision;
+  const list = await reviewer('/revisions');
+  assert.equal(list.data.contextId, 'replenishment');
+  assert.deepEqual(list.data.revisions.map(item => [item.revision, item.current]), [[changed, ['draft']], [revision, ['approved']]]);
+  const [, effective] = list.data.revisions;
+  assert.deepEqual([effective.source, effective.author.subject, effective.submittedBy.subject, effective.reviewedBy.subject, effective.decision,
+    effective.reason, effective.verification.status], ['edit', 'editor-east', 'editor-east', 'reviewer-east', 'approve', '口径已核对', 'skipped']);
+  const diff = await reviewer(`/diff?from=${revision}&to=${changed}`);
+  assert.equal(diff.status, 200);
+  assert.deepEqual(diff.data.changes, [{ kind: 'metrics', added: [], removed: [], changed: [{ id: model.metrics[0].id, label: '新名称',
+    fields: [{ field: 'label', before: model.metrics[0].label, after: '新名称' }] }] }]);
+  assert.equal((await reviewer('/diff?to=' + changed)).data.from, null);
+  assert.ok(traces.some(trace => trace.action === 'semantic.diff' && trace.semantic?.revision === changed));
+
+  error(await planner('/revisions'), 403, 'FORBIDDEN');
+  error(await planner(`/diff?from=${revision}&to=${changed}`), 403, 'FORBIDDEN');
+  error(await request(`${base}/diff?to=${changed}`), 401, 'UNAUTHENTICATED');
+  error(await reviewer('/diff?to=' + 'f'.repeat(64)), 404, 'NOT_FOUND');
+  for (const query of ['', '?', `?from=${revision}`, '?to=', '?to=abc', `?to=${changed.toUpperCase()}`, `?to=${changed}&to=${revision}`,
+    `?from=&to=${changed}`, `?to=${changed}&plant=EAST`, `?to=${changed}%0A`]) error(await reviewer('/diff' + query), 400, 'BAD_REQUEST');
+  // Every other route still refuses a query string.
+  for (const path of ['', '/revisions', '/revisions/' + revision]) error(await reviewer(`${path}?to=${changed}`), 400, 'BAD_REQUEST');
+  error(await editor(`/diff?to=${changed}`, { operationId: 'x' }), 400, 'BAD_REQUEST');
+
+  error(await reviewer('/draft/adopt', { operationId: 'back', expectedVersion: 2, revision }), 403, 'FORBIDDEN');
+  assert.equal((await editor('/draft/submit', { operationId: 'submit-2', expectedVersion: 2 })).status, 200);
+  assert.equal((await reviewer('/reviews', { operationId: 'review-2', revision: changed, decision: 'approve' })).status, 200);
+  assert.equal((await editor('/draft/adopt', { operationId: 'back', expectedVersion: 2, revision })).data.draft.via, 'adopt');
+  assert.equal((await reviewer('')).data.approved.revision, changed);
+  assert.equal((await editor('/draft/submit', { operationId: 'submit-3', expectedVersion: 3 })).status, 200);
+  assert.equal((await reviewer('/reviews', { operationId: 'review-3', revision, decision: 'approve' })).data.approved.revision, revision);
 });
 
 test('approved semantic models answer through AgentCore and MCP, and other domains keep the legacy flow', async t => {
@@ -1578,6 +1617,27 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   const offlineAsk = extra => offline.request('/v1/ask', { subject: 'planner-east', body: { question: '华东库存缺多少', ...extra } });
   assert.equal((await offlineAsk()).data.context.sqlProvider, 'verified-query');
   error(await offlineAsk({ useModel: true }), 403, 'FORBIDDEN');
+
+  // contextId fixes the Context whatever the question names, and never widens what the caller may ask.
+  const inside = (question, extra, subject) => ask(question, subject, { contextId: 'replenishment', useModel: false, ...extra });
+  const bound = await inside('缺多少件？');
+  assert.equal(bound.status, 200, JSON.stringify(bound.data));
+  assert.deepEqual([bound.data.contextId, bound.data.plant, bound.data.mode], ['replenishment', 'EAST', 'semantic']);
+  const followUp = await inside('质量检验涉及几种组件？', { conversationId: bound.data.conversationId });
+  assert.equal(followUp.data.contextId, 'replenishment');
+  error(await inside('华南缺多少件？'), 403, 'FORBIDDEN');
+  error(await inside('缺多少件？', {}, 'planner-south'), 403, 'FORBIDDEN');
+  error(await inside('缺多少件？', { contextId: 'unknown' }), 403, 'FORBIDDEN');
+  for (const contextId of ['', 'Bad', 7, null]) error(await inside('缺多少件？', { contextId }), 400, 'BAD_REQUEST');
+  const scopes = await inside('缺多少件？', {}, 'admin');
+  assert.equal(scopes.data.status, 'clarification_required');
+  assert.deepEqual(scopes.data.options.map(({ contextId, plant }) => [contextId, plant]), [['replenishment', 'EAST'], ['replenishment', 'SOUTH']]);
+  const chosen = await inside('华东', { conversationId: scopes.data.conversationId, optionId: scopes.data.options[0].optionId }, 'admin');
+  assert.equal(chosen.data.plant, 'EAST');
+  const { capabilities, contexts } = (await request('/v1/me', { subject: 'planner-east' })).data;
+  assert.deepEqual([capabilities.modelConfigured, capabilities.mcpEndpoint], [true, 'https://sage.test/mcp']);
+  assert.equal(contexts[0].description, null);
+  assert.equal((await offline.request('/v1/me', { subject: 'planner-east' })).data.capabilities.modelConfigured, false);
 
   approved = null;
   invocations.length = 0;

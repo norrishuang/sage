@@ -11,6 +11,8 @@ export function rememberPlants(plants) {
   for (const plant of plants ?? []) if (plant?.id && plant.name) plantNames.set(plant.id, plant.name);
 }
 const plants = ids => ids?.map(plantName).join('、');
+// The rows a grant covers. A Context without a row-level dimension has no values.
+export const grantScope = grant => grant.plants?.length ? plants(grant.plants) : '整个 Context';
 const outcome = value => ({ passed: '通过', failed: '未通过', approved: '已批准',
   changes_requested: '要求修改' })[value] ?? value;
 const toolName = kind => ({ cube: 'Cube', ontop: 'Ontop' })[kind] ?? kind;
@@ -105,7 +107,7 @@ const errors = {
   CONTEXT_EXISTS: ['Context 标识已存在', '请换一个 Context 标识。'],
   CONTEXT_STATIC: ['此 Context 由部署配置定义', '只能查看，不能在工作台修改。'],
   CONTEXT_ARCHIVED: ['此 Context 已归档', '已归档的 Context 不能再修改。'],
-  PLANT_EXISTS: ['范围值已存在', '此范围值已定义。请直接勾选已有的范围值。'],
+  PLANT_EXISTS: ['维度取值已存在', '此维度取值已定义。请直接勾选已有的取值。'],
   SOURCE_EXISTS: ['数据库已挂载', '此数据库已挂载到该 Context。'],
   SOURCE_ACCESS_REQUIRED: ['工作台尚无 Lake Formation 权限', '请 Lake Formation 管理员执行下列命令，然后重试。'],
   ACCESS_SYNC_FAILED: ['Lake Formation 权限同步未完成', '请按下列提示处理后重试。'],

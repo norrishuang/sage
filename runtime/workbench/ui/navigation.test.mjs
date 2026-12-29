@@ -91,26 +91,53 @@ test('the home page is the Context list, and a user without a Context can still 
   assert.ok(!requests.some(([, path]) => path.startsWith('/v1/admin/')));
 });
 
-test('a Context link preselects it in the Playground by filling in its name', async () => {
+test('a Context link preselects it in the Playground and fixes the Context of every question', async () => {
   const contexts = [planner[0], { ...domains[1], exampleQuestions: ['华东缺口是多少？'] }];
   const { main } = await start('ask', '/playground?context=ecommerce', path => path === '/v1/me' ? [200, me(advanced, contexts)]
     : path === '/v1/ask' ? [200, { status: 'clarification_required', conversationId: 'c', clarification: '请选择范围',
       options: [{ optionId: 'o', contextId: 'ecommerce', contextName: '电商', plant: 'NORTH', plantName: '华北区' }] }] : null);
   const input = main.all('textarea')[0];
   const submit = () => main.all('form')[0].fire('submit');
-  assert.equal(input.value, '电商：');
+  assert.equal(input.value, '');
+  assert.match(main.textContent, /问题只在「电商」中查询/);
   assert.equal(main.all('nav')[0].all('a').find(anchor => anchor.attributes['aria-current']).textContent, '电商');
   assert.doesNotMatch(main.textContent, /华东缺口是多少/);
   submit();
   assert.ok(!requests.some(([, path]) => path === '/v1/ask'));
   click(main.all('button').find(node => node.textContent === '本月销售额是多少？'));
-  assert.equal(input.value, '电商：本月销售额是多少？');
+  assert.equal(input.value, '本月销售额是多少？');
   submit();
   await until(() => main.textContent.includes('请补充问题范围'));
-  assert.deepEqual(requests.at(-1), ['POST', '/v1/ask', { question: '电商：本月销售额是多少？' }]);
+  assert.deepEqual(requests.at(-1), ['POST', '/v1/ask', { question: '本月销售额是多少？', contextId: 'ecommerce' }]);
   assert.ok(main.all('button').some(node => node.textContent === '电商 · 华北区'));
   const other = await start('ask-other', '/playground?context=other', onlyMe(advanced));
   assert.match(other.main.textContent, /当前身份无权访问/);
+});
+
+test('the ask tab answers within its Context and shows SQL, execution, SOP sections and revision', async () => {
+  const revision = 'abcdef012345' + '6'.repeat(52);
+  const reply = { mode: 'semantic', status: 'answered', answer: '本月 GMV 为 12 万元。', contextId: 'ecommerce', plant: 'NORTH', revision,
+    approvedAt: '2026-12-28T01:00:00.000Z', sql: 'SELECT SUM(gmv) FROM t', queryExecutionId: '30000000-0000-4000-8000-000000000001',
+    columns: [{ name: 'gmv', type: 'double' }], rows: [{ gmv: 12 }], truncated: false, model: null, conversationId: 'c',
+    evidence: { tables: ['mart.orders'], metrics: [], sections: [{ title: 'GMV 口径', sectionId: '2', sectionTitle: '统计范围' }] },
+    context: { protocol: 'mcp', revision, sqlProvider: 'verified-query', attempts: 1 } };
+  const { main } = await start('ask-tab', '/contexts/ecommerce/ask', path => path === '/v1/me' ? [200, me(advanced, [planner[0], domains[1]])]
+    : path === '/v1/ask' ? [200, reply] : null);
+  assert.deepEqual(main.all('h1').map(node => node.textContent), ['电商']);
+  assert.ok(main.all('button').some(node => node.textContent === '本月销售额是多少？'));
+  for (const question of ['本月 GMV 是多少？', '上个月呢？']) {
+    main.all('textarea')[0].value = question;
+    main.all('form')[0].fire('submit');
+    await until(() => main.textContent.includes(question) && main.attributes['aria-busy'] === 'false' && main.all('article').length);
+    await until(() => !main.all('textarea')[0].readOnly);
+  }
+  assert.deepEqual(requests.filter(([, path]) => path === '/v1/ask').map(([, , body]) => body),
+    [{ question: '本月 GMV 是多少？', contextId: 'ecommerce' }, { question: '上个月呢？', contextId: 'ecommerce', conversationId: 'c' }]);
+  const answer = main.all('article')[0];
+  for (const text of [reply.answer, reply.sql, reply.queryExecutionId, 'GMV 口径 · 2 · 统计范围', 'abcdef012345']) {
+    assert.ok(answer.textContent.includes(text), text);
+  }
+  assert.ok(answer.all('details').every(node => node.open));
 });
 
 test('archiving goes through the app, reloads the session and returns to the list', async () => {

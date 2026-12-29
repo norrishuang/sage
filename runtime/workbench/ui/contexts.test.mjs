@@ -36,13 +36,13 @@ function catalog(overrides = {}) {
   };
 }
 
-const capabilities = { mode: 'lightweight', legacyModules: false, catalogAdmin: true };
+const capabilities = { mode: 'lightweight', legacyModules: false, catalogAdmin: true, platformAdmin: true };
 const member = (role = 'admin', id = 'ecommerce', name = '电商') => ({ id, name, modules: ['playground', 'semantic'],
   grants: [{ role, plants: ['NORTH'] }], exampleQuestions: [] });
 
 // The admin and Context actions share one session here, so call.path is relative to /v1/.
 async function open(t, { route = { module: 'contexts' }, subject = 'admin', contexts = [], admin = true, data = catalog(), respond = () => null,
-  revision = null, settings = false } = {}) {
+  revision = null, settings = false, capabilities: extra = {} } = {}) {
   const session = await launch(t, { subject, base: '/v1/', respond: (call, calls) => {
     if (call.path.startsWith('admin/')) call.path = call.path.slice('admin/'.length);
     return respond(call, calls) ?? (call.path === 'catalog' && call.method === 'GET' ? [200, data] : null);
@@ -50,10 +50,10 @@ async function open(t, { route = { module: 'contexts' }, subject = 'admin', cont
   const scoped = prefix => ({ ...session.actions, read: path => session.actions.read(prefix + path),
     write: (path, body, method) => session.actions.write(prefix + path, body, method) });
   const identity = { issuer: 'idp', subject, roles: ['admin'], accessGroups: ['north-sales'], contexts,
-    capabilities: { ...capabilities, catalogAdmin: admin } };
+    capabilities: { ...capabilities, catalogAdmin: admin, platformAdmin: admin, ...extra } };
   const actionsFor = context => scoped('contexts/' + context.id + '/');
   const page = new Element('main');
-  const content = settings ? settingsPage(identity, scoped('admin/'), 'http://localhost')
+  const content = settings ? settingsPage(identity, scoped('admin/'))
     : route.id ? contextPage(route, identity, scoped('admin/'), actionsFor, { revision, pollMs: 20 })
       : contextListPage(identity, scoped('admin/'), actionsFor);
   page.append(...[await content].flat(Infinity).filter(Boolean));
@@ -77,7 +77,7 @@ test('Context routes and tabs are served, and the old browser routes are not fou
     return handled && status;
   };
   for (const path of ['/contexts', '/contexts/ecommerce/access', '/settings', '/playground', '/advanced/sources',
-    ...['contexts', 'context-sources', 'context-access', 'settings', 'parts', 'documents', 'writer'].map(name => '/sage-ui/' + name + '.mjs')]) {
+    ...['contexts', 'context-overview', 'context-releases', 'context-sources', 'context-access', 'settings', 'parts', 'documents', 'writer'].map(name => '/sage-ui/' + name + '.mjs')]) {
     assert.equal(serve(path), 200, path);
   }
   for (const path of ['/semantic', '/admin', '/admin/grants', '/sources', '/sources/stock', '/ontologies', '/metrics', '/validation', '/releases']) {
@@ -175,19 +175,24 @@ test('a Context is created with new scope values, a retry reuses the operation, 
   set('id', 'finance');
   set('aliases', '账务，总账\n账务');
   set('description', '总账与预算');
+  assert.equal(form.all(node => node.attributes['data-scope-details'] !== undefined)[0].hidden, true);
+  const dimension = named(form, 'scopeEnabled')[0];
+  dimension.checked = true;
+  dimension.fire('change');
+  assert.equal(form.all(node => node.attributes['data-scope-details'] !== undefined)[0].hidden, false);
   set('scopeLabel', '店铺');
   set('scopeId', 'store-id');
   await create();
-  assert.match(form.textContent, /授权维度标识须以小写字母开头/);
+  assert.match(form.textContent, /行级权限维度标识须以小写字母开头/);
   set('scopeId', 'storeId');
   await create();
-  assert.match(form.textContent, /请至少选择或新增一个范围值/);
+  assert.match(form.textContent, /请至少选择或新增一个维度取值/);
   named(form, 'plant')[1].checked = true;
   click(action(form, 'add-plant')[0]);
   set('newPlantId', 'NORTH');
   set('newPlantName', '北店');
   await create();
-  assert.match(form.textContent, /范围值 NORTH 已存在/);
+  assert.match(form.textContent, /维度取值 NORTH 已存在/);
   set('newPlantId', 'SH-01');
   set('newPlantAliases', '上海一店, 一店');
   assert.equal(writes().length, 0);
@@ -218,6 +223,7 @@ test('the detail page shows permitted tabs only and refuses the others', async t
   const planner = await openTab(t, 'overview', { subject: 'planner-east', admin: false, contexts: [member('planner')] });
   assert.deepEqual(tabs(planner.page), ['概览', '试问']);
   assert.equal(planner.calls.length, 0);
+  assert.doesNotMatch(planner.page.textContent, /修订状态|最近活动/);
   for (const tab of ['sources', 'model', 'access', 'settings']) {
     await assert.rejects(openTab(t, tab, { subject: 'planner-east', admin: false, contexts: [member('planner')] }), { code: 'FORBIDDEN' });
   }
@@ -233,7 +239,7 @@ test('the detail page shows permitted tabs only and refuses the others', async t
   assert.match(failing.page.textContent, /暂时无法读取业务数据/);
 });
 
-test('ontology, releases and ask tabs read the current model and link onwards with inert text', async t => {
+test('ontology and releases tabs read the current model and link onwards with inert text', async t => {
   const model = { sources: [{ id: 'orders', database: 'sales_mart', table: 'orders', columns: [] }],
     concepts: [{ id: 'Order', label: attack, source: 'orders', key: ['order_id'], origin: 'human' },
       { id: 'Store', label: '店铺', source: 'orders', key: ['store_id'], origin: 'llm' }],
@@ -242,7 +248,8 @@ test('ontology, releases and ask tabs read the current model and link onwards wi
     review: { revision: revisions.review, submittedBy: { subject: 'editor-east' }, submittedAt: at },
     history: [{ event: 'review.approve', revision: revisions.approved, actor: { subject: 'reviewer-east' }, at, reason: attack }] });
   const respond = call => call.path === 'contexts/ecommerce/semantic' ? [200, data]
-    : call.path === 'contexts/ecommerce/semantic/revisions/' + revisions.approved ? [200, { model }] : null;
+    : call.path === 'contexts/ecommerce/semantic/revisions/' + revisions.approved ? [200, { model }]
+      : call.path === 'contexts/ecommerce/semantic/revisions' ? [200, { revisions: [] }] : null;
   const options = { subject: 'reviewer-east', admin: false, contexts: [member('reviewer')], respond };
   const ontology = await openTab(t, 'ontology', options);
   assert.match(ontology.page.textContent, /已生效修订 cccccccccccc/);
@@ -250,16 +257,11 @@ test('ontology, releases and ask tabs read the current model and link onwards wi
   assert.equal(ontology.page.all(node => node.attributes['data-action']).length, 0);
   const releases = await openTab(t, 'releases', options);
   assert.match(releases.page.textContent, /待审核bbbbbbbbbbbbeditor-east/);
-  assert.match(releases.page.textContent, /批准 · cccccccccccc · reviewer-east/);
-  assert.ok(releases.page.textContent.includes('意见：' + attack));
-  assert.ok(releases.page.all('a').some(node => node.attributes.href === '/contexts/ecommerce/model?revision=' + revisions.approved));
   for (const { page } of [ontology, releases]) assert.equal(page.all(node => ['img', 'script'].includes(node.tag)).length, 0);
   const none = await openTab(t, 'ontology', { ...options, respond: () => [200, semantic()] });
   assert.match(none.page.textContent, /尚无本体内容/);
   const missing = await openTab(t, 'releases', { ...options, respond: () => [501, { error: { code: 'NOT_IMPLEMENTED' } }] });
   assert.match(missing.page.textContent, /语义模型尚未接入/);
-  const ask = await openTab(t, 'ask', { admin: false, contexts: [member('planner')] });
-  assert.ok(ask.page.all('a').some(node => node.attributes.href === '/playground?context=ecommerce'));
 });
 
 test('settings keep the scope, show validation details and offer a reload on a version conflict', async t => {
@@ -318,7 +320,7 @@ test('the scope is edited under access control without touching the settings or 
   assert.deepEqual(writes()[0].body.context, { name: '电商', aliases: ['订单', 'GMV'], description: '线上订单与 GMV',
     scope: { id: 'region', label: '区域' }, plants: ['NORTH'] });
   assert.equal(writes()[0].method, 'PUT');
-  assert.deepEqual(events, [['refresh', '已保存「电商」的授权维度。']]);
+  assert.deepEqual(events, [['refresh', '已保存「电商」的行级权限维度。']]);
 });
 
 test('static and archived Contexts are read-only in every administration tab', async t => {
@@ -343,9 +345,10 @@ test('static and archived Contexts are read-only in every administration tab', a
 test('system settings show identity and deployment to everyone, and groups and history to catalog administrators', async t => {
   const data = catalog();
   data.history.push({ event: attack, contextId: 'ecommerce', database: attack, actor: { subject: attack }, at });
-  const { page } = await open(t, { settings: true, data, contexts: [member()] });
+  const { page } = await open(t, { settings: true, data, contexts: [member()],
+    capabilities: { modelConfigured: true, mcpEndpoint: 'https://sage.test/mcp' } });
   assert.match(page.textContent, /轻量 lightweight/);
-  assert.match(page.textContent, /http:\/\/localhost\/mcp/);
+  assert.match(page.textContent, /模型已配置.*MCP 端点https:\/\/sage\.test\/mcp/);
   assert.match(page.all(node => node.attributes['data-group'] === 'north-sales')[0].textContent, /sales-north/);
   const items = page.all(node => node.attributes['data-history'] !== undefined)[0].all('li').map(node => node.textContent);
   assert.equal(items.length, 3);
@@ -354,6 +357,8 @@ test('system settings show identity and deployment to everyone, and groups and h
   assert.equal(page.all(node => ['img', 'script'].includes(node.tag)).length, 0);
   const planner = await open(t, { settings: true, subject: 'planner-east', admin: false, contexts: [member('planner')] });
   assert.match(planner.page.textContent, /planner-east/);
+  const bare = await open(t, { settings: true, admin: false, contexts: [], capabilities: { mode: 'lightweight', modelConfigured: false, mcpEndpoint: null } });
+  assert.match(bare.page.textContent, /模型未配置MCP 端点未启用/);
   assert.doesNotMatch(planner.page.textContent, /变更记录\S*挂载|sales-north/);
   assert.equal(planner.calls.length, 0);
 });
@@ -402,11 +407,17 @@ test('the Glue browser shows access, tables and scope columns, and attach report
   assert.match(tableRow('ledger_tmp'), /已注册纳入/);
   assert.match(tableRow('budget'), /未知纳入/);
   assert.match(form.textContent, /纳入 3 \/ 3 张表/);
-  // budget has no region_code and ledger_tmp has no amount, so no column is common to all three.
-  assert.deepEqual(options(), ['']);
+  // Every column is offered. The tables without the chosen one are named, because grants do not limit their rows.
+  const unscoped = () => form.all(node => node.attributes['data-notice'] === 'unscoped-tables')[0]?.textContent ?? '';
+  assert.deepEqual(options(), ['', 'region_code', 'amount']);
+  assert.match(unscoped(), /尚未指定权限列.*ledger、ledger_tmp、budget/);
+  named(form, 'scopeColumn')[0].value = 'region_code';
+  named(form, 'scopeColumn')[0].fire('change');
+  assert.match(unscoped(), /以下表没有权限列 region_code，获得授权的人可以读取它们的全部行：budget。/);
   named(form, 'include')[0].value = 'ledger*';
   named(form, 'include')[0].fire('input');
-  assert.deepEqual(options(), ['', 'region_code']);
+  assert.equal(unscoped(), '');
+  assert.deepEqual(options(), ['', 'region_code', 'amount']);
   named(form, 'exclude')[0].value = '*_tmp';
   named(form, 'exclude')[0].fire('input');
   assert.deepEqual(options(), ['', 'region_code', 'amount']);
@@ -634,4 +645,93 @@ test('a database the Workbench cannot list yet is attached by name and returns t
   assert.deepEqual(bodies[0].source, { database: 'hidden_db', scopeColumn: 'region_code' });
   await until(() => events.length);
   assert.match(events.at(-1)[1], /已把 hidden_db 挂载到「电商」。需要 Lake Formation 管理员授权/);
+});
+
+const openContext = () => {
+  const data = catalog();
+  Object.assign(data.contexts[1], { scope: null, plants: [], sources: [{ database: 'sales_mart', access: 'ready' }],
+    grants: [{ principal: { type: 'group', id: 'north-sales' }, role: 'planner', plants: [] }] });
+  return data;
+};
+
+test('a Context without a row-level dimension is created, granted and attached without values or a permission column', async t => {
+  const created = await open(t, { respond: call => call.path === 'contexts' && call.method === 'POST' ? [200, { version: 4 }] : null });
+  click(action(created.page, 'new-context')[0]);
+  const form = created.page.all(node => node.attributes['data-form'] === 'create-context')[0];
+  assert.match(form.textContent, /行级权限维度决定同一 Context 中谁能看到哪些数据行/);
+  named(form, 'id')[0].value = 'finance';
+  named(form, 'name')[0].value = '财务';
+  await click(action(form, 'create-context')[0]);
+  const { context, plants } = created.writes()[0].body;
+  assert.deepEqual([context.scope, context.plants, plants], [null, [], undefined]);
+
+  const access = await openTab(t, 'access', { data: openContext(), respond: call =>
+    call.path === 'contexts/ecommerce/grants' ? [200, { version: 4, access: null }] : null });
+  assert.match(access.page.textContent, /每条授权都覆盖整个 Context/);
+  assert.equal(named(access.page, 'grantPlant').length, 0);
+  await click(action(access.page, 'save-grants')[0]);
+  assert.deepEqual(access.writes()[0].body.grants, [{ principal: { type: 'group', id: 'north-sales' }, role: 'planner', plants: [] }]);
+
+  const sources = await openTab(t, 'sources', { data: openContext(), respond: call =>
+    call.path === 'glue/databases' ? [200, glue] : call.path === 'glue/databases/finance_db/tables' ? [200, tables]
+      : call.path === 'contexts/ecommerce/sources' ? [200, { source: { database: 'finance_db', access: 'ready' } }] : null });
+  await until(() => sources.page.textContent.includes('finance_db'));
+  await click(action(sources.page.all(node => node.attributes['data-database'] === 'finance_db')[0], 'open-database')[0]);
+  await until(() => action(sources.page, 'attach-source').length);
+  assert.equal(named(sources.page, 'scopeColumn').length, 0);
+  assert.equal(sources.page.all(node => node.attributes['data-notice'] === 'unscoped-tables').length, 0);
+  await click(action(sources.page, 'attach-source')[0]);
+  assert.deepEqual(sources.writes()[0].body.source, { database: 'finance_db' });
+});
+
+test('turning the dimension on or off explains the effect before it is saved', async t => {
+  const respond = call => call.path === 'contexts/ecommerce' ? [200, { version: 4, access: null }] : null;
+  const scoped = await openTab(t, 'access', { respond });
+  named(scoped.page, 'scopeEnabled')[0].checked = false;
+  await click(action(scoped.page, 'save-scope')[0]);
+  assert.equal(scoped.writes().length, 0);
+  assert.match(scoped.page.textContent, /只覆盖部分取值的授权会被删除/);
+  await click(action(scoped.page, 'save-anyway')[0]);
+  assert.deepEqual([scoped.writes()[0].body.context.scope, scoped.writes()[0].body.context.plants], [null, []]);
+
+  const whole = await openTab(t, 'access', { data: openContext(), respond });
+  named(whole.page, 'scopeEnabled')[0].checked = true;
+  named(whole.page, 'scopeLabel')[0].value = '区域';
+  named(whole.page, 'scopeId')[0].value = 'region';
+  named(whole.page, 'plant')[1].checked = true;
+  await click(action(whole.page, 'save-scope')[0]);
+  assert.match(whole.page.textContent, /授权中的维度取值不会限定数据行/);
+  await click(action(whole.page, 'save-anyway')[0]);
+  assert.deepEqual(whole.writes()[0].body.context.plants, ['NORTH']);
+});
+
+const failedSync = { syncedAt: at, created: 1, updated: 0, deleted: 0, granted: 2, revoked: 0,
+  errors: [{ operation: 'revoke', entry: 'north-sales SELECT ' + attack, error: 'AccessDeniedException' }] };
+
+test('access control shows the Lake Formation sync, marks failures as not effective and retries them', async t => {
+  const data = catalog();
+  data.contexts[1].accessSync = failedSync;
+  const { page, events, writes } = await openTab(t, 'access', { data, respond: call =>
+    call.path === 'contexts/ecommerce/access/sync' ? [200, { version: 3, access: { ...failedSync, errors: [] } }]
+      : call.path === 'contexts/ecommerce/grants' ? [200, { version: 4, access: failedSync }] : null });
+  const failures = page.all(node => node.attributes['data-sync-errors'] !== undefined)[0];
+  assert.equal(failures.textContent, '未生效 撤销权限 north-sales SELECT ' + attack + ' AccessDeniedException');
+  assert.equal(page.all(node => ['img', 'script'].includes(node.tag)).length, 0);
+  assert.equal(action(page, 'sync-access')[0].textContent, '重试');
+  await click(action(page, 'save-grants')[0]);
+  await click(action(page, 'sync-access')[0]);
+  assert.deepEqual(events, [['refresh', '已保存「电商」的授权。Lake Formation 同步有 1 项未生效，请查看并重试。'],
+    ['refresh', 'Lake Formation 权限已同步。']]);
+  assert.deepEqual([writes()[1].method, Object.keys(writes()[1].body)], ['POST', ['operationId']]);
+
+  // An archive whose revocation failed leads to the retry, which stays available on the archived Context.
+  data.contexts[2].accessSync = failedSync;
+  const archived = await openTab(t, 'access', { id: 'legacy-shop', data });
+  assert.deepEqual(archived.page.all(node => node.attributes['data-action']).map(node => node.textContent), ['重试']);
+  const settings = await openTab(t, 'settings', { data, respond: call =>
+    call.path === 'contexts/ecommerce/archive' ? [200, { version: 4, access: failedSync }] : null });
+  click(action(settings.page, 'archive-context')[0]);
+  await click(action(settings.page, 'confirm-archive')[0]);
+  assert.deepEqual(settings.events[0].slice(0, 2), ['open', '/contexts/ecommerce/access']);
+  assert.match(settings.events[0][2], /1 项未生效/);
 });

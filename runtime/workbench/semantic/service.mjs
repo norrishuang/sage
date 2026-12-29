@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createS3Store } from '../sources/aws.mjs';
 import { fail, SageError } from '../errors.mjs';
 import { checkSemanticModel } from './model.mjs';
+import { diffModels, listRevisions } from './revisions.mjs';
 
 const operationPattern = /^[a-zA-Z0-9._-]{1,128}$/;
 const revisionPattern = /^[a-f0-9]{64}$/;
@@ -125,6 +126,26 @@ export function overlayHuman(fresh, current) {
   return checkSemanticModel(model).length ? fresh : model;
 }
 
+// The catalog decides the row-level dimension of a managed Context, so a scan drops the one an earlier draft had.
+// Column bindings that people edited stay while their dimension exists.
+export function alignScopes(model, fresh) {
+  const ids = new Set((fresh.scopes ?? []).map(({ id }) => id));
+  const bound = new Map(fresh.sources.map(source => [source.database + '.' + source.table, source.rowScopes]));
+  const { scopes, ...rest } = model;
+  return { ...rest, ...(ids.size ? { scopes: fresh.scopes } : {}), sources: model.sources.map(({ rowScopes = {}, ...source }) => {
+    const kept = Object.entries(rowScopes).filter(([id]) => ids.has(id));
+    const columns = kept.length ? Object.fromEntries(kept) : bound.get(source.database + '.' + source.table);
+    return { ...source, ...(columns ? { rowScopes: columns } : {}) };
+  }) };
+}
+
+const hasDimension = domain => !domain.managed || domain.plants.length > 0;
+function checkDimension(domain, model) {
+  if (hasDimension(domain) || (!model.scopes?.length && !model.sources?.some(source => Object.keys(source?.rowScopes ?? {}).length))) return;
+  throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'),
+    { details: ['/scopes and rowScopes must be absent: the Context has no row-level dimension'] });
+}
+
 const initialState = () => ({ sequence: 0, version: 0, draft: null, review: null, approved: null,
   scans: [], history: [], operations: {} });
 
@@ -139,9 +160,11 @@ export function configureSemantic(env, catalog, dependencies = {}) {
   const store = dependencies.store ?? createS3Store({ bucket, prefix: 'semantic', initialState });
   // lookup resolves domains that are not in the static catalog (managed domains) with their semantic configuration.
   // documents returns the current governed documents of a domain; accessGroups the access groups with their effective
-  // grants for Lake Formation sync.
+  // grants for Lake Formation sync; contexts the IDs of every Context whose approved model can share tables with
+  // another; recordAccess keeps the outcome of the sync that an approval ran.
   const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri, verifyQuery, syncAccess,
-    lookup, documents: currentDocuments, accessGroups,
+    lookup, documents: currentDocuments, accessGroups, recordAccess,
+    contexts = async () => catalog.domains.map(({ id }) => id),
     now = () => new Date(), schedule = task => { task().catch(() => {}); } } = dependencies;
 
   const read = async domainId => (await store.load(domainScope(domainId))).state;
@@ -248,7 +271,8 @@ export function configureSemantic(env, catalog, dependencies = {}) {
         sources: bindSourceScopes(sources, config), scopes: config.scopes ?? []
       });
       if (registered.length) fresh.documents = registered;
-      const draft = overlayHuman(fresh, current);
+      const overlaid = overlayHuman(fresh, current);
+      const draft = domain.managed ? alignScopes(overlaid, fresh) : overlaid;
       if (registered.length) draft.documents = registered;
       let model = draft;
       let induction = null;
@@ -270,7 +294,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
 
   // Compiles every verified query with Athena before a reviewer can approve the revision.
   async function verifyQueries(domainId, revision) {
-    if (!verifyQuery) return;
+    if (!verifyQuery) return { status: 'skipped' };
     const model = await getModel(domainId, revision);
     const errors = [];
     for (const query of model.verifiedQueries ?? []) {
@@ -282,16 +306,56 @@ export function configureSemantic(env, catalog, dependencies = {}) {
           + (error?.tables ? ' ' + error.tables.join(', ') : ''));
       }
     }
-    if (errors.length) throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'), { details: errors });
+    return { status: errors.length ? 'failed' : 'passed', queries: model.verifiedQueries?.length ?? 0,
+      checkedAt: now().toISOString(), ...(errors.length ? { errors } : {}) };
+  }
+
+  // Brings Lake Formation in line with one revision, by default the approved one. Grants or the approved revision can
+  // change while a sync runs, and the slower sync would leave its older result, so it then runs again.
+  async function syncLakeFormation(domainId, target) {
+    const started = Date.now();
+    const inputs = async () => ({ groups: accessGroups ? await accessGroups() : undefined,
+      approved: (await read(domainId)).approved?.revision });
+    const total = { created: [], updated: [], deleted: [], granted: [], revoked: [], unchanged: [], errors: [] };
+    let current = await inputs();
+    for (let attempt = 1; ; attempt++) {
+      const revision = target ?? current.approved;
+      if (!revision) return null;
+      const model = await getModel(domainId, revision);
+      const previous = current.approved && current.approved !== revision ? await getModel(domainId, current.approved) : null;
+      // An unreadable model of another Context stops the sync: without it, shared tables would lose its permissions.
+      const others = (await Promise.all((await contexts()).filter(id => id !== domainId).map(async id => {
+        const { approved } = await read(id);
+        return approved ? getModel(id, approved.revision) : null;
+      }))).filter(Boolean);
+      const report = await syncAccess(model, previous, { ...(current.groups ? { groups: current.groups } : {}),
+        ...(others.length ? { others } : {}) });
+      for (const key of Object.keys(total)) if (key !== 'errors') total[key].push(...report[key]);
+      total.errors = report.errors;
+      const latest = await inputs();
+      if (canonicalJson(latest) === canonicalJson(current)) return total;
+      if (attempt === 3 || Date.now() - started > 20_000) {
+        total.errors = [...report.errors, { operation: 'sync', entry: domainId, error: 'ACCESS_CHANGED' }];
+        return total;
+      }
+      current = latest;
+    }
+  }
+  const accessCounts = report => ({ syncedAt: now().toISOString(), ...Object.fromEntries(['created', 'updated', 'deleted', 'granted',
+    'revoked', 'unchanged'].map(key => [key, report[key].length])) });
+
+  // Applies the current grants of a Context, archived ones included, to the tables of its approved revision.
+  async function syncContextAccess(domainId) {
+    const report = syncAccess ? await syncLakeFormation(domainId) : null;
+    if (!report) return null;
+    const { unchanged, ...counts } = accessCounts(report);
+    return { ...counts, errors: report.errors.slice(0, 100) };
   }
 
   async function applyAccessSync(domainId, revision) {
-    const model = await getModel(domainId, revision);
-    const { approved } = await read(domainId);
-    const previous = approved && approved.revision !== revision ? await getModel(domainId, approved.revision) : null;
     let report;
     try {
-      report = await syncAccess(model, previous, accessGroups ? { groups: await accessGroups() } : undefined);
+      report = await syncLakeFormation(domainId, revision);
     } catch (error) {
       throw Object.assign(new SageError('ACCESS_SYNC_FAILED'),
         { details: [error instanceof SageError ? error.code : 'ACCESS_SYNC_FAILED'] });
@@ -300,9 +364,11 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       throw Object.assign(new SageError('ACCESS_SYNC_FAILED'),
         { details: report.errors.slice(0, 50).map(({ operation, entry, error }) => `${operation} ${entry}: ${error}`) });
     }
-    const count = key => report[key].length;
-    return { syncedAt: now().toISOString(), created: count('created'), updated: count('updated'), deleted: count('deleted'),
-      granted: count('granted'), revoked: count('revoked'), unchanged: count('unchanged') };
+    const access = accessCounts(report);
+    const { unchanged, ...counts } = access;
+    // The approval stands without this copy for the access page.
+    await recordAccess?.(domainId, { ...counts, errors: [] })?.catch(() => {});
+    return access;
   }
 
   async function approveGraph(domainId, revision) {
@@ -314,15 +380,50 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     return iri;
   }
 
-  // Everything a revision must pass before agents can use it.
-  async function prepareApproval(domainId, revision) {
-    await verifyQueries(domainId, revision);
+  // Everything a revision must pass before agents can use it. checks collects the results, also when one of them fails.
+  async function prepareApproval(domainId, revision, checks = {}) {
+    checks.verification = await verifyQueries(domainId, revision);
+    if (checks.verification.errors) {
+      throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'), { details: checks.verification.errors });
+    }
     // Lake Formation must enforce the new revision's tables and scopes before agents can use it.
-    const access = syncAccess ? await applyAccessSync(domainId, revision) : null;
-    return { access, graph: await approveGraph(domainId, revision) };
+    if (syncAccess) {
+      try {
+        checks.access = await applyAccessSync(domainId, revision);
+      } catch (error) {
+        checks.access = { status: 'failed', errorCode: error instanceof SageError ? error.code : 'ACCESS_SYNC_FAILED',
+          ...(error.details ? { errors: error.details } : {}) };
+        throw error;
+      }
+    }
+    checks.graph = await approveGraph(domainId, revision);
+    return checks;
   }
-  const approval = (revision, actor, at, { access, graph }) => ({ revision, approvedBy: actor, approvedAt: at, graphIri: graph,
-    ...(access ? { access } : {}) });
+  const approval = (revision, actor, at, { verification, access, graph }) => ({ revision, approvedBy: actor, approvedAt: at,
+    graphIri: graph, verification, ...(access ? { access } : {}) });
+  // The check results kept with a history event. Long error lists stay in the response of the failed approval only.
+  const recorded = ({ verification, access }) => {
+    const short = result => result?.errors
+      ? { ...result, errors: result.errors.slice(0, 10).map(text => String(text).slice(0, 500)) } : result;
+    return { ...(verification ? { verification: short(verification) } : {}), ...(access ? { access: short(access) } : {}) };
+  };
+
+  // An approval that fails its checks leaves the submission pending. Its result is kept for the revision list.
+  async function approvalChecks(domainId, revision, actor) {
+    const checks = {};
+    try {
+      return await prepareApproval(domainId, revision, checks);
+    } catch (error) {
+      if (checks.verification?.errors || checks.access?.errorCode) {
+        await update(domainId, state => {
+          if (state.review?.revision !== revision) return undefined;
+          state.history.push({ event: 'review.failed', revision, actor, at: now().toISOString(), ...recorded(checks) });
+          return state;
+        }).catch(() => {});
+      }
+      throw error;
+    }
+  }
 
   // Approves the first revision of a domain without a reviewer. An approved revision is never replaced.
   async function bootstrap({ domainId, model, actor, event }) {
@@ -337,7 +438,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       if (!installed) return undefined;
       const at = now().toISOString();
       state.approved = approval(revision, actor, at, prepared);
-      state.history.push({ event, revision, actor, at });
+      state.history.push({ event, revision, actor, at, ...recorded(prepared) });
       return state;
     });
     return { installed, approved: state.approved };
@@ -347,10 +448,18 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     async 'semantic.state'({ domainId, config }) {
       const state = await read(domainId);
       return { configured: Boolean(config), databases: config?.databases ?? [],
-        sources: (config?.sources ?? []).map(({ access, ...source }) => source), ...view(state) };
+        // access: whether the Workbench role can read a managed source, as the last check recorded it.
+        sources: config?.sources ?? [], ...view(state) };
     },
     async 'semantic.revision'({ domainId, resourceId }) {
       return { revision: resourceId, model: await getModel(domainId, resourceId) };
+    },
+    async 'semantic.revisions'({ domainId }) {
+      return { revisions: listRevisions(await read(domainId)) };
+    },
+    async 'semantic.diff'({ domainId, query: { from, to } }) {
+      const [before, after] = await Promise.all([from ? getModel(domainId, from) : null, getModel(domainId, to)]);
+      return { from: from ?? null, to, changes: diffModels(before, after) };
     },
     async 'semantic.scan.detail'({ domainId, resourceId }) {
       const scan = view(await read(domainId)).scans.find(item => item.id === resourceId);
@@ -395,8 +504,9 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       }
       return result;
     },
-    async 'semantic.draft'({ domainId, actor, payload }) {
+    async 'semantic.draft'({ domainId, domain, actor, payload }) {
       if (!payload.model || typeof payload.model !== 'object') fail('BAD_REQUEST');
+      if (Array.isArray(payload.model.sources)) checkDimension(domain, payload.model);
       const revision = await putModel(domainId, payload.model);
       return setDraft(domainId, actor, payload, revision, 'edit');
     },
@@ -404,7 +514,11 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       await getModel(domainId, payload.revision);
       return setDraft(domainId, actor, payload, payload.revision, 'adopt');
     },
-    async 'semantic.submit'({ domainId, actor, payload }) {
+    async 'semantic.submit'({ domainId, domain, actor, payload }) {
+      if (!hasDimension(domain)) {
+        const { draft } = await read(domainId);
+        if (draft) checkDimension(domain, await getModel(domainId, draft.revision));
+      }
       return update(domainId, state => {
         const previous = replay(state, payload.operationId, canonicalJson({ expectedVersion: payload.expectedVersion }));
         if (previous) return previous;
@@ -433,13 +547,14 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       };
       const first = check(await read(domainId));
       if (first.previous) return first.previous;
-      const prepared = decision === 'approve' ? await prepareApproval(domainId, revision) : null;
+      const prepared = decision === 'approve' ? await approvalChecks(domainId, revision, actor) : null;
       return update(domainId, state => {
         const { previous } = check(state);
         if (previous) return previous;
         const at = now().toISOString();
         if (decision === 'approve') state.approved = approval(revision, actor, at, prepared);
-        state.history.push({ event: 'review.' + decision, revision, actor, at, ...(reason ? { reason } : {}) });
+        state.history.push({ event: 'review.' + decision, revision, actor, at, ...(reason ? { reason } : {}),
+          ...(prepared ? recorded(prepared) : {}) });
         state.review = null;
         const result = { decision, revision, approved: state.approved };
         state.operations[payload.operationId] = { fingerprint, result };
@@ -471,6 +586,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     domains: () => Object.keys(domains),
     config: domainId => domains[domainId],
     getModel,
+    syncAccess: syncContextAccess,
     bootstrap,
     approved: async domainId => {
       const { approved } = await read(domainId);

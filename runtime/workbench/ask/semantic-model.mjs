@@ -44,7 +44,8 @@ const sqlSystem = [
   '10. When previous is present, it describes the last answered turn of this conversation: its questions, oldest first, its SQL '
     + 'and the number of rows shown. Use it only when the question continues that turn, for example with another scope value, '
     + 'period or breakdown, and adapt its SQL then. Replace its scope values with requiredScopeValues. Otherwise ignore it.',
-  '11. When the question asks for a scope value outside requiredScopeValues, return null for sql and explain it.',
+  '11. When the question asks for a value of a scope in requiredScopeValues that is not listed there, return null for sql and '
+    + 'explain it. When requiredScopeValues is empty, the data has no scope restriction.',
   untrusted
 ].join('\n');
 

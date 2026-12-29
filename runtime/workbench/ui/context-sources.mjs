@@ -17,7 +17,7 @@ const accessHelp = {
 // Instructions come back from attach and check. Keep them for this page session so they survive a reload of the catalog.
 const instructionCache = new Map();
 
-const accessBadge = value => {
+export const accessBadge = value => {
   const [label, tone] = access[value] ?? [value ?? '未检查', 'warning'];
   return badge(label, 'access-' + tone);
 };
@@ -48,6 +48,10 @@ function instructionBlock(lines) {
     }, 'copy-instructions'), copied));
 }
 
+const scopeFact = (domain, source) => domain.scope ? [['权限列（' + domain.scope.label + '）', code(source.scopeColumn) ?? '未指定']] : [];
+const unscopedText = (domain, column, names) => (column ? '以下表没有权限列 ' + column : '尚未指定权限列，以下表不按' + domain.scope.label + '限定') +
+  '，获得授权的人可以读取它们的全部行：' + names.slice(0, 20).join('、') + (names.length > 20 ? ' 等 ' + names.length + ' 张表' : '') + '。';
+
 function sourceItem(catalog, domain, source, actions) {
   const control = writer(actions);
   const key = cacheKey(domain, source.database);
@@ -62,7 +66,9 @@ function sourceItem(catalog, domain, source, actions) {
   return el('article', { class: 'semantic-item', 'data-source': source.database },
     el('div', { class: 'panel-title' }, el('strong', {}, source.database), accessBadge(source.access)),
     facts([['包含的表', joined(source.include) ?? '全部'], ['排除的表', joined(source.exclude) ?? '无'],
-      ['范围列', code(source.scopeColumn) ?? '不按范围过滤'], ['挂载人', actor(source.addedBy)], ['挂载时间', timestamp(source.addedAt)]]),
+      ...scopeFact(domain, source), ['挂载人', actor(source.addedBy)], ['挂载时间', timestamp(source.addedAt)]]),
+    source.unscopedTables?.length > 0 && el('p', { class: 'semantic-pending', 'data-notice': 'unscoped-tables' },
+      unscopedText(domain, source.scopeColumn, source.unscopedTables)),
     source.access !== 'ready' && muted(accessHelp[source.access] ?? '尚未确认工作台能否读取此数据库。请重新检查。'),
     source.access !== 'ready' && instructions?.length > 0 && instructionBlock(instructions),
     // A check records the current Lake Formation state whatever the catalog version, so it carries no expected version.
@@ -85,7 +91,8 @@ function tablesView(catalog, domain, database, data, actions) {
   const tables = data.tables ?? [];
   const include = el('input', { type: 'text', name: 'include', placeholder: '例如 orders*, dim_*', spellcheck: 'false', oninput: update });
   const exclude = el('input', { type: 'text', name: 'exclude', placeholder: '例如 *_tmp', spellcheck: 'false', oninput: update });
-  const scope = el('select', { name: 'scopeColumn' });
+  const scope = el('select', { name: 'scopeColumn', onchange: warnUnscoped });
+  const unscoped = el('div', { role: 'status' });
   const list = el('div');
   const summary = el('p', { class: 'muted', role: 'status' });
 
@@ -110,13 +117,23 @@ function tablesView(catalog, domain, database, data, actions) {
       : muted('此数据库中没有表。'));
     summary.textContent = selected ? '筛选后纳入 ' + selected.length + ' / ' + tables.length + ' 张表。'
       : '表名筛选只能包含小写字母、数字、下划线和 *，每项最多 50 个。';
-    // Scope filters apply to every attached table, so offer only the columns all of them have.
+    if (!domain.scope) return;
+    // Columns that most of the tables have come first.
     const previous = scope.value;
-    const common = selected?.length ? selected.slice(1).reduce((columns, item) =>
-      columns.filter(column => item.columns?.some(other => other.name === column.name)), selected[0].columns ?? []) : [];
-    scope.replaceChildren(el('option', { value: '' }, '不按范围过滤'),
-      ...common.map(column => el('option', { value: column.name }, column.name + ' · ' + column.type)));
-    scope.value = common.some(column => column.name === previous) ? previous : '';
+    const columns = new Map();
+    for (const { columns: own = [] } of selected ?? []) {
+      for (const { name, type } of own) columns.set(name, { name, type, count: (columns.get(name)?.count ?? 0) + 1 });
+    }
+    scope.replaceChildren(el('option', { value: '' }, '请选择'), ...[...columns.values()].sort((a, b) => b.count - a.count)
+      .map(({ name, type, count }) => el('option', { value: name }, name + ' · ' + type + ' · ' + count + '/' + selected.length + ' 张表')));
+    scope.value = columns.has(previous) ? previous : '';
+    warnUnscoped();
+  }
+
+  function warnUnscoped() {
+    const names = (matched() ?? []).filter(item => !item.columns?.some(column => column.name === scope.value)).map(item => item.name);
+    unscoped.replaceChildren(...(names.length ? [el('p', { class: 'semantic-pending', 'data-notice': 'unscoped-tables' },
+      unscopedText(domain, scope.value, names))] : []));
   }
 
   function submit() {
@@ -127,7 +144,7 @@ function tablesView(catalog, domain, database, data, actions) {
     const excluded = globs(exclude);
     return control.send(contextApi(domain, '/sources'), { expectedVersion: catalog.version, source: { database,
       ...(included.length ? { include: included } : {}), ...(excluded.length ? { exclude: excluded } : {}),
-      ...(scope.value ? { scopeColumn: scope.value } : {}) } }, {
+      ...(domain.scope && scope.value ? { scopeColumn: scope.value } : {}) } }, {
       pending: '正在挂载并检查 Lake Formation 权限…', conflict: conflictNote,
       onSuccess: result => {
         const source = result.source ?? result;
@@ -146,8 +163,9 @@ function tablesView(catalog, domain, database, data, actions) {
     return submit();
   } }, el('h3', {}, database), list, summary,
   el('div', { class: 'source-fields' }, field('仅包含的表（可选，支持 *）', include), field('排除的表（可选，支持 *）', exclude),
-    field('范围列' + (domain.scope?.label ? '（' + domain.scope.label + '）' : '') + '（可选）', scope)),
-  muted('范围列的值须为此 Context 的范围值标识，授权按它过滤数据行。'),
+    domain.scope && field('权限列（' + domain.scope.label + '）', scope)),
+  domain.scope ? [muted('权限列保存每行数据所属的' + domain.scope.label + '，列中的值须为此 Context 的维度取值标识。授权、SQL 检查和 Lake Formation 行过滤器都按它限定数据行。'), unscoped]
+    : muted('此 Context 没有行级权限维度，获得授权的人可以读取纳入的全部行。'),
   el('div', { class: 'form-actions' }, control.status, control.button('挂载到「' + domain.name + '」', submit, 'attach-source', 'primary')),
   control.feedback);
 }
@@ -199,12 +217,12 @@ function glueBrowser(catalog, domain, actions) {
 function attachByName(catalog, domain, actions) {
   const control = writer(actions);
   const name = el('input', { type: 'text', name: 'databaseName', placeholder: 'Glue 数据库名，例如 sales_mart', spellcheck: 'false' });
-  const scope = el('input', { type: 'text', name: 'scopeColumn', placeholder: '范围列（可选），例如 region_code', spellcheck: 'false' });
+  const scope = el('input', { type: 'text', name: 'scopeColumn', placeholder: '权限列，例如 region_code', spellcheck: 'false' });
   const submit = () => {
     const database = name.value.trim();
-    const column = scope.value.trim();
+    const column = domain.scope ? scope.value.trim() : '';
     if (!/^[a-z_][a-z0-9_]{0,127}$/.test(database)) return control.warn('数据库名只能包含小写字母、数字和下划线。');
-    if (column && !/^[a-z_][a-z0-9_]{0,127}$/.test(column)) return control.warn('范围列名只能包含小写字母、数字和下划线。');
+    if (column && !/^[a-z_][a-z0-9_]{0,127}$/.test(column)) return control.warn('权限列名只能包含小写字母、数字和下划线。');
     return control.send(contextApi(domain, '/sources'), { expectedVersion: catalog.version,
       source: { database, ...(column ? { scopeColumn: column } : {}) } }, {
       pending: '正在挂载并检查 Lake Formation 权限…', conflict: conflictNote,
@@ -218,22 +236,28 @@ function attachByName(catalog, domain, actions) {
   };
   return panel('按名称挂载数据库', el('div', {},
     muted('目录中看不到的数据库（工作台尚无 Lake Formation 权限）可以按名称挂载，挂载后会给出授权命令。'),
-    el('div', { class: 'semantic-options' }, name, scope, button('挂载', submit, 'attach-by-name')),
+    domain.scope && muted('权限列保存每行数据所属的' + domain.scope.label + '。没有该列的表对获得授权的人全部可见。'),
+    el('div', { class: 'semantic-options' }, name, domain.scope && scope, button('挂载', submit, 'attach-by-name')),
     control.status));
 }
 
 // Static and archived Contexts list their databases without any action.
-function sourceFacts(source) {
+function sourceFacts(domain, source) {
   return el('article', { class: 'semantic-item', 'data-source': source.database },
     el('div', { class: 'panel-title' }, el('strong', {}, source.database), source.access && accessBadge(source.access)),
     facts([['包含的表', joined(source.include) ?? '全部'], ['排除的表', joined(source.exclude) ?? '无'],
-      ['范围列', code(source.scopeColumn) ?? '未单独指定']]));
+      ...scopeFact(domain, source)]));
 }
 
-export function sourcesTab(catalog, domain, actions) {
+export function sourcesTab(catalog, domain, actions, { platformAdmin = false } = {}) {
   const sources = domain.sources ?? [];
   if (!editable(domain)) {
-    return [panel('已挂载的数据库', muted(readOnlyNote(domain)), sources.length ? sources.map(sourceFacts) : muted('没有已挂载的数据库。'))];
+    return [panel('已挂载的数据库', muted(readOnlyNote(domain)), sources.length ? sources.map(source => sourceFacts(domain, source)) : muted('没有已挂载的数据库。'))];
+  }
+  // Attaching data can grant group roles new tables, so only platform administrators manage sources.
+  if (!platformAdmin) {
+    return [panel('已挂载的数据库', muted('挂载、检查和移除数据源需要平台管理员（部署配置中的 admin）。'),
+      sources.length ? sources.map(source => sourceFacts(domain, source)) : muted('没有已挂载的数据库。'))];
   }
   return [
     panel('已挂载的数据库', sources.length ? sources.map(source => sourceItem(catalog, domain, source, actions))

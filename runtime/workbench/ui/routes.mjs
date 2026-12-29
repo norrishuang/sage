@@ -67,7 +67,7 @@ function parseLegacyRoute(pathname) {
 export function allowedDomains(contexts, module) {
   // The server lists the modules it has a backend for. Older responses have no list.
   return contexts.filter(context => (context.modules?.includes(module) ?? true) &&
-    context.grants.some(grant => modules[module].roles.includes(grant.role) && grant.plants.length));
+    context.grants.some(grant => modules[module].roles.includes(grant.role)));
 }
 
 export function moduleEnabled(capabilities, module) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
-import { applyAccess, planAccess } from './lake-formation-sync.mjs';
+import { applyAccess, planAccess, planContexts } from './lake-formation-sync.mjs';
 
 const catalogId = '111122223333';
 const demo = JSON.parse(readFileSync(new URL('../../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
@@ -434,4 +434,65 @@ test('stops when the caller aborts', async () => {
   const lf = fakeLakeFormation({ fault: name => { if (name === 'BatchGrantPermissions') controller.abort(); } });
   await assert.rejects(apply(lf, { signal: controller.signal, groups }), { name: 'AbortError' });
   assert.equal(lf.mutations().at(-1), 'BatchGrantPermissions');
+});
+
+// The demo tables as the model of a Context without a row-level dimension.
+const openModel = change => modelWith((sources, whole) => {
+  whole.domain.id = 'finance';
+  delete whole.scopes;
+  for (const source of sources) delete source.rowScopes;
+  change?.(sources);
+});
+
+test('a Context without a dimension grants whole tables and still hides restricted columns', () => {
+  const analysts = group('analysts', [], 'planner', 'finance');
+  const whole = openModel(sources => { sources[3].columns.find(({ name }) => name === 'unit_price_cny').sensitivity = 'restricted'; });
+  const { filters, grants } = planAccess({ model: whole, groups: [analysts, east], catalogId });
+  assert.deepEqual(filters.map(({ table: name, rowFilter, excludedColumns }) => [name, rowFilter, excludedColumns]),
+    [['supplier_quote', null, ['unit_price_cny']]]);
+  assert.ok(grants.every(({ groupId: id }) => id === 'analysts'));
+  assert.equal(grants.filter(({ resource, permissions }) => resource.Table && permissions.includes('SELECT')).length, whole.sources.length - 1);
+  // While the approved model still has the old dimension, a grant without values reads nothing.
+  const pending = planAccess({ model, groups: [group('analysts', [])], catalogId });
+  assert.deepEqual([pending.filters, pending.grants.filter(({ permissions, resource }) => permissions.includes('SELECT') && !resource.Table)], [[], []]);
+});
+
+test('adding and removing a group grant changes its permissions, and shared tables keep those of the other Context', async () => {
+  const lakeformation = fakeLakeFormation();
+  const finance = openModel();
+  const sync = (target, current, others) => applyAccess({ lakeformation, catalogId, retryDelayMs: 0, groups: current,
+    plan: planContexts({ model: target, others, groups: current, catalogId }) });
+  const none = { ...south, grants: [] };
+  await sync(demo, [east, none], []);
+  const filter = 'sage_south_planners_inventory_snapshot';
+  const reads = () => lakeformation.has(arn('south-planners'), cells(filter, 'inventory_snapshot'), 'SELECT');
+  assert.equal(reads(), false);
+  assert.ok((await sync(demo, [east, south], [])).granted.length);
+  assert.equal(reads(), true);
+  assert.ok((await sync(demo, [east, none], [])).revoked.length);
+  assert.equal(reads(), false);
+  assert.ok(!lakeformation.filters.some(({ Name }) => Name === filter));
+
+  // Archiving finance, whose models read the same tables, leaves the grants of replenishment alone.
+  await sync(finance, [east, none], [demo]);
+  const before = lakeformation.permissions.size;
+  assert.ok(before > 0);
+  const again = await sync(finance, [east, none], [demo]);
+  assert.deepEqual(changes(again), empty);
+  assert.equal(lakeformation.permissions.size, before);
+  assert.ok((await sync(demo, [{ ...east, grants: [] }, none], [finance])).revoked.length);
+  assert.equal(lakeformation.permissions.size, 0);
+});
+
+test('one filter serves a table two Contexts share: rows of both, columns neither restricts', () => {
+  const other = modelWith((sources, whole) => { whole.domain.id = 'planning'; });
+  const both = { ...east, grants: [...east.grants, { role: 'planner', domainId: 'planning', plants: ['SOUTH'] }] };
+  const { filters } = planContexts({ model, others: [other], groups: [both], catalogId });
+  const quote = filters.filter(({ table: name }) => name === 'supplier_quote');
+  assert.deepEqual(quote.map(({ rowFilter, excludedColumns }) => [rowFilter, excludedColumns]),
+    [["(plant_id IN ('EAST')) OR (plant_id IN ('SOUTH'))", ['unit_price_cny']]]);
+  assert.deepEqual(planContexts({ model, others: [modelWith((sources, whole) => {
+    whole.domain.id = 'planning';
+    for (const source of sources) source.database = 'elsewhere';
+  })], groups: [both], catalogId }), planContexts({ model, groups: [both], catalogId }));
 });

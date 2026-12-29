@@ -39,6 +39,20 @@ export function confirmation(message, label, hook, run) {
   return { area, open: () => { area.hidden = false; area.querySelector('button')?.focus(); } };
 }
 
+// A code block with a copy button. hook names the button for tests and styles.
+export function copyBlock(text, hook) {
+  const copied = el('span', { role: 'status', class: 'query-status' });
+  return el('div', { class: 'admin-instructions' }, el('pre', { class: 'ontology-code' }, el('code', {}, text)),
+    el('div', { class: 'semantic-actions' }, button('复制', async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied.textContent = '已复制。';
+      } catch {
+        copied.textContent = '无法访问剪贴板，请手动选择内容复制。';
+      }
+    }, hook), copied));
+}
+
 // Paths below /v1/admin/.
 export const contextApi = (context, suffix = '') => 'contexts/' + encodeURIComponent(context.id) + suffix;
 export const conflictNote = '重新加载会放弃此表单中未保存的修改。';

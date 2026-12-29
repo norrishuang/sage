@@ -20,7 +20,7 @@ export function draftModel({ domain, sources, scopes = [] }) {
   const model = structuredClone({
     schemaVersion: 'sage.semantic/v1',
     domain,
-    scopes: scopes.map(({ column, ...scope }) => scope),
+    ...(scopes.length ? { scopes: scopes.map(({ column, ...scope }) => scope) } : {}),
     sources: sources.map(source => {
       const names = new Set(source.columns.map(column => column.name));
       const bound = scopes.filter(scope => names.has(scope.column)).map(scope => [scope.id, scope.column]);

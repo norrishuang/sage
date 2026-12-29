@@ -1,13 +1,15 @@
 // The Context list, and the detail page with its tabs. Tab contents with their own backend live in their own modules.
 import { allowedDomains, contextPath, contextTabs, pagePath, tabAllowed } from './routes.mjs';
-import { el, facts, heading, link, panel, plantName, rememberPlants, roleNames, state, timestamp } from './views.mjs';
+import { el, facts, heading, link, panel, rememberPlants, state, timestamp } from './views.mjs';
 import { invalid, writer } from './writer.mjs';
 import { actor, badge, button, code, confirmation, conflictNote, contextApi, editable, field, hash, joined, muted,
   readOnlyNote, table, terms, textArea, textInput } from './parts.mjs';
-import { accessTab, scopeFields } from './context-access.mjs';
+import { accessTab, scopeFields, syncNotice } from './context-access.mjs';
 import { sourcesTab } from './context-sources.mjs';
 import { documentsTab } from './documents.mjs';
-import { modelTab, ontologyTab, releasesTab, semanticAccess, semanticState } from './semantic.mjs';
+import { overviewTab } from './context-overview.mjs';
+import { releasesTab } from './context-releases.mjs';
+import { modelTab, ontologyTab, semanticAccess, semanticState } from './semantic.mjs';
 
 const idPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const canReadModel = member => Boolean(member && allowedDomains([member], 'semantic').length);
@@ -125,19 +127,6 @@ export async function contextListPage(identity, admin, actionsFor) {
       listTable(archived))];
 }
 
-async function overviewTab({ id, member, record }, actions) {
-  const semantic = member && await readSemantic(member, actions);
-  const catalogAdmin = Boolean(record);
-  return [panel('概览', facts([['标识', code(id)], ['说明', description({ member, record }) ?? '暂无说明'],
-    ['状态', canReadModel(member) ? statusBadges(semantic) : null], ['生效修订', hash(semantic?.approved?.revision)],
-    ['批准时间', timestamp(semantic?.approved?.approvedAt)], ['别名', joined(record?.aliases)],
-    ['数据源', sourceCount({ record, semantic }) != null && sourceCount({ record, semantic }) + ' 个数据库'],
-    ['我的角色', joined(member?.grants.map(grant => (roleNames[grant.role] ?? grant.role) + '（' + grant.plants.map(plantName).join('、') + '）'))],
-    ['创建人', actor(record?.createdBy)], ['创建时间', timestamp(record?.createdAt)]].filter(([, value]) => value !== false))),
-  catalogAdmin && !member && !record.archived && state('当前身份在此 Context 中没有角色',
-    '可以挂载数据源和配置访问控制。要维护文档和语义模型，请先为自己授权。', link(contextPath(id, 'access'), '前往访问控制', 'button'))];
-}
-
 function settingsTab(catalog, record, admin) {
   if (!editable(record)) {
     return [panel('基本信息', muted(readOnlyNote(record)), facts([['标识', code(record.id)], ['名称', record.name],
@@ -158,7 +147,8 @@ function settingsTab(catalog, record, admin) {
   const archiving = writer(admin);
   const archive = confirmation('归档后，「' + record.name + '」及其授权不再生效，也不会出现在 Playground 和 MCP 中。确认归档？',
     '确认归档', 'confirm-archive', () => archiving.send(contextApi(record, '/archive'), { expectedVersion: catalog.version }, {
-      conflict: conflictNote, onSuccess: () => admin.open(pagePath('contexts'), '已归档 Context「' + record.name + '」。')
+      conflict: conflictNote, onSuccess: ({ access }) => admin.open(access?.errors?.length ? contextPath(record.id, 'access') : pagePath('contexts'),
+        '已归档 Context「' + record.name + '」。' + syncNotice(access))
     }));
   return [panel('基本信息', el('form', { class: 'semantic-form admin-form', 'data-form': 'edit-context', onsubmit: event => {
     event.preventDefault();
@@ -169,9 +159,6 @@ function settingsTab(catalog, record, admin) {
     archive.area, archiving.status, archiving.feedback)];
 }
 
-const askTab = context => [state('在 Playground 中试问', '问题会预填此 Context 的名称，回答使用当前已生效的语义模型。',
-  link(pagePath('playground', null, context.id), '前往 Playground', 'button'))];
-
 function tabBar(id, tab, member, capabilities) {
   return el('nav', { class: 'context-tabs', 'aria-label': 'Context 内容' }, Object.entries(contextTabs)
     .filter(([key]) => tabAllowed(key, member, capabilities)).map(([key, { label }]) => {
@@ -181,7 +168,7 @@ function tabBar(id, tab, member, capabilities) {
     }));
 }
 
-export async function contextPage({ id, tab }, identity, admin, actionsFor, { revision = null, pollMs } = {}) {
+export async function contextPage({ id, tab }, identity, admin, actionsFor, { revision = null, pollMs, ask } = {}) {
   const { capabilities } = identity;
   const member = identity.contexts.find(item => item.id === id);
   const catalogAdmin = capabilities?.catalogAdmin === true;
@@ -194,14 +181,15 @@ export async function contextPage({ id, tab }, identity, admin, actionsFor, { re
   const context = { id, name: record?.name ?? member.name, member, record };
   const actions = member && actionsFor(member);
   const content = {
-    overview: () => overviewTab(context, actions),
-    sources: () => sourcesTab(catalog, record, admin),
+    overview: () => overviewTab(context, { catalog, capabilities, actions, readable: canReadModel(member),
+      semantic: readSemantic(member, actions) }),
+    sources: () => sourcesTab(catalog, record, admin, { platformAdmin: capabilities?.platformAdmin === true }),
     documents: () => documentsTab(semanticAccess(member).edit, actions),
-    model: () => modelTab(member, identity, actions, revision, { pollMs }),
+    model: () => modelTab(member, actions, revision, { pollMs }),
     ontology: () => ontologyTab(member, actions),
-    releases: () => releasesTab(member, actions),
+    releases: () => releasesTab(member, identity, actions),
     access: () => accessTab(catalog, record, admin),
-    ask: () => askTab(context),
+    ask: () => ask(member),
     settings: () => settingsTab(catalog, record, admin)
   };
   const head = [link(pagePath('contexts'), '← Context 列表', 'back'),

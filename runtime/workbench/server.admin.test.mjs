@@ -8,6 +8,7 @@ import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import * as retrieval from './context/retrieval.mjs';
 import { createApp } from './server.mjs';
 import { draftModel } from './semantic/induce.mjs';
+import { planContexts } from './authz/lake-formation-sync.mjs';
 import { fakeS3 } from './test-support/fake-s3.mjs';
 
 const issuer = 'https://unit-fixture.sage.invalid';
@@ -226,6 +227,15 @@ test('administrators create a domain, attach a source, grant access and the sema
     body: { operationId: 'g3', expectedVersion: 4, grants } })).data.version, 5);
   error(await request('/v1/admin/contexts', { subject: 'mia', body: { operationId: 'm', expectedVersion: 5,
     context: { ...domain, id: 'finance' } } }), 403, 'FORBIDDEN');
+  // Bringing data under a Context is reserved to static (platform) administrators: a managed Context admin cannot
+  // browse Glue or attach, check or remove data sources, because attaching can grant group roles new data.
+  for (const [path, method, body] of [['/v1/admin/glue/databases', 'GET'], ['/v1/admin/glue/databases/sales_mart/tables', 'GET'],
+    ['/v1/admin/contexts/ecommerce/sources', 'POST', { operationId: 'ms', expectedVersion: 5, source: { database: 'hr_private' } }],
+    ['/v1/admin/contexts/ecommerce/sources/sales_mart/check', 'POST', { operationId: 'mc' }],
+    ['/v1/admin/contexts/ecommerce/sources/sales_mart', 'DELETE', { operationId: 'md', expectedVersion: 5 }]]) {
+    error(await request(path, { subject: 'mia', method, ...(body ? { body } : {}) }), 403, 'FORBIDDEN');
+  }
+  assert.ok(traces.some(trace => trace.action === 'admin.source.attach' && trace.status === 403 && trace.policyDecision === 'denied'));
   assert.ok(['admin.context.create', 'admin.source.attach', 'admin.source.check', 'admin.context.grants']
     .every(action => traces.some(trace => trace.action === action && trace.status === 200)));
   assert.deepEqual(traces.find(trace => trace.action === 'admin.source.attach').admin,
@@ -235,6 +245,7 @@ test('administrators create a domain, attach a source, grant access and the sema
   const me = (await request('/v1/me', { bearer: member })).data;
   assert.deepEqual(me.contexts.map(({ id, plants: values }) => [id, values]), [['replenishment', ['EAST']], ['ecommerce', ['NORTH']]]);
   assert.deepEqual(me.plants, [{ id: 'EAST', name: '华东工厂' }, { id: 'NORTH', name: '华北区' }]);
+  assert.deepEqual(me.contexts.map(({ description }) => description), [null, '线上订单']);
 
   // Documents: editors upload, planners cannot.
   error(await request('/v1/contexts/ecommerce/documents', { bearer: member }), 403, 'FORBIDDEN');
@@ -338,7 +349,7 @@ test('a static-only deployment is unchanged and admin writes are not available',
   const { request } = await service(t);
   const me = (await request('/v1/me', { subject: 'planner-east' })).data;
   assert.deepEqual(me.contexts.map(({ id, plants }) => [id, plants]), [['replenishment', ['EAST']]]);
-  assert.deepEqual(me.capabilities, { mode: 'advanced', legacyModules: true, catalogAdmin: false });
+  assert.deepEqual(me.capabilities, { mode: 'advanced', legacyModules: true, catalogAdmin: false, platformAdmin: false, modelConfigured: false, mcpEndpoint: null });
   assert.deepEqual(me.plants, [{ id: 'EAST', name: '华东工厂' }]);
   const catalog = await request('/v1/admin/catalog', { subject: 'admin' });
   assert.equal(catalog.data.version, 0);
@@ -354,8 +365,124 @@ test('a static-only deployment is unchanged and admin writes are not available',
   const light = await service(t, { env: { ...env, SAGE_DEPLOYMENT_MODE: 'lightweight' } });
   const lightMe = (await light.request('/v1/me', { subject: 'editor-east' })).data;
   assert.deepEqual(lightMe.modules, ['playground']);
-  assert.deepEqual(lightMe.capabilities, { mode: 'lightweight', legacyModules: false, catalogAdmin: false });
+  assert.deepEqual(lightMe.capabilities, { mode: 'lightweight', legacyModules: false, catalogAdmin: false, platformAdmin: false, modelConfigured: false, mcpEndpoint: null });
   error(await light.request('/v1/contexts/replenishment/manifest', { subject: 'planner-east' }), 404, 'NOT_FOUND');
   error(await light.request('/v1/contexts/replenishment/ontologies/workspaces', { subject: 'editor-east' }), 404, 'NOT_FOUND');
   assert.throws(() => createApp({ env: { ...env, SAGE_DEPLOYMENT_MODE: 'other' } }), /deployment mode/);
+});
+
+test('a Context without a dimension works end to end, and access changes sync Lake Formation at once', async t => {
+  const lake = lakeFormation();
+  const synced = [];
+  let failing = false;
+  let scheduled;
+  let revision;
+  const invocations = [];
+  const executions = [];
+  const scanner = { scanDatabases: async () => ({ sources: [{ id: 'sales-mart-orders', kind: 'glue-table', database: 'sales_mart', table: 'orders',
+    origin: 'scan', columns: ['order_id', 'region_code'].map(name => ({ name, type: 'string', origin: 'scan' })) }], skipped: [], truncated: false }) };
+  const { request, rpc, traces } = await service(t, {
+    env: { ...env, SAGE_SEMANTIC_BUCKET: 'state', SAGE_WORKBENCH_ROLE_ARN: roleArn, SAGE_AWS_ACCOUNT_ID: '123456789012',
+      SAGE_ACCESS_GROUPS_JSON: JSON.stringify(accessGroups), SAGE_T9_MODE: 'active', SAGE_CONTEXT_MCP_ORIGIN: 'https://sage.test',
+      SAGE_CONTEXT_ATHENA_WORKGROUP: 'test' },
+    adminDependencies: { s3: fakeS3(), glue: lake.glue, lakeformation: lake.lakeformation },
+    semanticDependencies: { store: memorySemanticStore(), scanner, draftModel, retrieval, schedule: task => { scheduled = task(); },
+      executor: { execute: async (sql, options) => {
+        executions.push(options);
+        return { columns: [{ name: 'n', type: 'bigint' }], rows: [{ n: 3 }], truncated: false, bytesScanned: 1,
+          queryExecutionId: '20000000-0000-4000-8000-000000000001', check: { tables: ['sales_mart.orders'], scopes: {} } };
+      } },
+      syncAccess: async (model, previous, { groups, others }) => {
+        const plan = planContexts({ model, previous, others, groups, catalogId: '123456789012' });
+        synced.push(plan);
+        return { created: [], updated: [], deleted: [], granted: plan.grants, revoked: [], unchanged: [],
+          errors: failing ? [{ operation: 'grant', entry: 'north-sales SELECT sales_mart.orders', error: 'AccessDeniedException' }] : [] };
+      } },
+    accessDependencies: { sts: { send: async () => ({ Credentials: { AccessKeyId: 'a', SecretAccessKey: 'b', SessionToken: 'c',
+      Expiration: new Date(Date.now() + 900_000) } }) } },
+    t9Dependencies: { agent: async input => {
+      invocations.push(input);
+      return { invocationRequestId: 'agent', context: { protocol: 'mcp', revision, sqlProvider: 'verified-query', attempts: 1 },
+        result: { status: 'answered', answer: '3 单。', revision, sql: 'SELECT 1', queryExecutionId: '20000000-0000-4000-8000-000000000001',
+          columns: [], rows: [], truncated: false, model: null, evidence: { tables: [], sections: [], metrics: [] } } };
+    } }
+  });
+  let version = 0;
+  const admin = async (path, body, method = 'POST', subject = 'admin') => {
+    const response = await request('/v1/admin/contexts' + path, { subject, method,
+      body: { operationId: 'op-' + path.replaceAll('/', '.') + version, expectedVersion: version, ...body } });
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    ({ version } = response.data);
+    return response.data;
+  };
+  const subject = (id, role) => ({ principal: { type: 'subject', id }, role, plants: [] });
+  const planner = { principal: { type: 'group', id: 'north-sales' }, role: 'planner', plants: [] };
+  const people = [subject('carol', 'editor'), subject('rita', 'reviewer')];
+  await admin('', { context: { id: 'ecommerce', name: '电商', aliases: ['订单'], scope: null } });
+  await admin('/ecommerce/sources', { source: { database: 'sales_mart' } });
+  // Nothing is approved yet, so there is nothing to sync.
+  assert.equal((await admin('/ecommerce/grants', { grants: people }, 'PUT')).access, null);
+
+  const base = '/v1/contexts/ecommerce/semantic';
+  assert.equal((await request(base + '/scans', { subject: 'carol', body: { operationId: 'scan', profile: false } })).status, 200);
+  await scheduled;
+  ({ revision } = (await request(base, { subject: 'carol' })).data.draft);
+  const { model } = (await request(base + '/revisions/' + revision, { subject: 'carol' })).data;
+  assert.ok(!('scopes' in model) && !('rowScopes' in model.sources[0]));
+  await request(base + '/draft/submit', { subject: 'carol', body: { operationId: 'sub', expectedVersion: 1 } });
+  assert.equal((await request(base + '/reviews', { subject: 'rita', body: { operationId: 'rev', revision, decision: 'approve' } })).status, 200);
+
+  // Adding the group plans SELECT on the whole table at once; the sync outcome is returned and kept.
+  const selects = plan => plan.grants.filter(({ permissions }) => permissions.includes('SELECT')).map(({ groupId, resource }) => [groupId, resource.Table?.Name]);
+  assert.deepEqual(selects(synced.at(-1)), []);
+  const saved = await admin('/ecommerce/grants', { grants: [...people, planner] }, 'PUT');
+  assert.deepEqual(selects(synced.at(-1)), [['north-sales', 'orders']]);
+  assert.deepEqual([synced.at(-1).filters, saved.access.granted, saved.access.errors], [[], 2, []]);
+  assert.deepEqual(saved.context.accessSync, saved.access);
+  assert.equal('accessChanged' in saved, false);
+
+  const member = await token('grace', { groups: ['idp-north'] });
+  const me = (await request('/v1/me', { bearer: member })).data.contexts.find(({ id }) => id === 'ecommerce');
+  assert.deepEqual([me.plants, me.grants], [[], [{ role: 'planner', plants: [] }]]);
+  const listed = (await rpc(member, 'list_contexts', {})).contexts.find(({ contextId }) => contextId === 'ecommerce');
+  assert.deepEqual([listed.revision, listed.scopes], [revision, []]);
+  assert.equal((await rpc(member, 'execute_sql', { contextId: 'ecommerce', sql: 'SELECT 1' })).rows[0].n, 3);
+  assert.deepEqual(executions[0].grants, {});
+  error(await request(base, { bearer: member }), 403, 'FORBIDDEN');
+  for (const question of ['订单有多少？', '华南的订单有多少？']) {
+    const answer = await request('/v1/ask', { bearer: member, body: { question } });
+    assert.equal(answer.status, 200, JSON.stringify(answer.data));
+    assert.deepEqual([answer.data.contextId, answer.data.plant, invocations.at(-1).focus], ['ecommerce', null, {}]);
+  }
+  error(await request('/v1/ask', { subject: 'planner-east', body: { question: '订单有多少？' } }), 403, 'FORBIDDEN');
+
+  // A failed sync keeps the saved grants, is reported and can be retried.
+  failing = true;
+  const removed = await admin('/ecommerce/grants', { grants: people }, 'PUT');
+  assert.deepEqual(selects(synced.at(-1)), []);
+  assert.deepEqual(removed.context.grants, people);
+  assert.equal(removed.access.errors[0].error, 'AccessDeniedException');
+  const catalog = async () => (await request('/v1/admin/catalog', { subject: 'admin' })).data;
+  assert.equal((await catalog()).contexts.find(({ id }) => id === 'ecommerce').accessSync.errors.length, 1);
+  assert.deepEqual([(await catalog()).history[0].event, (await catalog()).history[0].failed, (await catalog()).version], ['access.synced', 1, version]);
+  assert.ok(traces.some(trace => trace.action === 'admin.context.grants' && trace.admin.sync?.errors === 1));
+  failing = false;
+  error(await request('/v1/admin/contexts/ecommerce/access/sync', { subject: 'carol', method: 'POST' }), 403, 'FORBIDDEN');
+  error(await request('/v1/admin/contexts/replenishment/access/sync', { subject: 'admin', method: 'POST' }), 409, 'CONTEXT_STATIC');
+  const retried = await request('/v1/admin/contexts/ecommerce/access/sync', { subject: 'admin', method: 'POST' });
+  assert.deepEqual([retried.data.access.errors, retried.data.version], [[], version]);
+
+  // A name change is no access change. Turning the dimension on is one, and archiving revokes.
+  const count = synced.length;
+  assert.equal('access' in await admin('/ecommerce', { context: { name: '电商零售', aliases: ['订单'], scope: null } }, 'PUT'), false);
+  assert.equal(synced.length, count);
+  await admin('/ecommerce/grants', { grants: [...people, planner] }, 'PUT');
+  const scoped = await admin('/ecommerce', { context: { name: '电商', scope: { id: 'region', label: '区域' }, plants: ['EAST'] } }, 'PUT');
+  assert.ok(scoped.access);
+  const checked = await request('/v1/admin/contexts/ecommerce/sources/sales_mart/check', { subject: 'admin', method: 'POST' });
+  assert.deepEqual(checked.data.source.unscopedTables, ['orders']);
+  ({ version } = checked.data);
+  const archived = await admin('/ecommerce/archive', {});
+  assert.deepEqual([synced.at(-1).grants, synced.at(-1).tables.map(({ table }) => table), archived.access.errors], [[], ['orders'], []]);
+  assert.equal((await request('/v1/admin/contexts/ecommerce/access/sync', { subject: 'admin', method: 'POST' })).status, 200);
 });

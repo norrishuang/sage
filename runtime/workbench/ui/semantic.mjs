@@ -10,11 +10,6 @@ const cardinalities = { 'one-to-one': '一对一', 'one-to-many': '一对多', '
 const columnRoles = { identifier: '标识', dimension: '维度', measure: '度量', time: '时间', attribute: '属性' };
 const sensitivities = { public: '公开', internal: '内部', confidential: '机密', restricted: '受限' };
 const scanStatuses = { running: '扫描中', succeeded: '已完成', failed: '失败' };
-const events = {
-  'draft.scan': '扫描生成草稿', 'draft.edit': '编辑草稿', 'draft.adopt': '采用扫描结果', 'review.submitted': '提交审核',
-  'review.withdrawn': '审核已撤回', 'review.approve': '批准', 'review.reject': '退回',
-  'bootstrap.demo': '安装演示模型'
-};
 const skipReasons = {
   view: '视图', resource_link: '资源链接', federated: '联邦表', unsupported_type: '不支持的表类型',
   unsupported_shape: '列数量或列类型不受支持', unsupported_identifier: '列名不受支持', database_unavailable: '数据库不可用'
@@ -25,17 +20,12 @@ const scanErrors = {
   MODEL_UNAVAILABLE: '模型服务暂时不可用。可以关闭 LLM 归纳后重新扫描。'
 };
 const inductionKinds = { concepts: '概念', relationships: '关系', metrics: '指标', verifiedQueries: '已验证查询', columns: '列' };
-const diffKinds = {
-  domain: 'Context', scopes: '授权维度', sources: '数据表', concepts: '概念', relationships: '关系', metrics: '指标',
-  verifiedQueries: '已验证查询', documents: '文档'
-};
 const conflicts = new Set(['REVISION_CONFLICT', 'OPERATION_CONFLICT', 'WORKFLOW_CONFLICT']);
 
 const muted = value => el('p', { class: 'muted' }, value);
 const code = value => value == null ? null : el('code', {}, String(value));
 const hash = revision => revision ? el('code', { title: revision }, revision.slice(0, 12)) : null;
 const actor = value => typeof value === 'string' ? value : value?.subject;
-const sameActor = (author, identity) => actor(author) === identity.subject && (!author?.issuer || author.issuer === identity.issuer);
 const joined = values => values?.length ? values.map(String).join('、') : null;
 const field = (label, control) => el('label', {}, el('span', {}, label), control);
 const button = (label, onclick, hook, klass = 'secondary') =>
@@ -45,32 +35,8 @@ const invalid = code => Object.assign(new Error(code), { code });
 const badge = origin => origins[origin] && el('span', { class: 'badge origin-' + origin }, origins[origin]);
 
 export function semanticAccess(domain) {
-  const has = role => domain.grants.some(grant => (grant.role === role || grant.role === 'admin') && grant.plants.length > 0);
+  const has = role => domain.grants.some(grant => (grant.role === role || grant.role === 'admin'));
   return { edit: has('editor'), review: has('reviewer') };
-}
-
-const sorted = value => Array.isArray(value) ? value.map(sorted)
-  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
-const same = (a, b) => JSON.stringify(sorted(a)) === JSON.stringify(sorted(b));
-
-export function semanticDiff(next, base) {
-  return Object.keys(diffKinds).map(kind => {
-    const items = model => new Map((kind === 'domain' ? [model?.domain].filter(Boolean) : model?.[kind] ?? [])
-      .map(item => [item.id, item]));
-    const after = items(next);
-    const before = items(base);
-    const name = item => ({ id: item.id, label: item.label ?? item.name ?? item.question ?? item.title ?? item.table });
-    return {
-      kind,
-      added: [...after.values()].filter(item => !before.has(item.id)).map(name),
-      removed: [...before.values()].filter(item => !after.has(item.id)).map(name),
-      changed: [...after.values()].filter(item => before.has(item.id) && !same(item, before.get(item.id))).map(item => {
-        const old = before.get(item.id);
-        return { ...name(item), fields: [...new Set([...Object.keys(old), ...Object.keys(item)])]
-          .filter(key => !same(old[key], item[key])).sort() };
-      })
-    };
-  });
 }
 
 function unconfirmed(model) {
@@ -139,7 +105,7 @@ function writer(actions) {
   };
 }
 
-function statusPanel(data) {
+export function statusPanel(data) {
   const { draft, review, approved } = data;
   const revision = (item, by, at) => item
     ? [el('div', {}, hash(item.revision)), el('small', { class: 'muted' }, [actor(by), timestamp(at)].filter(Boolean).join(' · '))] : '无';
@@ -415,7 +381,7 @@ const tabs = {
     const node = el('details', { class: 'expandable', open: index === 0, ontoggle: () => { if (node.open) draw(); } },
       el('summary', {}, source.database + '.' + source.table + '（' + source.columns.length + ' 列）'),
       element(source, editor, tools => el('div', {}, badge(source.origin), source.description && el('p', {}, source.description),
-        facts([['标识', code(source.id)], ['粒度', source.grain], ['授权维度', source.rowScopes &&
+        facts([['标识', code(source.id)], ['粒度', source.grain], ['行级权限列', source.rowScopes &&
           Object.entries(source.rowScopes).map(([scope, column]) => scope + ' = ' + column).join('，')]]), tools)), columns);
     if (index === 0) draw();
     return node;
@@ -591,7 +557,7 @@ function modelPanel(domain, data, access, actions, page, selected, loaded) {
           : muted('尚无草稿。请由编辑者运行扫描并保存草稿。'));
 }
 
-function submitPanel(data, access, actions, page) {
+export function submitPanel(data, access, actions, page) {
   const { draft, review, approved, version } = data;
   if (!access.edit || !draft || review?.revision === draft.revision) return null;
   if (approved?.revision === draft.revision) return panel('提交审核', muted('当前草稿与已批准的修订一致。'));
@@ -602,49 +568,6 @@ function submitPanel(data, access, actions, page) {
       if (blocked) return control.warn(blocked);
       return control.send('draft/submit', { expectedVersion: version }, { onSuccess: () => page.done('草稿已提交审核。') });
     }, 'submit-draft', 'primary')), control.feedback);
-}
-
-function diffView(diff) {
-  const rows = diff.filter(({ added, removed, changed }) => added.length + removed.length + changed.length);
-  const list = (label, items) => items.length > 0 && el('div', {}, el('strong', {}, label + '（' + items.length + '）'),
-    el('ul', { class: 'source-list' }, items.map(item => el('li', {}, item.label && item.label + ' ', code(item.id),
-      item.fields && el('small', { class: 'muted' }, ' 变更字段 ' + item.fields.join('、'))))));
-  return rows.length ? rows.map(({ kind, added, removed, changed }) => el('section', { class: 'semantic-item', 'data-diff': kind },
-    el('h3', {}, diffKinds[kind]), list('新增', added), list('移除', removed), list('变更', changed))) : muted('与已批准的修订内容一致。');
-}
-
-function reviewPanel(domain, identity, data, access, actions, page, pending, approved) {
-  const { review } = data;
-  if (!review) return null;
-  const own = sameActor(review.submittedBy, identity);
-  const error = pending.error ?? approved?.error;
-  const reason = el('textarea', { name: 'reason', rows: 2, maxlength: 1000 });
-  const control = writer(actions);
-  const decide = (decision, notice) => () => {
-    const blocked = page.unsaved();
-    if (blocked) return control.warn(blocked);
-    const text = reason.value.trim();
-    return control.send('reviews', { revision: review.revision, decision, ...(text ? { reason: text } : {}) },
-      { onSuccess: () => page.done(notice) });
-  };
-  return panel('审核待审修订',
-    facts([['待审修订', hash(review.revision)], ['提交人', actor(review.submittedBy)], ['提交时间', timestamp(review.submittedAt)],
-      ['比较基准', data.approved ? hash(data.approved.revision) : '尚无已批准的修订，全部内容计为新增']]),
-    error ? actions.error(error, () => actions.refresh())
-      : [pendingNotice(pending.model), diffView(semanticDiff(pending.model, approved?.model))],
-    link(semanticPath(domain.id, review.revision), '查看待审核的完整模型'),
-    access.review && own && muted('提交人不能审核自己的提交。请由另一名审核者评审。'),
-    access.review && !own && !error && el('div', {}, el('div', { class: 'semantic-field' }, field('审核意见（可选）', reason)),
-      el('div', { class: 'form-actions' }, control.status, el('div', { class: 'suggestions' },
-        control.button('退回修改', decide('reject', '已退回修改。'), 'reject-model'),
-        control.button('批准此修订', decide('approve', '语义模型已批准。'), 'approve-model', 'primary'))), control.feedback));
-}
-
-function historyPanel(domain, history) {
-  return panel('操作历史', history.length ? el('ol', { class: 'source-list' }, history.map(item => el('li', {},
-    el('strong', {}, events[item.event] ?? item.event), ' · ', link(semanticPath(domain.id, item.revision), hash(item.revision)),
-    ' · ' + [actor(item.actor), timestamp(item.at)].filter(Boolean).join(' · '),
-    item.reason && el('p', { class: 'sop-text' }, '意见：' + item.reason)))) : muted('暂无操作记录。'));
 }
 
 const failed = (actions, error) => {
@@ -664,24 +587,17 @@ export async function semanticState(actions) {
   }
 }
 
-const notConnected = () => [emptyState('语义模型尚未接入', '请联系业务管理员确认此环境的语义模型配置。')];
+export const notConnected = () => [emptyState('语义模型尚未接入', '请联系业务管理员确认此环境的语义模型配置。')];
 
-// 语义模型 tab: scans, the draft and its editor, submission and review.
-export async function modelTab(domain, identity, actions, requested, { pollMs = 3000 } = {}) {
+// 语义模型 tab: scans, the draft and its editor, and submission. The review is on the 发布 tab.
+export async function modelTab(domain, actions, requested, { pollMs = 3000 } = {}) {
   if (requested && !/^[a-f0-9]{64}$/.test(requested)) throw invalid('NOT_FOUND');
   const data = await semanticState(actions);
   if (!data) return notConnected();
   const access = semanticAccess(domain);
   const selected = requested || null;
-  const models = new Map();
-  // One revision often serves as the draft, the submission and a scan result.
-  function load(revision) {
-    if (!revision) return null;
-    if (!models.has(revision)) models.set(revision, readModel(actions, revision));
-    return models.get(revision);
-  }
-  const [shown, pending, approved] = await Promise.all([load(selected ?? data.draft?.revision),
-    load(data.review?.revision), data.review ? load(data.approved?.revision) : null]);
+  const revision = selected ?? data.draft?.revision;
+  const shown = revision ? await readModel(actions, revision) : null;
   const page = {
     unsaved: () => null,
     done: notice => selected ? actions.open(semanticPath(domain.id), notice) : actions.refresh(notice)
@@ -689,7 +605,8 @@ export async function modelTab(domain, identity, actions, requested, { pollMs = 
   const model = modelPanel(domain, data, access, actions, page, selected, shown);
   return [statusPanel(data), scanPanel(data, access, actions, page, pollMs), model,
     submitPanel(data, access, actions, page),
-    reviewPanel(domain, identity, data, access, actions, page, pending, approved)].filter(Boolean);
+    data.review && panel('待审核', muted('草稿已提交，等待另一名审核者评审。'),
+      link(contextPath(domain.id, 'releases'), '前往发布页审核', 'button'))].filter(Boolean);
 }
 
 // 本体 tab: concepts and relationships of the effective revision, or of the newest one while none is approved.
@@ -706,16 +623,4 @@ export async function ontologyTab(domain, actions) {
   return [panel('概念与关系', el('p', { class: 'muted' }, label + ' ', hash(current.revision), '。此处只读，请在',
     link(contextPath(domain.id, 'model'), '语义模型'), '中修改。'),
   error ? actions.error(error, () => actions.refresh()) : tabs.concepts[1](model))];
-}
-
-// 发布 tab: where the draft, the submission and the effective revision stand, and what happened before.
-export async function releasesTab(domain, actions) {
-  const data = await semanticState(actions);
-  if (!data) return notConnected();
-  const current = [['草稿', data.draft], ['待审核修订', data.review], ['已生效修订', data.approved]].filter(([, item]) => item);
-  return [statusPanel(data),
-    current.length > 0 && panel('查看修订', el('div', { class: 'suggestions' }, current.map(([label, { revision }]) =>
-      link(semanticPath(domain.id, revision), '查看' + label, 'secondary')),
-    data.review && link(semanticPath(domain.id), '前往审核', 'secondary'))),
-    historyPanel(domain, data.history)].filter(Boolean);
 }

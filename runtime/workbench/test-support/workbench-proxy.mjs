@@ -20,6 +20,7 @@ const adminWrites = [
   ['PUT', new RegExp(`^/v1/admin/contexts/${adminContext}$`)],
   ['POST', new RegExp(`^/v1/admin/contexts/${adminContext}/archive$`)],
   ['PUT', new RegExp(`^/v1/admin/contexts/${adminContext}/grants$`)],
+  ['POST', new RegExp(`^/v1/admin/contexts/${adminContext}/access/sync$`)],
   ['POST', new RegExp(`^/v1/admin/contexts/${adminContext}/sources$`)],
   ['POST', new RegExp(`^/v1/admin/contexts/${adminContext}/sources/${adminDatabase}/check$`)],
   ['DELETE', new RegExp(`^/v1/admin/contexts/${adminContext}/sources/${adminDatabase}$`)]

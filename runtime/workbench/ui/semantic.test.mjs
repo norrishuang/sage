@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { proxy } from '../test-support/workbench-proxy.mjs';
 import { allowedDomains, parseRoute, semanticPath } from './routes.mjs';
-import { modelTab, semanticAccess, semanticDiff } from './semantic.mjs';
+import { modelTab, semanticAccess } from './semantic.mjs';
 import { serveUi } from './static.mjs';
 import { problem } from './views.mjs';
 
@@ -116,7 +116,7 @@ async function openPage(t, { subject = 'editor-east', role = 'editor', data = st
     refresh: notice => events.push(['refresh', notice]), open: href => events.push(['open', href]) };
   const domain = { id: 'replenishment', name: '补货', grants: [{ role, plants: ['EAST'] }] };
   const page = new Element('main');
-  page.append(...(await modelTab(domain, { issuer: 'idp', subject }, actions, revision, { pollMs: 20 })).flat(Infinity));
+  page.append(...(await modelTab(domain, actions, revision, { pollMs: 20 })).flat(Infinity));
   return { page, calls, events, controller, writes: () => calls.filter(call => call.method !== 'GET') };
 }
 
@@ -295,54 +295,21 @@ test('draft edits are confirmed by a person, and validation details and conflict
   assert.deepEqual(events, [['refresh', '草稿已保存。']]);
 });
 
-test('submission and review follow the role, the submitter and the approved comparison', async t => {
-  const next = demo();
-  next.concepts[0].label = '新名称';
-  next.metrics.pop();
-  const models = { [hashes.draft]: demo(), [hashes.review]: next, [hashes.approved]: demo() };
-  const pending = state({ review, approved });
-  const respond = call => call.path === 'reviews' ? [403, { error: { code: 'FORBIDDEN' } }]
-    : call.path === 'draft/submit' ? [200, { version: 3 }] : null;
-  const editor = await openPage(t, { data: pending, models, respond });
-  assert.equal(action(editor.page, 'approve-model').length, 0);
+test('submission follows the role, and the review happens on the release page', async t => {
+  const models = { [hashes.draft]: demo(), [hashes.approved]: demo() };
+  const respond = call => call.path === 'draft/submit' ? [200, { version: 3 }] : null;
+  const editor = await openPage(t, { data: state({ approved }), models, respond });
   await click(action(editor.page, 'submit-draft')[0]);
   assert.equal(editor.writes()[0].path, 'draft/submit');
   assert.deepEqual(editor.events, [['refresh', '草稿已提交审核。']]);
 
-  const reviewer = await openPage(t, { subject: 'reviewer-east', role: 'reviewer', data: pending, models, respond });
-  for (const name of ['start-scan', 'save-draft', 'submit-draft', 'edit-item', 'confirm-item']) {
-    assert.equal(action(reviewer.page, name).length, 0, name);
-  }
-  const diff = kind => reviewer.page.all(node => node.attributes['data-diff'] === kind)[0]?.textContent;
-  assert.match(diff('concepts'), /变更（1）新名称 InventoryPosition 变更字段 label/);
-  assert.match(diff('metrics'), /移除（1）短缺组件数 shortComponentCount/);
-  assert.equal(diff('relationships'), undefined);
-  named(reviewer.page, 'reason').value = ' 请核对名称 ';
-  await click(action(reviewer.page, 'reject-model')[0]);
-  const [{ body }] = reviewer.writes();
-  assert.equal(body.revision, hashes.review);
-  assert.equal(body.decision, 'reject');
-  assert.equal(body.reason, '请核对名称');
-  assert.match(reviewer.page.textContent, /当前身份无权访问/);
-
-  const own = await openPage(t, { subject: 'admin', role: 'admin', models,
-    data: state({ approved, review: { ...review, submittedBy: { issuer: 'idp', subject: 'admin' } } }) });
-  assert.equal(action(own.page, 'approve-model').length, 0);
-  assert.match(own.page.textContent, /提交人不能审核自己的提交/);
-  const quality = await openPage(t, { subject: 'quality-owner-east', role: 'quality_owner', data: pending, models });
-  assert.equal(quality.page.all(node => node.attributes['data-action']).length, 0);
-  const readonly = await openPage(t, { data: pending, models, revision: hashes.approved });
+  const reviewer = await openPage(t, { subject: 'reviewer-east', role: 'reviewer', data: state({ review, approved }), models });
+  assert.equal(reviewer.page.all(node => node.attributes['data-action']).length, 0);
+  assert.ok(reviewer.page.all(node => node.tag === 'a').some(node => node.attributes.href === '/contexts/replenishment/releases'));
+  assert.deepEqual(reviewer.calls.map(call => call.path), ['', 'revisions/' + hashes.draft]);
+  const readonly = await openPage(t, { data: state({ approved }), models, revision: hashes.approved });
   assert.equal(action(readonly.page, 'save-draft').length, 0);
   assert.match(readonly.page.textContent, /组件库存头寸 —用于成品→/);
-});
-
-test('semantic comparison ignores key order and treats a missing baseline as added', () => {
-  const model = demo();
-  const reordered = { ...model, concepts: model.concepts.map(item => Object.fromEntries(Object.entries(item).reverse())) };
-  assert.ok(semanticDiff(reordered, model).every(item => !item.added.length && !item.removed.length && !item.changed.length));
-  const added = Object.fromEntries(semanticDiff(model, undefined).map(item => [item.kind, item.added.length]));
-  assert.equal(added.concepts, 4);
-  assert.equal(added.verifiedQueries, 2);
 });
 
 test('launcher forwards semantic writes only for the scoped identity, method, origin and size', async t => {

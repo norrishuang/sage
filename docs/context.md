@@ -12,8 +12,8 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 
 | 工具 | 输入 | 输出 |
 | --- | --- | --- |
-| `list_contexts` | 无 | `contexts`：当前身份可查询的 Context，每项含 `contextId`、名称、别名、生效的语义模型修订与批准时间、行级范围及其允许取值，以及表和指标数量。 |
-| `search_context` | `contextId`、`question` | `context`（Context 的名称与描述），与问题相关的表和列（类型、角色、描述、同义词、非敏感样例值）、join 路径、指标表达式、已验证查询、SOP 条款、行级范围列、`allowedScopeValues`、SQL 方言与规则，以及 `revision`。 |
+| `list_contexts` | 无 | `contexts`：当前身份可查询的 Context，每项含 `contextId`、名称、别名、生效的语义模型修订与批准时间、行级权限维度及其允许取值（未设置维度时 `scopes` 为空），以及表和指标数量。 |
+| `search_context` | `contextId`、`question` | `context`（Context 的名称与描述），与问题相关的表和列（类型、角色、描述、同义词、非敏感样例值）、join 路径、指标表达式、已验证查询、SOP 条款、权限列、`allowedScopeValues`、SQL 方言与规则，以及 `revision`。 |
 | `describe_table` | `contextId`、`table` | 一张表的全部列与关系。 |
 | `execute_sql` | `contextId`、`sql`、可选 `revision` | 列定义、最多 1000 行结果、`truncated`、Athena `queryExecutionId`、扫描字节数，以及服务端核对的表和范围。 |
 
@@ -27,7 +27,7 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 
 - 只接受一条只读 SELECT 或 WITH 语句，不接受注释、DDL、DML、`TABLE(...)` 表函数。
 - 只能读取已批准语义模型中的表。CTE、视图展开后的基表与 `information_schema` 等系统表都在检查范围内。
-- 带行级范围列的表必须按调用者允许的取值过滤，例如 `WHERE plant_id IN ('EAST')`。过滤可写在任一 join 表上，只要引擎能把条件传递到每张受控表。
+- Context 未设置行级权限维度时不要求范围过滤。已设置时，带权限列的表必须按调用者允许的取值过滤，例如 `WHERE plant_id IN ('EAST')`。过滤可写在任一 join 表上，只要引擎能把条件传递到每张受控表。
 - 查询在独立的 `<namespace>-sage-context-sql` Athena 工作组执行，受单次扫描上限和 30 秒执行时间限制。
 
 错误以结构化形式返回，Agent 可据此自行修正后重试：

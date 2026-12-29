@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { createDataAccess } from './authz/data-access.mjs';
-import { configureIdentity, permits, readAccessGroups } from './authz/identity.mjs';
+import { configureIdentity, permits, permitted, readAccessGroups } from './authz/identity.mjs';
 import { createRateLimiter, readRateLimits } from './authz/rate-limit.mjs';
 import { fixtureMetadata, loadRegistry, queryFixture } from './release/registry.mjs';
 import { fail, SageError } from './errors.mjs';
@@ -66,7 +66,7 @@ const messages = {
   CONTEXT_EXISTS: [409, 'Context 编号已存在，请换一个编号。'],
   CONTEXT_STATIC: [409, '该 Context 由部署配置定义，只能查看，不能在工作台修改。'],
   CONTEXT_ARCHIVED: [409, '该 Context 已归档，不能再修改。'],
-  PLANT_EXISTS: [409, '该范围取值已由部署配置定义，不能重新定义。'],
+  PLANT_EXISTS: [409, '该维度取值已由部署配置定义，不能重新定义。'],
   SOURCE_EXISTS: [409, '该数据库已接入此 Context。'],
   SOURCE_ACCESS_REQUIRED: [409, 'Workbench 角色尚无该数据库的 Lake Formation 权限，请按 details 授权后重新检查。'],
   ADMIN_INPUT_INVALID: [422, '管理输入未通过校验，请按 details 修改后重试。'],
@@ -108,6 +108,8 @@ const t5Routes = [
   .replace(':digest', '([a-f0-9]{64})') + '$') }));
 const semanticRoutes = [
   route('GET', 'semantic', 'ontologies.read', 'semantic.state'),
+  route('GET', 'semantic/revisions', 'ontologies.read', 'semantic.revisions'),
+  route('GET', 'semantic/diff', 'ontologies.read', 'semantic.diff'),
   route('GET', 'semantic/revisions/:revision', 'ontologies.read', 'semantic.revision'),
   route('GET', 'semantic/scans/:scan', 'ontologies.read', 'semantic.scan.detail'),
   route('POST', 'semantic/scans', 'ontologies.write', 'semantic.scan'),
@@ -117,6 +119,14 @@ const semanticRoutes = [
   route('POST', 'semantic/reviews', 'candidates.review', 'semantic.review')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
   .replace(':scan', '([a-f0-9-]{36})') + '$') }));
+// The only API path that takes a query string: from (optional) and to, each one revision given once.
+const diffPath = /^\/v1\/contexts\/[a-z0-9.-]+\/semantic\/diff$/;
+function readDiffQuery(params) {
+  const names = [...params.keys()];
+  if (!names.includes('to') || new Set(names).size !== names.length
+    || !names.every(name => ['from', 'to'].includes(name) && /^[a-f0-9]{64}$/.test(params.get(name)))) reject('BAD_REQUEST');
+  return { from: params.get('from') ?? undefined, to: params.get('to') };
+}
 const maintenance = [
   route('POST', 'preview', 'preview'),
   route('GET', 'manifest', 'manifest'),
@@ -216,7 +226,7 @@ function displayScopes(grants, catalog) {
     if (scoped.length === 0) return [];
     const plants = [...new Set(scoped.flatMap(grant => grant.plants))];
     const askPlants = plantAccess(scoped, domain.id, 'ask');
-    return [{ id: domain.id, name: domain.name, plants, roles: [...new Set(scoped.map(grant => grant.role))],
+    return [{ id: domain.id, name: domain.name, description: domain.description ?? null, plants, roles: [...new Set(scoped.map(grant => grant.role))],
       grants: scoped.map(({ role, plants: allowed }) => ({ role, plants: allowed })),
       exampleQuestions: askPlants.length ? domain.exampleQuestions.filter(question =>
         matching(catalog.plants, question).every(({ id }) => askPlants.includes(id))) : [] }];
@@ -312,6 +322,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
   let semanticService;
   const admin = configureAdmin({ env, registry, accessGroups: groups, dependencies: adminDependencies,
     staticSemantic: domainId => semanticService?.config(domainId),
+    syncAccess: async domainId => await semanticService?.syncAccess(domainId) ?? null,
     onError: () => audit({ event: 'sage.admin.catalog', outcome: 'unavailable' }) });
   const t4 = configureSources(env, catalog, t4Dependencies);
   const t5 = configureOntology(env, catalog, t4, t5Dependencies);
@@ -333,7 +344,11 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     },
     ...(admin.documents ? { documents: domainId => admin.documents.modelDocuments(domainId) } : {}),
     // Lake Formation sync must not revoke access because of a stale managed catalog, so it reads the catalog now.
-    ...(admin.effective.managed ? { accessGroups: async () => (await admin.effective.get({ fresh: true })).groups } : {}),
+    ...(admin.effective.managed ? { accessGroups: async () => (await admin.effective.get({ fresh: true })).groups,
+      contexts: async () => (await admin.effective.get({ fresh: true })).catalog.domains.map(({ id }) => id),
+      recordAccess: async (domainId, access) => {
+        if (!catalog.domains.some(({ id }) => id === domainId)) await admin.store.recordAccessSync({ domainId, access });
+      } } : {}),
     ...semanticAdapters });
   const semantic = env.SAGE_DEMO_SEMANTIC_JSON
     ? withDemoModel(semanticService, { json: env.SAGE_DEMO_SEMANTIC_JSON, catalog, audit, now: state.now }) : semanticService;
@@ -367,6 +382,8 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     const matchScope = question => ({
       domains: matching(view.scopeCatalog.domains, question), plants: matching(view.scopeCatalog.plants, question)
     });
+    // A fixed Context answers every question, whichever Contexts the question names. Plants are still recognised.
+    const matcherFor = domain => domain ? question => ({ domains: [domain], plants: matchScope(question).plants }) : matchScope;
     const plantName = id => catalog.plants.find(plant => plant.id === id).name;
     let status = 200;
     let body;
@@ -410,7 +427,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
       auth.identity = { ...auth.identity, grants: [...staticGrants, ...view.grantsFor(auth.identity)] };
       const { issuer, subject, grants, accessGroups } = auth.identity;
       trace.actor = { issuer, subject };
-      if (url.search) reject('BAD_REQUEST');
+      if (url.search && !(req.method === 'GET' && diffPath.test(pathname))) reject('BAD_REQUEST');
       const semanticRelayAction = /^\/internal\/model\/semantic-(sql|answer)$/.exec(pathname)?.[1];
       if (mcpOrigin && semanticRelayAction) {
         trace.action = 'model.semantic-' + semanticRelayAction;
@@ -422,7 +439,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         const { contextId: domainId, revision } = input;
         if (typeof domainId !== 'string' || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) reject('BAD_REQUEST');
         const allowed = plantAccess(grants, domainId, 'ask');
-        if (!catalog.domains.some(({ id }) => id === domainId) || !allowed.length) reject('FORBIDDEN');
+        if (!catalog.domains.some(({ id }) => id === domainId) || !permitted(grants, domainId, 'ask')) reject('FORBIDDEN');
         Object.assign(trace, { contextId: domainId, policyDecision: 'allowed', model: { revision } });
         return semanticRelay[semanticRelayAction]({ ...input, domainId, allowed }, trace.model);
       }
@@ -465,7 +482,12 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
           plants: catalog.plants.filter(({ id }) => grants.some(grant => grant.plants.includes(id)))
             .map(({ id, name }) => ({ id, name })),
           capabilities: { mode, legacyModules: mode !== 'lightweight',
-            catalogAdmin: grants.some(grant => permits(grant, 'catalog.admin')) } };
+            catalogAdmin: grants.some(grant => permits(grant, 'catalog.admin')),
+            // Static (deployment) administrators may browse Glue and attach data sources.
+            platformAdmin: staticGrants.some(grant => permits(grant, 'catalog.admin')),
+            // A model that scans use for induction, and /v1/ask for writing SQL.
+            modelConfigured: Boolean(semanticAdapters.chat || model),
+            mcpEndpoint: mcpOrigin ? new URL('/mcp', mcpOrigin).href : null } };
       }
       const adminRoute = pathname.startsWith('/v1/admin/') && matchAdminRoute(req.method, pathname);
       if (pathname.startsWith('/v1/admin/')) {
@@ -484,7 +506,8 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
           params: adminRoute.params });
         if (adminRoute.fields) {
           trace.admin = { version: result.version, ...(result.replayed ? { replayed: true } : {}),
-            ...(result.source ? { database: result.source.database, access: result.source.access } : {}) };
+            ...(result.source ? { database: result.source.database, access: result.source.access } : {}),
+            ...(result.access ? { sync: { ...result.access, errors: result.access.errors.length } } : {}) };
         }
         return result;
       }
@@ -498,15 +521,16 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         await limit('askPerMinute', auth.identity, trace);
         if (t9Mode === 'active' || pathname === '/v1/ask/t9') {
-          const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel']);
+          const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel', 'contextId']);
+          const fixed = fixedContext(payload.contextId, grants);
           if (payload.useModel !== undefined && typeof payload.useModel !== 'boolean') reject('BAD_REQUEST');
           if (payload.useModel && (mcpOrigin ? !model && !semanticRelay : (env.SAGE_T9_USE_MODEL !== 'true' || !env.SAGE_OIDC_JWKS_JSON))) {
             reject('FORBIDDEN');
           }
-          return runConversation(payload, auth.identity, authorization[0]);
+          return runConversation(payload, auth.identity, authorization[0], fixed);
         }
-        const { question } = await readQuestion(req, ['question']);
-        return answer(question, 'ask', grants);
+        const { question, contextId } = await readQuestion(req, ['question', 'contextId']);
+        return answer(question, 'ask', grants, { fixed: fixedContext(contextId, grants) });
       }
 
       const path = /^\/v1\/contexts\/([a-z0-9.-]+)\/(.+)$/.exec(pathname);
@@ -515,7 +539,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         const [, domainId] = path;
         trace.action = documentEndpoint.action;
         trace.contextId = domainId;
-        if (!plantAccess(grants, domainId, documentEndpoint.permission).length) reject('FORBIDDEN');
+        if (!permitted(grants, domainId, documentEndpoint.permission)) reject('FORBIDDEN');
         trace.policyDecision = 'allowed';
         const payload = documentEndpoint.fields ? await readBody(req, documentEndpoint.fields, documentBodyLimit) : undefined;
         trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
@@ -537,15 +561,16 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         const { action, permission } = semanticEndpoint;
         trace.action = action;
         trace.contextId = domainId;
-        if (!plantAccess(grants, domainId, permission).length) reject('FORBIDDEN');
+        if (!permitted(grants, domainId, permission)) reject('FORBIDDEN');
         if (!semantic) reject('NOT_IMPLEMENTED');
         trace.policyDecision = 'allowed';
+        const query = action === 'semantic.diff' ? readDiffQuery(url.searchParams) : undefined;
         const fields = semanticFields[action];
         const payload = fields ? await readBody(req, fields, action === 'semantic.draft' ? 1024 * 1024 : MAX_BODY) : undefined;
         trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
           ? payload.operationId : undefined;
-        const result = await semantic.handle({ action, domainId, resourceId, actor: { issuer, subject }, payload });
-        trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision,
+        const result = await semantic.handle({ action, domainId, resourceId, query, actor: { issuer, subject }, payload });
+        trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision ?? result.to,
           scanId: result.scan?.id, version: result.version };
         return { contextId: domainId, ...result };
       }
@@ -698,7 +723,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         const { question, candidateId, preparationId } = await readQuestion(req, ['question', 'candidateId', 'preparationId']);
         if (typeof candidateId !== 'string' || !/^[a-z0-9.-]{1,128}$/.test(candidateId)) reject('BAD_REQUEST');
         if (preparationId !== undefined && (typeof preparationId !== 'string' || !/^[a-f0-9]{64}$/.test(preparationId))) reject('BAD_REQUEST');
-        return answer(question, 'preview', grants, domain, candidateId, preparationId);
+        return answer(question, 'preview', grants, { previewDomain: domain, candidateId, preparationId });
       }
       if (endpoint.action === 'candidates.list') {
         const candidates = domain.candidates.map(({ id, revisionId }) => ({ id, manifest: getManifest(revisionId) }))
@@ -718,18 +743,29 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
       reject('NOT_IMPLEMENTED');
     }
 
-    async function runConversation(payload, identity, bearer) {
+    // The Context a question is bound to by contextId. An unknown Context is refused like an unauthorized one.
+    function fixedContext(contextId, grants) {
+      if (contextId === undefined) return undefined;
+      if (typeof contextId !== 'string' || !/^[a-z][a-z0-9-]{0,63}$/.test(contextId)) reject('BAD_REQUEST');
+      const domain = catalog.domains.find(({ id }) => id === contextId);
+      if (!domain || !permitted(grants, contextId, 'ask')) reject('FORBIDDEN');
+      trace.contextId = contextId;
+      return domain;
+    }
+
+    async function runConversation(payload, identity, bearer, fixed) {
       const turn = await conversations.begin(payload, identity);
       let update;
       try {
         const resolved = resolveAskScope({ catalog, grants: identity.grants, question: payload.question.normalize('NFKC'),
-          turn, optionId: payload.optionId, matchScope, plantAccess });
+          turn, optionId: payload.optionId, matchScope: matcherFor(fixed), plantAccess });
         if (!resolved.scope) {
           const options = clarificationOptions(resolved.scopes, plantName);
           update = { pending: options.length ? { question: resolved.question, options, useModel: payload.useModel } : undefined };
           trace.resolution = options.length ? 'ambiguous' : 'unmatched';
           return { status: 'clarification_required', conversationId: turn.id,
-            clarification: options.length ? '请确认要查询哪项业务和哪个工厂。' : '请补充要查询的业务事项或使用可见 Context 的示例。',
+            clarification: options.length ? fixed ? '请确认要查询的范围。'
+              : options.some(({ plant }) => plant) ? '请确认要查询哪项业务和哪个工厂。' : '请确认要查询哪个 Context。' : '请补充要查询的业务事项或使用可见 Context 的示例。',
             options: options.map(({ scope, ...publicOption }) => publicOption) };
         }
 
@@ -767,7 +803,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     async function answerSemantic({ domain, plant, question, approved: { revision, model: semanticModel, approvedAt }, useModel, previous,
       bearer }) {
       Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed', semantic: { revision } });
-      const focus = Object.fromEntries((semanticModel.scopes ?? []).map(({ id }) => [id, [plant]]));
+      const focus = plant === null ? {} : Object.fromEntries((semanticModel.scopes ?? []).map(({ id }) => [id, [plant]]));
       let response;
       let result;
       try {
@@ -827,9 +863,9 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         ...(candidate ? { candidateId } : {}), ...(context ? { context } : {}), view: preview ? 'preview' : 'published' } };
     }
 
-    async function answer(question, permission, grants, previewDomain, candidateId, preparationId) {
+    async function answer(question, permission, grants, { previewDomain, candidateId, preparationId, fixed }) {
       const normalized = question.normalize('NFKC');
-      const matched = matchScope(normalized);
+      const matched = matcherFor(fixed)(normalized);
       const possible = resolveScope(catalog, grants, permission, matched, previewDomain?.id);
       let candidate;
       if (previewDomain) {

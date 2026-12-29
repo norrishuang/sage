@@ -56,7 +56,7 @@ test('domains are created with history, replayed by operation and protected by t
     && error.details.includes('context.id must match ^[a-z][a-z0-9-]{0,63}$')
     && error.details.includes('context.scope is missing label'));
   await assert.rejects(store.createDomain({ actor: admin, operationId: 'op-6b', expectedVersion: 1, domain: { ...domain, id: 'finance',
-    plants: ['SOUTH'] } }), error => /unknown scope values SOUTH/.test(error.details[0]));
+    plants: ['SOUTH'] } }), error => /unknown dimension values SOUTH/.test(error.details[0]));
   await code(store.updateDomain({ actor: admin, operationId: 'op-7', expectedVersion: 1, domainId: 'replenishment',
     domain: { name: 'x', scope: domain.scope, plants: ['EAST'] } }), 'CONTEXT_STATIC');
   await code(store.updateDomain({ actor: admin, operationId: 'op-8', expectedVersion: 1, domainId: 'missing',
@@ -143,4 +143,51 @@ test('sources attach once per database and record checks and removals', async ()
   assert.deepEqual(removed.domain.sources, []);
   assert.deepEqual((await store.read()).history.map(({ event }) => event),
     ['domain.created', 'source.attached', 'source.checked', 'source.removed']);
+});
+
+test('a domain without a dimension has whole-Context grants, and dimension changes never widen a grant', async () => {
+  const { store } = setup();
+  const actor = admin;
+  const update = (expectedVersion, change) => store.updateDomain({ actor, operationId: 'u' + expectedVersion, expectedVersion,
+    domainId: 'finance', domain: { name: '财务', ...change } });
+  await code(store.createDomain({ actor, operationId: 'x', expectedVersion: 0, domain: { id: 'finance', name: '财务', scope: null,
+    plants: ['EAST'] } }), 'ADMIN_INPUT_INVALID');
+  await code(store.createDomain({ actor, operationId: 'x', expectedVersion: 0, domain: { id: 'finance', name: '财务' } }), 'ADMIN_INPUT_INVALID');
+  const { domain: created } = await store.createDomain({ actor, operationId: 'c', expectedVersion: 0,
+    domain: { id: 'finance', name: '财务', scope: null } });
+  assert.deepEqual([created.scope, created.plants, created.grants[0].plants], [null, [], []]);
+  const group = { principal: { type: 'group', id: 'north-sales' }, role: 'planner' };
+  await code(store.setGrants({ actor, operationId: 'g0', expectedVersion: 1, domainId: 'finance', grants: [{ ...group, plants: ['EAST'] }] }),
+    'ADMIN_INPUT_INVALID');
+  const { domain: granted } = await store.setGrants({ actor, operationId: 'g', expectedVersion: 1, domainId: 'finance', grants: [group] });
+  assert.deepEqual(granted.grants, [{ ...group, plants: [] }]);
+  await code(store.attachSource({ actor, operationId: 's', expectedVersion: 2, domainId: 'finance',
+    source: { database: 'ledger', scopeColumn: 'region' }, assessment: { access: 'ready' } }), 'ADMIN_INPUT_INVALID');
+
+  const scope = { id: 'region', label: '区域' };
+  const scoped = await store.updateDomain({ actor, operationId: 'on', expectedVersion: 2, domainId: 'finance',
+    domain: { name: '财务', scope, plants: ['EAST', 'NORTH'] }, plants });
+  assert.equal(scoped.accessChanged, true);
+  assert.deepEqual(scoped.domain.grants, [{ ...group, plants: ['EAST', 'NORTH'] }]);
+  assert.equal((await update(3, { scope, plants: ['EAST', 'NORTH'] })).accessChanged, false);
+  const subject = { principal: { type: 'subject', id: 'carol' }, role: 'planner' };
+  await store.setGrants({ actor, operationId: 'g2', expectedVersion: 4, domainId: 'finance',
+    grants: [{ ...group, plants: ['EAST', 'NORTH'] }, { ...subject, plants: ['NORTH'] }] });
+  const whole = await update(5, { scope: null, plants: [] });
+  assert.deepEqual(whole.domain.grants, [{ ...group, plants: [] }]);
+  assert.equal((await store.read()).history.at(-1).droppedGrants, 1);
+});
+
+test('the last Lake Formation sync is kept without changing the catalog version, also for an archived domain', async () => {
+  const { store } = setup();
+  await store.createDomain({ actor: admin, operationId: 'c', expectedVersion: 0, domain, plants });
+  await store.archiveDomain({ actor: admin, operationId: 'a', expectedVersion: 1, domainId: 'ecommerce' });
+  const access = { syncedAt: 'now', created: 0, updated: 0, deleted: 1, granted: 0, revoked: 2,
+    errors: [{ operation: 'revoke', entry: 'x', error: 'AccessDeniedException' }] };
+  assert.equal((await store.recordAccessSync({ actor: admin, domainId: 'ecommerce', access })).version, 2);
+  await store.recordAccessSync({ domainId: 'ecommerce', access: { ...access, errors: [] } });
+  const state = await store.read();
+  assert.deepEqual(state.domains[0].accessSync.errors, []);
+  assert.deepEqual(state.history.map(({ event, failed }) => [event, failed]),
+    [['domain.created', undefined], ['domain.archived', undefined], ['access.synced', 1]]);
 });

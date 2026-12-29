@@ -262,3 +262,11 @@ test('deterministic answers use business labels, units, plant names and SOP sect
     rows: [{ supplier_name: '供应商甲', unit_price_cny: 350 }, { supplier_name: '供应商乙', unit_price_cny: 1234.5 }] }, undefined, { context });
   assert.equal(many, '共 2 条结果：\n· 供应商名称 供应商甲：含税单价 350 元\n· 供应商名称 供应商乙：含税单价 1,234.5 元\n依据：《加急补货 SOP》3.1 判定短缺。');
 });
+
+test('a Context without a row-level dimension is asked without a focus', async t => {
+  const { calls, run } = await runtime(t, { executions: [done(undefined, {})], sql: [written('SELECT 1')],
+    search: { ...context, allowedScopeValues: {}, scopes: [] } });
+  const { result } = await run({ focus: {} });
+  assert.equal(result.status, 'answered');
+  assert.deepEqual([calls.execute.length, calls.sql[0].focus], [1, {}]);
+});

@@ -91,12 +91,12 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 
 业务域、数据源、文档和授权都在工作台“管理”页完成，保存在状态桶的 `admin/` 与 `documents/` 前缀下（开启版本控制），无需修改部署配置或重新部署。具备 `admin` 角色的身份可以操作。
 
-1. **新建业务域**：填写 ID、名称、别名、说明，以及行级范围维度（例如“区域”“店铺”“工厂”）和取值。业务域不限场景，例如电商、财务或供应链。
-2. **挂载数据源**：在“数据源”页浏览工作台能看到的 Glue 数据库和表，或按名称挂载尚不可见的数据库，可设置表名包含/排除规则和范围列（例如 `region_code`）。挂载时检查 Lake Formation 权限与表存储位置注册：
+1. **新建业务域**：填写 ID、名称、别名、说明，以及可选的行级权限维度（例如“区域”“店铺”“工厂”）和维度取值。不设置维度时，授权覆盖整个 Context，数据源不需要权限列。业务域不限场景，例如电商、财务或供应链。
+2. **挂载数据源**：在“数据源”页浏览工作台能看到的 Glue 数据库和表，或按名称挂载尚不可见的数据库，可设置表名包含/排除规则和权限列（例如 `region_code`，仅在设置了行级权限维度时）。缺少权限列的表对获得授权的人全部可见，页面会列出这些表。挂载时检查 Lake Formation 权限与表存储位置注册：
    - 工作台角色是 Lake Formation 数据湖管理员时，挂载会自动授予工作台读取权限，状态为“可读取”。
    - 否则状态为“需要授权”，页面给出需要 Lake Formation 管理员执行的 `aws lakeformation grant-permissions` 命令；执行后点“重新检查”。表存储位置未在 Lake Formation 注册时，页面给出 `register-resource` 命令。
 3. **上传文档**：在“语义模型”页为业务域上传 SOP、术语表或制度文本（UTF-8 文本或 Markdown，最大 256 KB）。系统按编号或 Markdown 标题拆分章节，扫描和问答时作为业务规则使用。
-4. **授权**：在“授权”页为访问组或 OIDC 主体分配业务域角色（例如 `planner`、`editor`、`reviewer`）和可见的范围值。
+4. **授权**：在“授权”页为访问组或 OIDC 主体分配业务域角色（例如 `planner`、`editor`、`reviewer`）和可见的维度取值。保存授权、调整维度取值或归档后，立即按当前生效的语义修订同步 Lake Formation；失败项在“访问控制”页标为“未生效”，可以重试，授权本身不回滚。
 5. **扫描与发布**：编辑者在“语义模型”页发起扫描。服务读取 Glue 表结构，用 Athena 抽样统计非空数、近似去重数和低基数非敏感列的样例值；配置模型后，把表结构、统计值、允许的样例值和文档章节发送给模型，生成概念、关系、指标、已验证查询和业务描述，逐项校验，无效内容丢弃并记入扫描报告。编辑者确认或修改后提交，由另一名审核者批准。批准前用 Athena `EXPLAIN` 编译每条已验证查询；配置访问组时同步 Lake Formation 权限。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，并立即成为该业务域 MCP 工具与 Playground 使用的上下文。
 
 部署配置中的 `semantic.domains`、`domains` 与 `scopeValues` 仍然有效，这些业务域在“管理”页显示为只读。
@@ -112,15 +112,15 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 
 配置 `accessGroups` 后，`execute_sql` 与 Playground 的查询以调用者所属访问组的 IAM 角色执行，会话的 `SourceIdentity` 为用户的 OIDC subject（不符合 STS 字符规则时为其摘要），CloudTrail 与 Athena 记录可追溯到具体用户。每个组的查询结果写入独立的工作组和 S3 前缀，组之间无法读取彼此的结果。
 
-批准语义模型修订时，Workbench 在标记批准前同步 Lake Formation：为每个组和每张带行级范围的表创建 `sage_<组>_<表>` 数据单元格过滤器，例如 `plant_id IN ('EAST')`，并排除标记为 `restricted` 的列；把过滤器或表的 `SELECT` 授予组角色，撤销不再需要的授权和过滤器。同步失败时修订不会被批准，响应列出失败项。Workbench 同时保留基于 `EXPLAIN` 的范围检查，便于 Agent 获得可修正的错误。
+批准语义模型修订时，Workbench 在标记批准前同步 Lake Formation；授权、维度取值变更和归档后也会同步：为每个组和每张带权限列的表创建 `sage_<组>_<表>` 数据单元格过滤器，例如 `plant_id IN ('EAST')`，并排除标记为 `restricted` 的列；把过滤器或表的 `SELECT` 授予组角色，撤销不再需要的授权和过滤器。同步失败时修订不会被批准，响应列出失败项。Workbench 同时保留基于 `EXPLAIN` 的范围检查，便于 Agent 获得可修正的错误。
 
 前提与约束：
 
 - 表的 S3 数据位置必须已在 Lake Formation 注册，Athena 才会使用 Lake Formation 下发的凭据读取数据。未注册时组角色会因缺少 S3 权限而失败。
 - 部署角色需要能把语义数据库的 `DESCRIBE` 与表的 `SELECT`、`DESCRIBE` 连同授权选项授予 Workbench 任务角色。
-- 一个 Glue 数据库只能属于一个业务域。同步按数据库管理组角色的授权。
+- 建议一个 Glue 数据库只属于一个 Context。同一访问组通过多个 Context 读取同一张表时，Lake Formation 过滤器取各 Context 行范围的并集，并排除任一模型标记为 `restricted` 的列。
 - `IAMAllowedPrincipals`、LF-Tag 授权以及不以 `sage_` 开头的过滤器不受 SAGE 管理，可能放宽访问，应由数据湖管理员清理。
-- 分区列不能做列级排除。行级范围列应为字符串列。
+- 分区列不能做列级排除。权限列应为字符串列。
 - 用户同时属于对同一业务域有 `ask` 权限的多个访问组时，查询以 `ACCESS_AMBIGUOUS` 拒绝。按 subject 配置的 `oidc.roles` 用户仍使用 Workbench 任务角色，只受 Workbench 的范围检查约束，生产环境建议全部改为访问组。
 - 从配置中删除访问组前，先把它的授权改为空并批准一次修订，以撤销其 Lake Formation 授权。
 

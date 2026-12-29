@@ -1,5 +1,5 @@
 // Production adapters for the semantic model lifecycle, configured from the task environment.
-import { applyAccess, planAccess } from '../authz/lake-formation-sync.mjs';
+import { applyAccess, planContexts } from '../authz/lake-formation-sync.mjs';
 import * as retrieval from '../context/retrieval.mjs';
 import { createSqlExecutor } from '../mcp/athena-executor.mjs';
 import { createCatalogScanner } from '../scan/catalog.mjs';
@@ -40,18 +40,10 @@ export function semanticDefaults(env) {
     executor,
     // Tables of the previously approved revision stay in the plan so removed tables lose their grants and filters.
     // effective.groups carries the access groups with their managed grants added; it defaults to the static groups.
+    // effective.others are the approved models of the other Contexts, whose permissions on shared tables must stay.
     syncAccess: groups.length ? (model, previous, effective) => {
       const current = effective?.groups ?? groups;
-      const plan = planAccess({ model, groups: current, catalogId: accountId });
-      if (previous) {
-        const old = planAccess({ model: previous, groups: current, catalogId: accountId });
-        const merge = (current, previous, key) => {
-          const known = new Set(current.map(key));
-          return [...current, ...previous.filter(item => !known.has(key(item)))];
-        };
-        plan.tables = merge(plan.tables, old.tables, item => item.catalogId + '.' + item.database + '.' + item.table);
-        plan.databases = merge(plan.databases, old.databases, item => item.catalogId + '.' + item.database);
-      }
+      const plan = planContexts({ model, previous, others: effective?.others, groups: current, catalogId: accountId });
       return applyAccess({ plan, groups: current, catalogId: accountId, signal: AbortSignal.timeout(45_000) });
     } : undefined,
     // Approval compiles verified queries without a caller scope; execute_sql enforces scopes per caller.
