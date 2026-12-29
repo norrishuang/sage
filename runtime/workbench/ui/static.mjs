@@ -28,6 +28,7 @@ const assets = new Map([
   ['/sage-ui/context-ontology.mjs', asset('context-ontology.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology-graph.mjs', asset('context-ontology-graph.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology-import.mjs', asset('context-ontology-import.mjs', 'text/javascript; charset=utf-8')],
+  ['/sage-ui/context-ontology-suggest.mjs', asset('context-ontology-suggest.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/settings.mjs', asset('settings.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/parts.mjs', asset('parts.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/documents.mjs', asset('documents.mjs', 'text/javascript; charset=utf-8')],

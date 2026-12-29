@@ -1605,6 +1605,68 @@ test('ontology edits, undo, redo and history follow the roles and return operati
   assert.deepEqual([redone.status, redone.data.draft.revision], [200, edited.data.draft.revision]);
 });
 
+test('AI ontology suggestions follow the roles, report model failures and apply picked items', async t => {
+  let state = { sequence: 0, version: 0, draft: null, review: null, approved: null, scans: [], history: [], operations: {} };
+  const artifacts = new Map();
+  const store = { load: async () => ({ state: structuredClone(state), etag: String(state.sequence) }),
+    save: async (scope, etag, next) => { state = structuredClone(next); return true; },
+    putArtifact: async (scope, kind, id, value) => { artifacts.set(kind + id, value); return value; },
+    getArtifact: async (scope, kind, id) => artifacts.get(kind + id) ?? null };
+  const answers = [];
+  const chat = { model: 'fake-model', completeJson: async () => {
+    const next = answers.shift();
+    if (next instanceof Error) throw next;
+    return { value: next, usage: {}, model: 'fake-model' };
+  } };
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const settings = { ...env, SAGE_SEMANTIC_DOMAINS_JSON: JSON.stringify({ replenishment: { databases: ['sage_demo'] } }) };
+  const { request, traces } = await service(t, { env: settings, semanticDependencies: { store, chat } });
+  const path = '/v1/contexts/replenishment/semantic/ontology/suggestions';
+  await request('/v1/contexts/replenishment/semantic/draft', { subject: 'editor-east', method: 'PUT',
+    body: { operationId: 'draft', expectedVersion: 0, model } });
+  const body = { operationId: 's1', expectedVersion: 1, intent: '为物料清单补充同义词' };
+  const suggest = (subject, input = body) => request(path, { subject, body: input });
+  error(await suggest(undefined), 401, 'UNAUTHENTICATED');
+  for (const subject of ['planner-east', 'reviewer-east']) error(await suggest(subject), 403, 'FORBIDDEN');
+  error(await suggest('editor-east', { ...body, extra: 1 }), 400, 'BAD_REQUEST');
+  answers.push(new SageError('MODEL_TIMEOUT'), new SageError('MODEL_UNAVAILABLE'));
+  error(await suggest('editor-east'), 504, 'MODEL_TIMEOUT');
+  error(await suggest('editor-east'), 503, 'MODEL_UNAVAILABLE');
+
+  answers.push({ rationale: '补充同义词', changes: [{ op: { op: 'addSynonym', target: { concept: 'BomEntry' }, synonym: '用料' }, reason: '常用叫法' },
+    { op: { op: 'deleteConcept', id: 'Nobody' } }] });
+  const created = await suggest('editor-east');
+  assert.deepEqual([created.status, created.data.contextId, created.data.suggestion.status, created.data.suggestion.items.map(item => item.valid)],
+    [200, 'replenishment', 'pending', [true, false]]);
+  const { id } = created.data.suggestion;
+  assert.ok(traces.some(trace => trace.action === 'semantic.ontology.suggest' && trace.status === 200));
+  const listed = await request(path, { subject: 'reviewer-east' });
+  assert.deepEqual([listed.status, listed.data.suggestions.map(item => item.id)], [200, [id]]);
+  assert.equal((await request(path + '/' + id, { subject: 'reviewer-east' })).data.suggestion.items.length, 2);
+  error(await request(path, { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  error(await request(path + '/nope', { subject: 'reviewer-east' }), 404, 'NOT_FOUND');
+
+  const apply = (subject, items) => request(path + '/' + id + '/apply', { subject, body: { operationId: 'a', expectedVersion: 1, items } });
+  error(await apply('reviewer-east', [0]), 403, 'FORBIDDEN');
+  const refused = await apply('editor-east', [0, 1]);
+  assert.deepEqual([refused.status, refused.data.error.code], [422, 'ONTOLOGY_OPS_INVALID']);
+  assert.match(refused.data.error.details[0], /^\/items\/1 did not pass the checks: deleteConcept: concept Nobody does not exist/);
+  const applied = await apply('editor-east', [0]);
+  assert.deepEqual([applied.status, applied.data.version, applied.data.suggestion.status, applied.data.change.summary],
+    [200, 2, 'applied', ['为 BomEntry 添加同义词「用料」']]);
+  error(await request(path + '/' + id + '/discard', { subject: 'editor-east', body: { operationId: 'd' } }), 409, 'SUGGESTION_CLOSED');
+
+  answers.push({ rationale: '', changes: [{ op: { op: 'addSynonym', target: { concept: 'SupplierQuote' }, synonym: '报价单' } }] });
+  const second = (await suggest('editor-east', { ...body, operationId: 's2', expectedVersion: 2 })).data.suggestion;
+  await request('/v1/contexts/replenishment/semantic/ontology/undo', { subject: 'editor-east', body: { operationId: 'u', expectedVersion: 2 } });
+  error(await request(path + '/' + second.id + '/apply', { subject: 'editor-east', body: { operationId: 'a2', expectedVersion: 3, items: [0] } }),
+    409, 'SUGGESTION_STALE');
+  const checked = await request(path + '/' + second.id + '/check', { subject: 'editor-east', body: { operationId: 'c', expectedVersion: 3 } });
+  assert.deepEqual([checked.status, checked.data.suggestion.stale], [200, false]);
+  const discarded = await request(path + '/' + second.id + '/discard', { subject: 'editor-east', body: { operationId: 'd' } });
+  assert.deepEqual([discarded.status, discarded.data.suggestion.status], [200, 'discarded']);
+});
+
 test('approved semantic models answer through AgentCore and MCP, and other domains keep the legacy flow', async t => {
   const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
   const revision = 'c'.repeat(64);

@@ -8,6 +8,7 @@ import { notConnected, semanticAccess, semanticState } from './semantic.mjs';
 import { originBadge } from './context-model.mjs';
 import { graph } from './context-ontology-graph.mjs';
 import { cardinalities, columnOptions, importPanel, joinFields, select, sourceOptions, tableName } from './context-ontology-import.mjs';
+import { suggestionPanel } from './context-ontology-suggest.mjs';
 
 const draftBytes = 1024 * 1024;
 const propertyId = /^[a-z][A-Za-z0-9]{0,63}$/;
@@ -275,10 +276,12 @@ export async function ontologyTab(domain, actions) {
     const editor = access.edit && draftEditor(model, data, actions, view);
     const { approved } = data;
     const imports = editor ? importPanel({ data, model, session, actions, unsaved: editor.unsaved, done }) : [];
+    const suggestions = editor && await suggestionPanel({ data, actions, unsaved: editor.unsaved, done: notice => actions.refresh(notice) });
     return [session && imports[0],
       panel('概念与关系', el('p', { class: 'muted' }, label + ' ', hash(current.revision), access.edit
         ? '。修改保存为草稿，与语义模型一起提交审核。' : '。当前身份只能查看。'),
       editor ? editor.nodes : ontologyView(model, null, view)),
+      suggestions,
       panel('导出', muted('导出为 Turtle，包含概念、关系、数据表和映射，可由 Protégé 等工具打开。'), el('div', { class: 'suggestions' },
         approved && exportLink(domain.id, approved.revision, '导出已生效修订'),
         current.revision !== approved?.revision && exportLink(domain.id, current.revision, '导出' + label))),
