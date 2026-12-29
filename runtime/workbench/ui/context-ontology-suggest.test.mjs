@@ -29,6 +29,7 @@ async function open(t, { role = 'editor', list = [], detail = suggestion(), resp
     scans: [], history: [] };
   const session = await launch(t, { subject: role === 'editor' ? 'editor-east' : 'reviewer-east', base: '/v1/contexts/replenishment/',
     respond: call => respond(call) ?? (call.path === 'semantic' ? [200, data]
+      : call.path.endsWith('/coverage') ? [200, { counts: { questions: 0, covered: 0, partial: 0, uncovered: 0 }, rate: null, questions: [] }]
       : call.path.startsWith('semantic/revisions/') ? [200, { model: demo() }]
         : call.path === 'semantic/ontology/suggestions' && call.method === 'GET' ? [200, { revision, version: 3, suggestions: list }]
           : call.path === 'semantic/ontology/suggestions/' + id ? [200, { suggestion: detail }] : null) });

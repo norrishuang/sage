@@ -145,7 +145,7 @@ export async function evaluationsSection(context, actions, { pollMs = 3000 } = {
     const result = latestOf(question.id);
     const current = result && latest.revision === revision;
     const runOne = edit && button('运行此题', () => start('semantic/evaluations/' + question.id + '/run', { revision }, runOne), 'run-evaluation');
-    return el('div', { class: 'semantic-item', 'data-evaluation': question.id },
+    return el('div', { class: 'semantic-item', id: 'evaluation-' + question.id, 'data-evaluation': question.id },
       el('div', {}, el('strong', {}, question.question), ' ', tone(statuses[question.status] ?? [question.status]),
         question.required && [' ', badge('阻断发布', 'access-blocked')]),
       facts([['标识', code(question.id)], ['预期结果', expectedText(question)], ['维度取值', joined(question.scopeValues)],

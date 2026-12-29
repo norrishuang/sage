@@ -64,7 +64,8 @@ function suggestionView(suggestion, { data, actions, unsaved, done, show }) {
     control.status, control.feedback);
 }
 
-export async function suggestionPanel({ data, actions, unsaved, done }) {
+// hooks.propose(intent), when hooks is given: fills in an intent from elsewhere in the tab and asks for it.
+export async function suggestionPanel({ data, actions, unsaved, done, hooks }) {
   const control = writer(actions);
   const intent = textArea('intent', '', { rows: 3, maxlength: 1000, placeholder: examples });
   const current = el('div', { 'aria-live': 'polite' });
@@ -104,11 +105,19 @@ export async function suggestionPanel({ data, actions, unsaved, done }) {
       el('ul', { class: 'source-list' }, others.map(item => el('li', {}, badge(...(statuses[item.status] ?? [item.status])), ' ',
         item.intent, ' ', button('查看', () => open(item.id), 'open-suggestion'))))));
   }
-  return panel('AI 建议',
+  const node = panel('AI 建议',
     muted('描述想要的本体修改，模型会根据当前草稿的概念、关系与相关文档章节提出修改项。模型不会读取样例值或数据行。逐项确认后才会写入草稿。'),
     el('form', { class: 'semantic-form', 'data-form': 'ontology-suggest', onsubmit: event => { event.preventDefault(); generate(); } },
       field('修改意图', intent),
       el('div', { class: 'semantic-actions' }, control.button('生成建议', generate, 'suggest-ontology', 'primary')),
       control.status, control.feedback),
     current, earlier);
+  if (hooks) {
+    hooks.propose = text => {
+      intent.value = text;
+      node.scrollIntoView?.({ block: 'start' });
+      return generate();
+    };
+  }
+  return node;
 }

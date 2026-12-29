@@ -10,6 +10,7 @@ import { suggestionActions } from './ontology-suggest.mjs';
 import { modelToTurtle } from './rdf.mjs';
 import { diffModels, listRevisions } from './revisions.mjs';
 import { guardRevision } from './draft-guard.mjs';
+import { coverageReport } from './coverage.mjs';
 
 const operationPattern = /^[a-zA-Z0-9._-]{1,128}$/;
 const revisionPattern = /^[a-f0-9]{64}$/;
@@ -641,6 +642,10 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     },
     async 'semantic.revision'({ domainId, resourceId }) {
       return { revision: resourceId, model: await getModel(domainId, resourceId) };
+    },
+    // Competency question coverage of one revision: retrieval only, no SQL and no model call.
+    async 'semantic.coverage'({ domainId, resourceId }) {
+      return { revision: resourceId, ...coverageReport(await getModel(domainId, resourceId)) };
     },
     async 'semantic.revisions'({ domainId }) {
       return { revisions: listRevisions(await read(domainId)) };
