@@ -24,6 +24,7 @@ import { clarificationOptions, conversationStore, resolveAskScope, runAskTurn, s
   semanticSummary } from './ask/turn.mjs';
 import { configureSemantic, semanticFields } from './semantic/service.mjs';
 import { createTrials } from './semantic/trial.mjs';
+import { createRules } from './semantic/rules.mjs';
 import { semanticDefaults } from './semantic/defaults.mjs';
 import { withDemoModel } from './semantic/demo.mjs';
 import { createScopedSql } from './mcp/scoped-sql.mjs';
@@ -144,8 +145,13 @@ const semanticRoutes = [
   route('POST', 'semantic/draft/submit', 'candidates.submit', 'semantic.submit'),
   route('POST', 'semantic/reviews', 'candidates.review', 'semantic.review'),
   route('POST', 'semantic/trial', 'ontologies.write', 'semantic.trial'),
-  route('GET', 'semantic/trials', 'ontologies.read', 'semantic.trials')
+  route('GET', 'semantic/trials', 'ontologies.read', 'semantic.trials'),
+  route('POST', 'semantic/rules/run', 'ontologies.write', 'semantic.rules.run'),
+  route('POST', 'semantic/rules/:rule/dry-run', 'ontologies.write', 'semantic.rules.dryRun'),
+  route('GET', 'semantic/rules/runs', 'ontologies.read', 'semantic.rules.runs'),
+  route('GET', 'semantic/rules/runs/:run', 'ontologies.read', 'semantic.rules.runDetail')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
+  .replace(':rule', '([a-z][A-Za-z0-9]{0,63})').replace(':run', '([a-f0-9-]{36})')
   .replace(':scan', '([a-f0-9-]{36})').replace(':change', '([a-f0-9]{64})') + '$') }));
 // The only API path that takes a query string: from (optional) and to, each one revision given once.
 const diffPath = /^\/v1\/contexts\/[a-z0-9.-]+\/semantic\/diff$/;
@@ -386,6 +392,9 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     executor: semanticAdapters.executor, limitSql: (identity, record) => limit('sqlPerMinute', identity, record), audit: event => audit({ event: 'sage.context.tool', ...event }) });
   const trials = semantic && createTrials({ semantic, scopedSql: createScopedSql({ executor: semanticAdapters.executor, dataAccess }),
     limitSql: (identity, record) => limit('sqlPerMinute', identity, record) });
+  // Rule checks read with the service identity, so they never take the caller's data role.
+  const ruleChecks = semantic && createRules({ semantic, executor: semanticAdapters.executor,
+    limitSql: (identity, record) => limit('sqlPerMinute', identity, record) });
   // Semantic turns reach the tools through Context MCP, so the legacy flow stays in place without it.
   const semanticAsk = Boolean(mcpOrigin && semanticTools);
   const semanticRelay = semanticAsk && createSemanticRelay({ semantic, retrieval: semanticAdapters.retrieval,
@@ -622,6 +631,13 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
           trace.semantic = {};
           return { contextId: domainId, ...await trials.run({ domainId, payload, identity: auth.identity, grants, groups: view.groups,
             record: trace.semantic }) };
+        }
+        if (action.startsWith('semantic.rules.')) {
+          trace.semantic = {};
+          const input = { domainId, payload, identity: auth.identity, grants, record: trace.semantic };
+          return { contextId: domainId, ...await (action === 'semantic.rules.run' ? ruleChecks.run(input)
+            : action === 'semantic.rules.dryRun' ? ruleChecks.dryRun({ ...input, ruleId: resourceId })
+              : action === 'semantic.rules.runs' ? ruleChecks.list(input) : ruleChecks.detail({ ...input, runId: resourceId })) };
         }
         const result = await semantic.handle({ action, domainId, resourceId, query, actor: { issuer, subject }, payload });
         trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision ?? result.to,
