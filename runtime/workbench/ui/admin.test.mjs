@@ -466,3 +466,27 @@ test('launcher forwards admin and document writes only for the scoped identity, 
   assert.equal(await rawWrite(admin, 'PUT', domain, { body: 'x'.repeat(64 * 1024) }), 204);
   assert.equal(await rawWrite(editor, 'POST', documents, { body: 'x'.repeat(300 * 1024) }), 204);
 });
+
+test('a database the Workbench cannot list yet is attached by name and returns the grant commands', async t => {
+  const bodies = [];
+  const { page, events } = await openAdmin(t, { tab: 'sources', selected: 'ecommerce', respond: call => {
+    if (call.path === 'glue/databases') return [200, glue];
+    if (call.path === 'domains/ecommerce/sources') {
+      bodies.push(call.body);
+      return [200, { source: { database: call.body.source.database, access: 'needs_grant', instructions: [grantCommand] } }];
+    }
+    return null;
+  } });
+  await until(() => action(page, 'attach-by-name').length);
+  const input = name => page.all(node => node.attributes.name === name)[0];
+  input('databaseName').value = 'Bad-Name';
+  await click(action(page, 'attach-by-name')[0]);
+  assert.equal(bodies.length, 0);
+  input('databaseName').value = 'hidden_db';
+  input('scopeColumn').value = 'region_code';
+  await click(action(page, 'attach-by-name')[0]);
+  await until(() => bodies.length === 1);
+  assert.deepEqual(bodies[0].source, { database: 'hidden_db', scopeColumn: 'region_code' });
+  await until(() => events.length);
+  assert.match(events.at(-1)[1], /已把 hidden_db 挂载到「电商」。需要 Lake Formation 管理员授权/);
+});

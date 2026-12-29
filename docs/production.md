@@ -89,12 +89,24 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 
 ## 接入自有 Glue Catalog
 
-部署完成后，演示业务域 `replenishment` 已配置为扫描 Data 栈的演示数据库。接入客户数据时，在配置中增加业务域、授权和 `semantic.domains`，重新执行 `npm run deploy`。部署会为 Workbench 任务角色授予所列数据库的 Glue 读取权限、Lake Formation `DESCRIBE` 与表级 `SELECT`，并创建带扫描上限的 `<namespace>-sage-semantic` Athena 工作组。CloudFormation 执行角色（`cdk-hnb659fds-cfn-exec-role-<账号>-cn-northwest-1`）需为 Lake Formation 管理员，或在每个所列数据库上拥有“所有表”（表通配符）的 `DESCRIBE` 与 `SELECT` 授权选项；仅对单张表有授权选项时，部署会以 `Resource does not exist or requester is not authorized` 失败。
+业务域、数据源、文档和授权都在工作台“管理”页完成，保存在状态桶的 `admin/` 与 `documents/` 前缀下（开启版本控制），无需修改部署配置或重新部署。具备 `admin` 角色的身份可以操作。
 
-1. 编辑者在工作台「语义模型」页选择数据库并发起扫描。服务读取 Glue 表结构，用 Athena 对每张表最多抽样 10,000 行统计非空数、近似去重数，并对低基数且非敏感命名的列取样例值。
-2. 配置模型后，服务把表结构、统计值和允许的样例值发送给模型，生成概念、关系、指标、已验证查询和业务描述。可在扫描时关闭“向模型发送样例值”。按组织的数据出境规则确认模型端点与发送内容。模型输出逐项校验，无效内容会被丢弃并记入扫描报告。
-3. 扫描结果成为草稿。来源标记为 `scan` 或 `llm` 的内容需人工确认；编辑者修改或确认的内容标记为 `human`，后续重新扫描不会覆盖。
-4. 编辑者提交草稿，由另一名审核者批准。批准前服务用 Athena `EXPLAIN` 编译每条已验证查询，任一失败即拒绝批准并列出原因。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，图 IRI 为 `<vocbenchBaseIri>/<domainId>/semantic/<revision>`，并立即成为该业务域 MCP 工具与 Playground 使用的上下文。切回旧修订时，由编辑者采用旧修订为草稿并重新走审批。
+1. **新建业务域**：填写 ID、名称、别名、说明，以及行级范围维度（例如“区域”“店铺”“工厂”）和取值。业务域不限场景，例如电商、财务或供应链。
+2. **挂载数据源**：在“数据源”页浏览工作台能看到的 Glue 数据库和表，或按名称挂载尚不可见的数据库，可设置表名包含/排除规则和范围列（例如 `region_code`）。挂载时检查 Lake Formation 权限与表存储位置注册：
+   - 工作台角色是 Lake Formation 数据湖管理员时，挂载会自动授予工作台读取权限，状态为“可读取”。
+   - 否则状态为“需要授权”，页面给出需要 Lake Formation 管理员执行的 `aws lakeformation grant-permissions` 命令；执行后点“重新检查”。表存储位置未在 Lake Formation 注册时，页面给出 `register-resource` 命令。
+3. **上传文档**：在“语义模型”页为业务域上传 SOP、术语表或制度文本（UTF-8 文本或 Markdown，最大 256 KB）。系统按编号或 Markdown 标题拆分章节，扫描和问答时作为业务规则使用。
+4. **授权**：在“授权”页为访问组或 OIDC 主体分配业务域角色（例如 `planner`、`editor`、`reviewer`）和可见的范围值。
+5. **扫描与发布**：编辑者在“语义模型”页发起扫描。服务读取 Glue 表结构，用 Athena 抽样统计非空数、近似去重数和低基数非敏感列的样例值；配置模型后，把表结构、统计值、允许的样例值和文档章节发送给模型，生成概念、关系、指标、已验证查询和业务描述，逐项校验，无效内容丢弃并记入扫描报告。编辑者确认或修改后提交，由另一名审核者批准。批准前用 Athena `EXPLAIN` 编译每条已验证查询；配置访问组时同步 Lake Formation 权限。批准的修订写入 RDF4J 的 `sage-semantic` 仓库，并立即成为该业务域 MCP 工具与 Playground 使用的上下文。
+
+部署配置中的 `semantic.domains`、`domains` 与 `scopeValues` 仍然有效，这些业务域在“管理”页显示为只读。
+
+工作台角色的 Lake Formation 权限有两种选择：
+
+| 方式 | 设置 | 效果 |
+| --- | --- | --- |
+| 工作台为 Lake Formation 管理员 | 由数据湖管理员把 Workbench 任务角色加入 Lake Formation 管理员 | 管理员在界面挂载任意数据库并自动授权，按访问组的行列授权也自动同步 |
+| 逐库授权 | 数据湖管理员按界面给出的命令，对每个挂载的数据库授予工作台 `DESCRIBE`，以及所有表上带授权选项的 `DESCRIBE`、`SELECT` | 只有授权过的数据库可用，权限边界由数据湖管理员逐库控制 |
 
 ## 按用户组的数据权限
 

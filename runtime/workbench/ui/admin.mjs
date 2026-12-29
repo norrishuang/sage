@@ -365,12 +365,41 @@ function glueBrowser(catalog, domain, actions) {
   return panel('从 Glue 目录挂载数据库', body);
 }
 
+// Lake Formation lists only databases the Workbench role can already describe, so a new database is attached by
+// name; the reply then shows the grant commands for a Lake Formation administrator.
+function attachByName(catalog, domain, actions) {
+  const control = writer(actions);
+  const name = el('input', { type: 'text', name: 'databaseName', placeholder: 'Glue 数据库名，例如 sales_mart', spellcheck: 'false' });
+  const scope = el('input', { type: 'text', name: 'scopeColumn', placeholder: '范围列（可选），例如 region_code', spellcheck: 'false' });
+  const submit = () => {
+    const database = name.value.trim();
+    const column = scope.value.trim();
+    if (!/^[a-z_][a-z0-9_]{0,127}$/.test(database)) return control.warn('数据库名只能包含小写字母、数字和下划线。');
+    if (column && !/^[a-z_][a-z0-9_]{0,127}$/.test(column)) return control.warn('范围列名只能包含小写字母、数字和下划线。');
+    return control.send(domainApi(domain, '/sources'), { expectedVersion: catalog.version,
+      source: { database, ...(column ? { scopeColumn: column } : {}) } }, {
+      pending: '正在挂载并检查 Lake Formation 权限…', conflict: conflictNote,
+      onSuccess: result => {
+        const source = result.source ?? result;
+        remember(domain, database, source.access, result.instructions ?? source.instructions);
+        actions.refresh('已把 ' + database + ' 挂载到「' + domain.name + '」。' + (source.access === 'ready' ? '工作台可以读取。'
+          : '需要 Lake Formation 管理员授权或注册存储位置，命令见上方。'));
+      }
+    });
+  };
+  return panel('按名称挂载数据库', el('div', {},
+    muted('目录中看不到的数据库（工作台尚无 Lake Formation 权限）可以按名称挂载，挂载后会给出授权命令。'),
+    el('div', { class: 'semantic-options' }, name, scope, button('挂载', submit, 'attach-by-name')),
+    control.status));
+}
+
 function sourcesTab(catalog, domain, actions) {
   const sources = domain.sources ?? [];
   return [
     panel(domain.name + ' · 已挂载的数据库', sources.length ? sources.map(source => sourceItem(catalog, domain, source, actions))
-      : muted('尚未挂载数据库。从下方的 Glue 目录选择数据库。')),
-    glueBrowser(catalog, domain, actions)
+      : muted('尚未挂载数据库。从下方的 Glue 目录选择数据库，或按名称挂载。')),
+    glueBrowser(catalog, domain, actions),
+    attachByName(catalog, domain, actions)
   ];
 }
 
