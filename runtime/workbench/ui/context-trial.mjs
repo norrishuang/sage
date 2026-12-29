@@ -3,6 +3,9 @@
 import { el, facts, panel, timestamp } from './views.mjs';
 import { actor, badge, button, code, field, hash, muted, table, textArea } from './parts.mjs';
 
+const grainNames = { day: '日', week: '周', month: '月', quarter: '季度', year: '年' };
+const allGrains = Object.keys(grainNames);
+
 const kinds = { metric: '指标', verifiedQuery: '已验证查询', sql: 'SQL' };
 const errorFields = { reason: '原因', keyword: '关键字', detail: '说明', tables: '数据表', table: '数据表', column: '权限列',
   allowed: '允许的取值', groups: '访问组', queryExecutionId: 'Athena 执行 ID' };
@@ -28,6 +31,8 @@ export function trialView(trial) {
     failed && el('div', { class: 'problem' }, el('strong', {}, '试算失败 ', code(trial.errorCode)), errorDetails(trial.details)),
     facts([['试算修订', hash(trial.revision)], ['试算人', actor(trial.by)], ['试算时间', timestamp(trial.at)],
       ['维度', trial.dimensions && (trial.dimensions.join('、') || '无（汇总）')],
+      ['时间粒度', trial.grain && (grainNames[trial.grain] ?? trial.grain)],
+      ['时间范围', trial.timeRange && [trial.timeRange.from ?? '不限', trial.timeRange.to ?? '不限'].join(' 至 ') + '（不含结束日期）'],
       ['返回行数', failed ? null : rowCount + (trial.truncated ? '（已达上限，可能还有更多）' : '')],
       ['扫描量', bytesText(trial.bytesScanned)], ['Athena 执行 ID', code(trial.queryExecutionId)]]),
     trial.rowsHidden && muted('结果包含当前身份无权查看的维度取值，因此不显示数据行。'),
@@ -35,7 +40,7 @@ export function trialView(trial) {
       el('tr', {}, columns.map(({ name }) => el('td', {}, cellText(row[name])))))),
     rows?.length === 0 && muted('查询没有返回记录。'),
     rows?.length < rowCount && muted('仅保留前 ' + rows.length + ' 行供审核查看。'),
-    trial.sql && el('details', { class: 'expandable' }, el('summary', {}, '查看试算 SQL'),
+    trial.sql && el('details', { class: 'expandable' }, el('summary', {}, trial.kind === 'metric' ? '查看编译 SQL' : '查看试算 SQL'),
       el('pre', { class: 'ontology-code' }, el('code', {}, trial.sql))));
 }
 
@@ -64,7 +69,8 @@ function runner(actions, request, label, hook, output) {
       const result = await actions.write('semantic/trial', body);
       if (!actions.signal.aborted) output.replaceChildren(trialView(result));
     } catch (error) {
-      if (!actions.signal.aborted) alert(actions.error(error), errorDetails(error.details));
+      // Refusals name their code, so a person can find the reason in the guide.
+      if (!actions.signal.aborted) alert(actions.error(error), error.code && el('p', {}, '错误码 ', code(error.code)), errorDetails(error.details));
     } finally {
       start.disabled = false;
       status.textContent = '';
@@ -83,12 +89,40 @@ export function elementTrial(kind, item, trials, actions) {
   // Dimensions on joined tables are offered unchecked: the default trial reads the metric's own table.
   const dimensions = (kind === 'metric' ? item.dimensions ?? [] : []).map(name => ({ name,
     input: el('input', { type: 'checkbox', name: 'trial-dimension', value: name, checked: !name.includes('.') }) }));
+  const time = kind === 'metric' && item.timeDimension ? timeChoice(item) : null;
   return el('details', { class: 'expandable' }, el('summary', {}, '试算' + (latest ? '（最近一次' + (latest.status === 'failed' ? '失败' : '成功') + '）' : '')),
+    kind === 'metric' && muted('指标试算由编译器生成 SQL：只沿已声明的多对一关系关联，并追加必带过滤与当前身份的行级权限。'),
     dimensions.length > 0 && el('fieldset', { class: 'semantic-options' }, el('legend', {}, '分组维度'),
-      dimensions.map(({ name, input }) => el('label', {}, input, name))),
-    runner(actions, () => trials.unsaved() ? '试算使用已保存的修订。请先保存草稿或放弃修改。' : { revision: trials.revision, kind, id: item.id,
-      ...(kind === 'metric' ? { dimensions: dimensions.filter(({ input }) => input.checked).map(({ name }) => name) } : {}) },
-    '运行试算', 'run-trial', output), output);
+      dimensions.map(({ name, input }) => el('label', {}, input, name, name.includes('.') && [' ', el('small', {}, '经关系')]))),
+    time?.node,
+    runner(actions, () => {
+      if (trials.unsaved()) return '试算使用已保存的修订。请先保存草稿或放弃修改。';
+      const range = time?.read();
+      if (typeof range === 'string') return range;
+      return { revision: trials.revision, kind, id: item.id, ...(kind === 'metric'
+        ? { dimensions: dimensions.filter(({ input }) => input.checked).map(({ name }) => name), ...range } : {}) };
+    }, '运行试算', 'run-trial', output), output);
+}
+
+// Grain and range of the metric's time column. read() returns the request fields, or a message.
+function timeChoice(item) {
+  const grains = item.timeGrains ?? allGrains;
+  const fallback = item.defaultTimeGrain ? '默认（' + (grainNames[item.defaultTimeGrain] ?? item.defaultTimeGrain) + '）' : '默认（不分桶）';
+  const grain = el('select', { name: 'trial-grain' }, el('option', { value: '' }, fallback),
+    grains.map(value => el('option', { value }, grainNames[value] ?? value)));
+  const from = el('input', { type: 'date', name: 'trial-from' });
+  const to = el('input', { type: 'date', name: 'trial-to' });
+  const date = /^\d{4}-\d{2}-\d{2}$/;
+  return {
+    node: el('div', { class: 'source-fields' }, field('时间粒度（按 ' + item.timeDimension + '）', grain),
+      field('开始日期（含）', from), field('结束日期（不含）', to)),
+    read() {
+      const range = { ...(from.value ? { from: from.value } : {}), ...(to.value ? { to: to.value } : {}) };
+      if (Object.values(range).some(value => !date.test(value))) return '日期须为 YYYY-MM-DD。';
+      if (range.from && range.to && range.from >= range.to) return '结束日期须晚于开始日期。';
+      return { ...(grain.value ? { grain: grain.value } : {}), ...(Object.keys(range).length ? { timeRange: range } : {}) };
+    }
+  };
 }
 
 export function sqlTrial(trials, actions) {

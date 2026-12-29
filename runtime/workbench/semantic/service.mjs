@@ -42,7 +42,7 @@ export const semanticFields = {
   'semantic.ontology.suggestion.discard': ['operationId'],
   'semantic.submit': ['operationId', 'expectedVersion'],
   'semantic.review': ['operationId', 'revision', 'decision', 'reason'],
-  'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions'],
+  'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions', 'grain', 'timeRange'],
   'semantic.rules.run': ['revision', 'ruleIds'],
   'semantic.rules.dryRun': ['revision'],
   'semantic.inferRules': ['operationId', 'expectedVersion', 'shareSampleValues'],

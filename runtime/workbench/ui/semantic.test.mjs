@@ -135,9 +135,9 @@ test('semantic model route is served and limited to the roles that read ontologi
     assert.deepEqual(semanticAccess(domain), access);
   }
   // The browser requests every module the page imports, so each one must be served.
-  const modules = ['semantic.mjs', 'context-model.mjs', 'context-trial.mjs'].flatMap(name => [name,
-    ...[...readFileSync(new URL(name, import.meta.url), 'utf8').matchAll(/from '\.\/([^']+)'/g)].map(match => match[1])]);
-  for (const path of ['/contexts/replenishment/model', ...new Set(modules.map(name => '/sage-ui/' + name))]) {
+  const modules = ['semantic.mjs', 'context-model.mjs', 'context-trial.mjs', 'context-metric-form.mjs'].flatMap(name => ['./' + name,
+    ...[...readFileSync(new URL(name, import.meta.url), 'utf8').matchAll(/from '(\.\.?\/[^']+)'/g)].map(match => match[1])]);
+  for (const path of ['/contexts/replenishment/model', ...new Set(modules.map(name => new URL(name, 'http://x/sage-ui/').pathname))]) {
     let status;
     assert.equal(serveUi({ method: 'GET' }, { writeHead: value => { status = value; }, end() {} }, path), true);
     assert.equal(status, 200);
@@ -383,7 +383,7 @@ test('metrics and verified queries are edited in structured forms and marked as 
   named(metric, 'expression').value = 'SUM(available_units)';
   named(metric, 'filters').value = 'available_units > 0\nplant_id IS NOT NULL';
   named(metric, 'unit').value = '';
-  metric.all(node => node.attributes.value === 'component_id')[0].checked = false;
+  metric.all(node => node.attributes.name === 'dimensions' && node.attributes.value === 'component_id')[0].checked = false;
   metric.fire('submit');
   const query = open('verifiedQueries', 'plant-shortage-summary');
   named(query, 'question').value = '缺口是多少？';
@@ -395,26 +395,6 @@ test('metrics and verified queries are edited in structured forms and marked as 
     ['SUM(available_units)', ['available_units > 0', 'plant_id IS NOT NULL'], ['plant_id', 'snapshot_at_utc'], false, 'human']);
   assert.deepEqual([verifiedQueries[0].question, verifiedQueries[0].metrics, verifiedQueries[0].origin, verifiedQueries[0].sql],
     ['缺口是多少？', ['shortageUnits'], 'human', model.verifiedQueries[0].sql]);
-});
-
-test('structured metric parts are shown and kept when the metric form is applied', async t => {
-  const model = demo();
-  const metric = model.metrics.find(item => item.id === 'lowestQuotePrice');
-  metric.filters = [{ column: 'supplier_id', op: 'in', values: ['S1'] }];
-  const { page, writes } = await openPage(t, { models: { [hashes.draft]: model }, respond: call => call.path === 'draft' ? [200, {}] : null });
-  click(page.all(node => node.attributes['data-tab'] === 'metrics')[0]);
-  const card = () => page.all(node => node.attributes['data-element'] === 'lowestQuotePrice')[0];
-  assert.match(card().textContent, /MIN\(unit_price_cny\)/);
-  assert.match(card().textContent, /supplier_id in \["S1"\]/);
-  click(action(card(), 'edit-item')[0]);
-  const form = card().all(node => node.tag === 'form')[0];
-  assert.equal(form.all(node => node.attributes.name === 'expression').length, 0);
-  assert.equal(form.all(node => node.attributes.name === 'filters').length, 0);
-  named(form, 'label').value = '最低价';
-  form.fire('submit');
-  await click(action(page, 'save-draft')[0]);
-  const saved = writes()[0].body.model.metrics.find(item => item.id === 'lowestQuotePrice');
-  assert.deepEqual(saved, { ...metric, label: '最低价', origin: 'human' });
 });
 
 test('trials run on the saved revision, show the evidence and explain failures', async t => {
@@ -444,4 +424,194 @@ test('trials run on the saved revision, show the evidence and explain failures',
   await click(action(card(), 'run-trial')[0]);
   assert.equal(writes().length, 2);
   assert.match(card().textContent, /请先保存草稿/);
+});
+
+const metricCard = (page, id) => page.all(node => node.attributes['data-element'] === id)[0];
+function openMetric(page, id) {
+  click(page.all(node => node.attributes['data-tab'] === 'metrics')[0]);
+  click(action(metricCard(page, id), 'edit-item')[0]);
+  return metricCard(page, id).all(node => node.tag === 'form')[0];
+}
+const byName = (node, name) => node.all(item => item.attributes.name === name);
+const dimensionBox = (form, value) => byName(form, 'dimensions').find(node => node.attributes.value === value);
+const saveReply = call => call.path === 'draft' ? [200, {}] : null;
+
+test('the measure, allowed dimensions and mandatory filters of a metric are edited in structured controls', async t => {
+  const model = demo();
+  const original = model.metrics.find(item => item.id === 'lowestQuotePrice');
+  original.filters = [{ column: 'supplier_id', op: 'in', values: ['S1'] }];
+  original.origin = 'llm';
+  const { page, writes } = await openPage(t, { models: { [hashes.draft]: model }, respond: saveReply });
+  click(page.all(node => node.attributes['data-tab'] === 'metrics')[0]);
+  const card = () => metricCard(page, 'lowestQuotePrice');
+  assert.ok(card().textContent.includes('MIN("unit_price_cny")'));
+  assert.ok(card().textContent.includes('supplier_id IN ("S1")'));
+  // A joined dimension names the relationship and the direction it is reached by.
+  assert.match(card().textContent, /SupplierQualification\.supplier_name 经关系到达 经「报价」供应商报价 → 供应商资质（多对一，沿关系反向）/);
+  // Relationships are shown with cardinality and direction, and edited on the ontology tab.
+  assert.match(page.textContent, /报价 quotedBy供应商资质 → 供应商报价一对多/);
+  assert.ok(page.all(node => node.tag === 'a' && node.attributes.href === '/contexts/replenishment/ontology').length);
+
+  const form = openMetric(page, 'lowestQuotePrice');
+  assert.deepEqual([named(form, 'measure-agg').value, named(form, 'measure-column').value], ['MIN', 'unit_price_cny']);
+  assert.equal(byName(form, 'expression')[0].parent.parent.hidden, true);
+  // A structured metric takes structured filters only.
+  assert.equal(byName(form, 'filters').length, 0);
+  assert.deepEqual([named(form, 'filter-column').value, named(form, 'filter-op').value, named(form, 'filter-value').value], ['supplier_id', 'in', 'S1']);
+  assert.match(form.textContent, /经多对一关系到达的列.*SupplierQualification\.valid_to/);
+  assert.equal(dimensionBox(form, 'SupplierQualification.supplier_name').checked, true);
+
+  named(form, 'measure-agg').value = 'COUNT_DISTINCT';
+  named(form, 'measure-column').value = 'supplier_id';
+  dimensionBox(form, 'component_id').checked = false;
+  dimensionBox(form, 'SupplierQualification.valid_to').checked = true;
+  named(form, 'filter-op').value = 'not_in';
+  named(form, 'filter-value').value = 'S1, S2';
+  click(action(form, 'add-filter')[0]);
+  const [, column] = byName(form, 'filter-column');
+  const [, op] = byName(form, 'filter-op');
+  const [, value] = byName(form, 'filter-value');
+  column.value = 'SupplierQualification.valid_to';
+  op.value = 'between';
+  value.value = '2026-01-01, 2026-12-31';
+  click(action(form, 'add-filter')[0]);
+  byName(form, 'filter-column')[2].value = 'supplier_id';
+  click(action(form, 'remove-filter').at(-1));
+  form.fire('submit');
+  assert.equal(card().all(node => node.tag === 'form').length, 0);
+  await click(action(page, 'save-draft')[0]);
+  const { expectedVersion, model: saved } = writes()[0].body;
+  assert.equal(expectedVersion, 3);
+  assert.deepEqual(saved.metrics.find(item => item.id === 'lowestQuotePrice'), { ...original, origin: 'human',
+    measure: { agg: 'COUNT_DISTINCT', column: 'supplier_id' },
+    dimensions: ['plant_id', 'supplier_id', 'SupplierQualification.supplier_name', 'SupplierQualification.valid_to'],
+    filters: [{ column: 'supplier_id', op: 'not_in', values: ['S1', 'S2'] },
+      { column: 'SupplierQualification.valid_to', op: 'between', values: ['2026-01-01', '2026-12-31'] }] });
+  // Other metrics are untouched.
+  assert.deepEqual(saved.metrics.filter(item => item.id !== 'lowestQuotePrice'), model.metrics.filter(item => item.id !== 'lowestQuotePrice'));
+});
+
+test('time column and grains are edited, and the metric rules are checked in place before the edit applies', async t => {
+  const model = demo();
+  const { page, writes } = await openPage(t, { models: { [hashes.draft]: model }, respond: saveReply });
+  const form = openMetric(page, 'shortageUnits');
+  assert.deepEqual([named(form, 'measure-agg').value, named(form, 'timeDimension').value, named(form, 'defaultTimeGrain').value],
+    ['', 'snapshot_at_utc', 'day']);
+  // Only date and timestamp columns are offered as the time column.
+  assert.deepEqual(named(form, 'timeDimension').all(node => node.tag === 'option').map(node => node.attributes.value), ['', 'snapshot_at_utc']);
+  const problems = () => form.all(node => node.attributes.class === 'field-problems').map(node => node.textContent).filter(Boolean);
+
+  // From the legacy expression to a structured measure, with mistakes of each kind.
+  named(form, 'measure-agg').value = 'SUM';
+  named(form, 'measure-column').value = 'plant_id';
+  byName(form, 'timeGrains').forEach(node => { node.checked = node.attributes.value === 'week'; });
+  form.fire('submit');
+  assert.deepEqual(problems(), ['度量：SUM needs a numeric column, plant_id is string', '默认粒度：day is not one of the time grains']);
+  assert.match(form.textContent, /指标定义有 2 处问题/);
+
+  named(form, 'measure-agg').value = 'MAX';
+  named(form, 'measure-column').value = '';
+  form.fire('submit');
+  assert.match(form.textContent, /请填写度量列/);
+
+  named(form, 'measure-agg').value = 'SUM';
+  named(form, 'measure-column').value = 'available_units';
+  named(form, 'filters').value = 'available_units > 0';
+  named(form, 'timeDimension').value = '';
+  form.fire('submit');
+  assert.deepEqual(problems(), ['必带过滤第 1 项：a metric with a measure takes structured filters only',
+    '时间粒度：time grains need a timeDimension默认粒度：a default time grain needs a timeDimension']);
+
+  named(form, 'filters').value = '';
+  named(form, 'timeDimension').value = 'snapshot_at_utc';
+  byName(form, 'timeGrains').forEach(node => { node.checked = ['day', 'week'].includes(node.attributes.value); });
+  click(action(form, 'add-filter')[0]);
+  named(form, 'filter-column').value = 'available_units';
+  named(form, 'filter-op').value = '>=';
+  named(form, 'filter-value').value = 'ten';
+  form.fire('submit');
+  assert.deepEqual(problems(), ['必带过滤第 1 项：value "ten" does not fit available_units (int)']);
+  named(form, 'filter-value').value = '10';
+  form.fire('submit');
+  await click(action(page, 'save-draft')[0]);
+  const saved = writes()[0].body.model.metrics.find(item => item.id === 'shortageUnits');
+  const { expression, ...rest } = model.metrics[0];
+  assert.deepEqual(saved, { ...rest, measure: { agg: 'SUM', column: 'available_units' }, timeGrains: ['day', 'week'],
+    filters: [{ column: 'available_units', op: '>=', value: 10 }], origin: 'human' });
+});
+
+test('metric text from the model stays inert in the display, the form and the trial controls', async t => {
+  const attack = '<img src=x onerror=alert(1)>';
+  const model = demo();
+  model.relationships[2].label = attack;
+  model.concepts[2].label = attack;
+  Object.assign(model.metrics[2], { label: attack, description: attack, filters: [{ column: 'supplier_id', op: '=', value: attack }] });
+  const { page } = await openPage(t, { models: { [hashes.draft]: model }, respond: saveReply });
+  const form = openMetric(page, 'lowestQuotePrice');
+  assert.equal(named(form, 'filter-value').value, attack);
+  form.fire('submit');
+  assert.ok(page.textContent.split(attack).length - 1 >= 5);
+  assert.equal(page.all(node => ['img', 'script'].includes(node.tag)).length, 0);
+  for (const name of ['context-metric-form.mjs', 'context-model.mjs', 'context-trial.mjs']) {
+    assert.ok(!readFileSync(new URL(name, import.meta.url), 'utf8').includes('innerHTML'), name);
+  }
+});
+
+test('metric trials choose dimensions, grain and time range, and explain each refusal with its code', async t => {
+  const refusals = ['METRIC_NOT_FOUND', 'METRIC_DEFINITION_INVALID', 'METRIC_MIXED_BASE', 'METRIC_DIMENSION_NOT_ALLOWED',
+    'METRIC_DIMENSION_UNREACHABLE', 'METRIC_AMBIGUOUS_JOIN', 'METRIC_FAN_OUT', 'METRIC_FAN_OUT_DETECTED',
+    'METRIC_GRAIN_NOT_ALLOWED', 'METRIC_FILTER_INVALID'];
+  const success = { ...trialled, grain: 'day', timeRange: { from: '2026-12-01', to: '2026-12-29' },
+    sql: 'SELECT date_trunc(\'day\', "snapshot_at_utc") AS "snapshot_at_utc_day"' };
+  const replies = [[200, success], ...refusals.map(code => [422, { error: { code,
+    details: [{ field: 'detail', message: 'SupplierQualification.<b>x</b>' }, { field: 'reason', message: 'filters' }] } }])];
+  const { page, writes } = await openPage(t, { models: { [hashes.draft]: demo() }, respond: call => call.path === 'trial' ? replies.shift() : null });
+  click(page.all(node => node.attributes['data-tab'] === 'metrics')[0]);
+  const card = () => metricCard(page, 'shortageUnits');
+  assert.match(card().textContent, /指标试算由编译器生成 SQL/);
+  assert.deepEqual(named(card(), 'trial-grain').all(node => node.tag === 'option').map(node => node.textContent), ['默认（日）', '日']);
+  named(card(), 'trial-from').value = '2026-12-29';
+  named(card(), 'trial-to').value = '2026-12-01';
+  await click(action(card(), 'run-trial')[0]);
+  assert.match(card().textContent, /结束日期须晚于开始日期/);
+  named(card(), 'trial-from').value = '2026-12-01';
+  named(card(), 'trial-to').value = '2026-12-29';
+  named(card(), 'trial-grain').value = 'day';
+  byName(card(), 'trial-dimension').forEach(input => { input.checked = input.attributes.value === 'plant_id'; });
+  await click(action(card(), 'run-trial')[0]);
+  assert.deepEqual(writes()[0].body, { revision: hashes.draft, kind: 'metric', id: 'shortageUnits', dimensions: ['plant_id'],
+    grain: 'day', timeRange: { from: '2026-12-01', to: '2026-12-29' } });
+  for (const text of ['查看编译 SQL', 'date_trunc(\'day\', "snapshot_at_utc")', '时间粒度日', '2026-12-01 至 2026-12-29（不含结束日期）', '<img src=x>']) {
+    assert.ok(card().textContent.includes(text), text);
+  }
+  const titles = { METRIC_FAN_OUT: '关联会重复计数', METRIC_AMBIGUOUS_JOIN: '关联路径不唯一', METRIC_DIMENSION_NOT_ALLOWED: '维度不在允许范围内' };
+  for (const code of refusals) {
+    await click(action(card(), 'run-trial')[0]);
+    const text = card().textContent;
+    assert.ok(text.includes('错误码 ' + code), code);
+    assert.ok(text.includes('说明：SupplierQualification.<b>x</b>') && text.includes('原因：filters'), code);
+    assert.doesNotMatch(text, /服务暂时不可用/, code);
+    if (titles[code]) assert.ok(text.includes(titles[code]), code);
+  }
+  assert.equal(writes().length, 1 + refusals.length);
+  assert.equal(page.all(node => node.tag === 'b').length, 0);
+
+  // A metric without a time column offers no grain or range.
+  assert.equal(byName(metricCard(page, 'lowestQuotePrice'), 'trial-grain').length, 0);
+  assert.match(metricCard(page, 'lowestQuotePrice').textContent, /SupplierQualification\.supplier_name 经关系/);
+});
+
+test('reviewers and quality owners read metrics, relationships and trials without edit or trial controls', async t => {
+  for (const role of ['reviewer', 'quality_owner']) {
+    const { page } = await openPage(t, { role, subject: 'reviewer-east', models: { [hashes.draft]: demo() },
+      respond: call => call.path === 'trials' ? [200, { trials: [{ ...trialled, revision: hashes.draft, current: ['draft'] }] }] : null });
+    click(page.all(node => node.attributes['data-tab'] === 'metrics')[0]);
+    for (const hook of ['edit-item', 'confirm-item', 'run-trial', 'run-sql-trial', 'save-draft', 'add-filter']) {
+      assert.equal(action(page, hook).length, 0, role + ' ' + hook);
+    }
+    assert.equal(page.all(node => node.tag === 'form' || ['measure-agg', 'trial-grain'].includes(node.attributes.name)).length, 0, role);
+    assert.match(page.textContent, /最近一次试算/);
+    assert.match(page.textContent, /报价 quotedBy供应商资质 → 供应商报价一对多/);
+    assert.ok(page.textContent.includes('MIN("unit_price_cny")'));
+  }
 });

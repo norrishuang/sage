@@ -220,6 +220,11 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .badge.origin-scan { background: #e8edf0; color: #40545c; }
 .badge.origin-llm { background: #fff0d2; color: #7a4b00; border: 1px dashed #b98324; }
 .trial-result { margin-top: 8px; }
+.field-problems { margin: 4px 0 0; padding-left: 18px; color: #693b2c; font-size: .86rem; overflow-wrap: anywhere; }
+.field-problems:empty { display: none; }
+.metric-filter-set { margin: 10px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.metric-filter-set legend { font-size: .86rem; font-weight: 650; }
+.metric-filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 10px; align-items: end; padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
 .semantic-form .semantic-options { max-height: 220px; overflow-y: auto; }
 .semantic-form select { font: inherit; font-weight: 400; min-height: 36px; padding: 5px 8px; background: white; border: 1px solid var(--line); border-radius: 8px; }
 .composer .revision-choice { display: flex; align-items: center; gap: 9px; }

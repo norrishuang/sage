@@ -110,6 +110,31 @@ test('metric trials compile joined dimensions and filters, and refuse repeated b
   await assert.rejects(run({ ...trial, dimensions: [] }, []), { code: 'SQL_SCOPE_REQUIRED', table: 'sage_demo.supplier_quote', column: 'plant_id' });
 });
 
+test('a metric trial buckets its time column by the chosen grain and keeps to the chosen range', async () => {
+  const { calls, save, run, list } = setup();
+  const model = demo();
+  model.metrics[0].timeGrains = ['day', 'month'];
+  const revision = await save(model);
+  const trial = { revision, kind: 'metric', id: 'shortageUnits', dimensions: ['plant_id'], grain: 'month',
+    timeRange: { from: '2026-12-01', to: '2027-01-01' } };
+  const result = await run(trial);
+  assert.match(calls[0].sql, /^SELECT "plant_id", date_trunc\('month', "snapshot_at_utc"\) AS "snapshot_at_utc_month", /);
+  assert.match(calls[0].sql, /WHERE \("snapshot_at_utc" >= TIMESTAMP '2026-12-01'\) AND \("snapshot_at_utc" < TIMESTAMP '2027-01-01'\) AND "plant_id" IN \('EAST'\)\nGROUP BY 1, 2/);
+  assert.deepEqual([result.grain, result.timeRange, (await list())[0].grain], ['month', trial.timeRange, 'month']);
+  // A grain on a chosen time column replaces its default grain.
+  await run({ ...trial, dimensions: ['snapshot_at_utc'], timeRange: undefined });
+  assert.match(calls[1].sql, /^SELECT date_trunc\('month', "snapshot_at_utc"\) AS "snapshot_at_utc_month", [^]*\nGROUP BY 1\n/);
+  await assert.rejects(run({ ...trial, grain: 'week' }), { code: 'METRIC_GRAIN_NOT_ALLOWED' });
+  await assert.rejects(run({ ...trial, timeRange: { from: "2026-12-01' OR 1=1 --" } }), { code: 'METRIC_FILTER_INVALID' });
+  await assert.rejects(run({ revision, kind: 'metric', id: 'lowestQuotePrice', grain: 'day' }), { code: 'METRIC_GRAIN_NOT_ALLOWED' });
+  assert.equal(calls.length, 2);
+  for (const payload of [{ ...trial, grain: 'hour' }, { ...trial, timeRange: {} }, { ...trial, timeRange: { from: 1 } },
+    { ...trial, timeRange: { from: '2026-12-01', until: '2027-01-01' } }, { ...trial, timeRange: ['2026-12-01'] },
+    { revision, kind: 'verifiedQuery', id: 'plant-shortage-summary', grain: 'day' }]) {
+    await assert.rejects(run(payload), { code: 'BAD_REQUEST' }, JSON.stringify(payload));
+  }
+});
+
 test('verified queries and ad-hoc SQL run under the caller scope, and only elements keep their result', async () => {
   const { calls, save, run, list } = setup();
   const revision = await save(demo());
