@@ -2,6 +2,7 @@ import { contextPath, semanticPath } from './routes.mjs';
 import { el, facts, link, panel, state as emptyState, timestamp } from './views.mjs';
 import { details, modelTabs, unconfirmed } from './context-model.mjs';
 import { readTrials, sqlTrial } from './context-trial.mjs';
+import { gateTrackingText } from './context-gate.mjs';
 
 const root = 'semantic';
 const draftBytes = 1024 * 1024;
@@ -422,5 +423,6 @@ export async function modelTab(domain, actions, requested, { pollMs = 3000 } = {
   return [statusPanel(data), scanPanel(data, access, actions, page, pollMs), model,
     submitPanel(data, access, actions, page),
     data.review && panel('待审核', muted('草稿已提交，等待另一名审核者评审。'),
+      data.review.gate && muted('发布门禁：' + gateTrackingText(data.review.gate) + '。结果和重新运行在发布页。'),
       link(contextPath(domain.id, 'releases'), '前往发布页审核', 'button'))].filter(Boolean);
 }

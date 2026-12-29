@@ -49,6 +49,8 @@ interface DomainServiceProps {
   graphSecurityGroupId?: string;
   // Conversation table and rate limits. See deploy/conversations.ts.
   conversations?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
+  // Daily rule checks and the permission to publish their failures. See deploy/quality-schedule.ts.
+  qualitySchedule?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
   // Glue database of the bundled demo model that the Workbench installs as the first approved revision.
   demo?: { domainId: string; database: string };
 }
@@ -99,6 +101,7 @@ export class WorkbenchService extends Construct {
       SAGE_OIDC_BINDINGS_JSON: oidc.bindings,
       ...(oidc.jwksCaPem ? { SAGE_OIDC_JWKS_CA_PEM: oidc.jwksCaPem } : {}),
       ...props.conversations?.taskEnvironment,
+      ...props.qualitySchedule?.taskEnvironment,
       ...(props.demo ? { SAGE_DEMO_SEMANTIC_JSON: JSON.stringify(props.demo) } : {}),
     };
     this.securityGroup = new ec2.SecurityGroup(this, 'Security', {
@@ -237,6 +240,7 @@ export class WorkbenchService extends Construct {
     if (props.semantic) this.service.node.addDependency(props.semantic.policy, ...props.semantic.permissions);
     if (props.access) this.service.node.addDependency(props.access.policy);
     if (props.conversations) this.service.node.addDependency(props.conversations.policy);
+    if (props.qualitySchedule) this.service.node.addDependency(props.qualitySchedule.policy);
     if (deepSeekPolicy) this.service.node.addDependency(deepSeekPolicy);
     this.host = `api.${namespace.namespaceName}`;
   }

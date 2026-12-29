@@ -288,11 +288,16 @@ export function readProductionConfig(filename: string | undefined) {
   const accessGroups = accessGroupConfig(value.accessGroups, catalog);
 
   const demo = value.demo === undefined ? {} : record(value.demo, 'demo');
+  // Daily rule checks of approved revisions, on by default at 18:00 UTC (02:00 Beijing time).
+  const checks = value.qualityChecks === undefined ? {} : record(value.qualityChecks, 'qualityChecks');
+  const qualityChecks = flag(checks.enabled, 'qualityChecks.enabled', true) ? { timeUtc: checks.timeUtc === undefined ? '18:00'
+    : string(checks.timeUtc, 'qualityChecks.timeUtc', /^(?:[01]\d|2[0-3]):[0-5]\d$/) } : undefined;
 
   return {
     mode, advanced, account, namespace, vpcCidr, scanLimit,
     demo: flag(demo.enabled, 'demo.enabled', true),
     rateLimits: rateLimitConfig(value.rateLimits),
+    qualityChecks,
     alarmTopicArn: value.alarmTopicArn === undefined ? undefined : string(value.alarmTopicArn, 'alarmTopicArn',
       new RegExp('^arn:aws-cn:sns:' + productionRegion + ':' + account + ':[A-Za-z0-9_-]{1,256}$')),
     semanticBaseIri: advanced?.vocbenchBaseIri ?? https(value.ontologyBaseIri, 'ontologyBaseIri'),

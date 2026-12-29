@@ -5,6 +5,7 @@ import { SageExtensions } from '../deploy/extensions.js';
 import { freshDns, freshName } from '../deploy/fresh-config.js';
 import { workbenchAlarms } from '../deploy/alarms.js';
 import { conversationConfig } from '../deploy/conversations.js';
+import { qualityScheduleConfig } from '../deploy/quality-schedule.js';
 import { contextAgentConfig, workbenchFoundation } from '../deploy/lightweight.js';
 import { productionRegion, readProductionConfig } from '../deploy/production-config.js';
 import { accessGroupConfig } from '../deploy/access.js';
@@ -138,6 +139,7 @@ const access = config.accessGroups.length ? accessGroupConfig(workbench, {
   groupsClaim: config.groupsClaim,
 }) : undefined;
 const conversations = conversationConfig(workbench, taskRole, config.rateLimits);
+const qualitySchedule = config.qualityChecks && qualityScheduleConfig(workbench, taskRole, config.qualityChecks);
 const service = new WorkbenchService(workbench, 'Domains', {
   ...topology.props,
   cluster: runtime.cluster, subnets: { subnets: runtime.vpc.privateSubnets },
@@ -148,12 +150,13 @@ const service = new WorkbenchService(workbench, 'Domains', {
   workbenchSecurity: runtime.workbenchSecurity,
   contextMcp: { origin: config.contextMcp.origin, agentSecurityGroupId: runtime.contextAgent.security.securityGroupId,
     deepSeek: config.deepSeek },
-  semantic, catalogDomains: config.domains, access, conversations,
+  semantic, catalogDomains: config.domains, access, conversations, qualitySchedule: qualitySchedule || undefined,
   demo: config.demo && demoReadable ? { domainId: demoDomain.id, database: data.databaseName } : undefined,
 });
 workbenchAlarms(workbench, {
   workbench: service, conversations: conversations.table,
   sqlWorkgroupName: semantic.taskEnvironment.SAGE_CONTEXT_SQL_WORKGROUP, topicArn: config.alarmTopicArn,
+  qualityChecks: Boolean(qualitySchedule),
 });
 new cdk.CfnOutput(workbench, 'HttpsLoadBalancer', { value: service.loadBalancer.loadBalancerDnsName });
 new cdk.CfnOutput(workbench, 'ServiceName', { value: service.service.serviceName });

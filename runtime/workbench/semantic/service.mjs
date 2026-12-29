@@ -48,7 +48,8 @@ export const semanticFields = {
   'semantic.inferRules': ['operationId', 'expectedVersion', 'shareSampleValues'],
   'semantic.evaluations.run': ['revision', 'evaluationIds'],
   'semantic.evaluations.runOne': ['revision'],
-  'semantic.evaluations.generate': ['operationId', 'expectedVersion', 'verifiedQuery', 'id']
+  'semantic.evaluations.generate': ['operationId', 'expectedVersion', 'verifiedQuery', 'id'],
+  'semantic.qualityGate.run': ['revision']
 };
 
 const sortKeys = value => Array.isArray(value) ? value.map(sortKeys)
@@ -210,6 +211,8 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     lookup, documents: currentDocuments, accessGroups, recordAccess, suggestTimeoutMs,
     contexts = async () => catalog.domains.map(({ id }) => id),
     now = () => new Date(), schedule = task => { task().catch(() => {}); } } = dependencies;
+  // The release gate needs rule and evaluation runners that are built on this service, so it is set afterwards.
+  let qualityGate;
 
   const read = async domainId => (await store.load(domainScope(domainId))).state;
 
@@ -261,8 +264,10 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     const { version, draft, review, approved, history } = state;
     const ruleInferences = (state.ruleInferences ?? []).map(job => job.status === 'running' && at - Date.parse(job.startedAt) > scanStaleMs
       ? { ...job, status: 'failed', errorCode: 'RULE_INFERENCE_ABANDONED' } : job);
+    // The latest scheduled rule check, for the overview.
+    const { results: _, ...scheduled } = (state.ruleRuns ?? []).findLast(run => run.trigger === 'schedule') ?? {};
     return { version, draft, review, approved, scans: scans.toReversed(), history: history.slice(-50).toReversed(),
-      ruleInferences: ruleInferences.toReversed() };
+      ruleInferences: ruleInferences.toReversed(), ...(scheduled.id ? { scheduledCheck: scheduled } : {}) };
   }
 
   // Static domains keep their deployment configuration. Managed domains are resolved for each request.
@@ -489,22 +494,33 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     checks.graph = await approveGraph(domainId, revision);
     return checks;
   }
-  const approval = (revision, actor, at, { verification, access, graph }) => ({ revision, approvedBy: actor, approvedAt: at,
-    graphIri: graph, verification, ...(access ? { access } : {}) });
+  const approval = (revision, actor, at, { verification, access, graph, quality }) => ({ revision, approvedBy: actor, approvedAt: at,
+    graphIri: graph, verification, ...(access ? { access } : {}), ...(quality ? { quality: shortGate(quality) } : {}) });
+  const shortGate = ({ blocking = [], warnings = [], ...gate }) => ({ ...gate, blocking: blocking.slice(0, 10), warnings: warnings.slice(0, 10) });
   // The check results kept with a history event. Long error lists stay in the response of the failed approval only.
-  const recorded = ({ verification, access }) => {
+  const recorded = ({ verification, access, quality }) => {
     const short = result => result?.errors
       ? { ...result, errors: result.errors.slice(0, 10).map(text => String(text).slice(0, 500)) } : result;
-    return { ...(verification ? { verification: short(verification) } : {}), ...(access ? { access: short(access) } : {}) };
+    return { ...(quality ? { quality: shortGate(quality) } : {}), ...(verification ? { verification: short(verification) } : {}),
+      ...(access ? { access: short(access) } : {}) };
   };
 
   // An approval that fails its checks leaves the submission pending. Its result is kept for the revision list.
   async function approvalChecks(domainId, revision, actor) {
     const checks = {};
     try {
+      // Rules and standard questions of this revision come first. A reviewer cannot skip them.
+      if (qualityGate) {
+        try {
+          checks.quality = await qualityGate.require({ domainId, revision, actor });
+        } catch (error) {
+          if (error.gate) checks.quality = error.gate;
+          throw error;
+        }
+      }
       return await prepareApproval(domainId, revision, checks);
     } catch (error) {
-      if (checks.verification?.errors || checks.access?.errorCode) {
+      if (checks.verification?.errors || checks.access?.errorCode || checks.quality?.status === 'failed') {
         await update(domainId, state => {
           if (state.review?.revision !== revision) return undefined;
           state.history.push({ event: 'review.failed', revision, actor, at: now().toISOString(), ...recorded(checks) });
@@ -562,6 +578,21 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     state.trials = Object.fromEntries([...Object.entries(others).slice(-trialLimit + 1), [key, trial]]);
     return state;
   });
+
+  // Changes what the release gate tracks for the submitted revision. change(gate) returns the next one, or undefined to
+  // leave it. Nothing changes once the revision is no longer the one under review.
+  async function recordGate(domainId, revision, change) {
+    let changed = false;
+    const state = await update(domainId, state => {
+      if (state.review?.revision !== revision) return undefined;
+      const next = change(state.review.gate ?? null);
+      if (next === undefined) return undefined;
+      state.review.gate = next;
+      changed = true;
+      return state;
+    });
+    return { gate: state.review?.revision === revision ? state.review.gate ?? null : null, changed };
+  }
 
   // Rule runs keep their summary in the state and their per-rule results in an immutable artifact.
   async function recordRuleRun(domainId, { results, ...summary }) {
@@ -927,6 +958,8 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     draft: draftFor,
     recordTrial,
     trials,
+    recordGate,
+    setQualityGate: gate => { qualityGate = gate; },
     recordRuleRun,
     ruleRuns,
     ruleRun,

@@ -195,13 +195,28 @@ export function createEvaluations({ semantic, ask, scopedSql, limitAsk = async (
     await limitAsk(actor, record);
     await semantic.recordEvaluationRun(domainId, started.run, { exclusive: true });
     Object.assign(record, { evaluationRun: started.run.id, evaluations: started.evaluations.length });
-    finish(started).catch(async error => {
+    launch(started).catch(() => {});
+    return { run: started.run };
+  }
+
+  // Finishes a recorded run after the response. A run that cannot finish is recorded as failed and rejects.
+  function launch(started) {
+    const { domainId } = started.context;
+    return finish(started).catch(async error => {
       const errorCode = error instanceof SageError ? error.code : 'TOOL_UNAVAILABLE';
       audit({ contextId: domainId, run: started.run.id, outcome: 'failed', errorCode });
       await semantic.recordEvaluationRun(domainId, { ...started.run, status: 'failed', errorCode, finishedAt: now().toISOString() })
         .catch(() => {});
+      throw error;
     });
-    return { run: started.run };
+  }
+
+  // Starts a run for the release gate: input as for runEvaluations. It runs beside a run that a person started, and
+  // done settles with the finished run.
+  async function start(input) {
+    const started = await begin(input);
+    await semantic.recordEvaluationRun(input.domainId, started.run);
+    return { run: started.run, done: launch(started) };
   }
 
   // One question, answered before the response.
@@ -266,5 +281,5 @@ export function createEvaluations({ semantic, ask, scopedSql, limitAsk = async (
     return { ...saved, evaluation };
   }
 
-  return { runEvaluations, run, runOne, list, detail, generate };
+  return { runEvaluations, run, start, runOne, list, detail, generate };
 }

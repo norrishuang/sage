@@ -37,7 +37,7 @@ function allowDocumentWrite(url, method, subject) {
   return Boolean(domain) && (subject === 'admin' || documentWriteDomains.get(subject)?.includes(domain) === true);
 }
 
-const semanticWritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/semantic\/(scans|ontology\/import|ontology\/ops|ontology\/undo|ontology\/redo|draft|draft\/adopt|draft\/submit|reviews|trial|rules\/run|rules\/infer|rules\/[a-z][A-Za-z0-9]{0,63}\/dry-run|evaluations\/run|evaluations\/generate|evaluations\/[a-z][A-Za-z0-9]{0,63}\/run|ontology\/suggestions(?:\/[a-f0-9-]{36}\/(?:check|apply|discard))?)$/;
+const semanticWritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/semantic\/(scans|ontology\/import|ontology\/ops|ontology\/undo|ontology\/redo|draft|draft\/adopt|draft\/submit|reviews|trial|rules\/run|rules\/infer|rules\/[a-z][A-Za-z0-9]{0,63}\/dry-run|evaluations\/run|evaluations\/generate|quality-gate\/run|evaluations\/[a-z][A-Za-z0-9]{0,63}\/run|ontology\/suggestions(?:\/[a-f0-9-]{36}\/(?:check|apply|discard))?)$/;
 const t6WritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/candidates\/([a-z0-9][a-z0-9.-]{0,127})\/validation$/;
 const t7QueryPath = /^\/v1\/contexts\/[a-z0-9-]+\/metrics\/query$/;
 const t7DraftPath = /^\/v1\/contexts\/([a-z0-9-]+)\/metrics\/draft\/query$/;

@@ -34,6 +34,7 @@ const assets = new Map([
   ['/sage-ui/context-ontology-inspector.mjs', asset('context-ontology-inspector.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-quality.mjs', asset('context-quality.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-rules.mjs', asset('context-rules.mjs', 'text/javascript; charset=utf-8')],
+  ['/sage-ui/context-gate.mjs', asset('context-gate.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/settings.mjs', asset('settings.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/parts.mjs', asset('parts.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/documents.mjs', asset('documents.mjs', 'text/javascript; charset=utf-8')],

@@ -26,11 +26,14 @@ import { configureSemantic, semanticFields } from './semantic/service.mjs';
 import { createTrials } from './semantic/trial.mjs';
 import { createRules } from './semantic/rules.mjs';
 import { createEvaluations } from './semantic/evaluations.mjs';
+import { createQualityGate } from './semantic/quality-gate.mjs';
+import { createLease, createMetricPublisher, createQualitySchedule, readScheduleTime } from './semantic/quality-schedule.mjs';
 import { semanticDefaults } from './semantic/defaults.mjs';
 import { withDemoModel } from './semantic/demo.mjs';
 import { createScopedSql } from './mcp/scoped-sql.mjs';
 import { createSemanticTools } from './mcp/semantic-tools.mjs';
 import { serveUi } from './ui/static.mjs';
+import { createS3Document } from './admin/catalog-store.mjs';
 import { adminAllowed, configureAdmin, documentBodyLimit, matchAdminRoute, matchDocumentRoute } from './admin/routes.mjs';
 
 const MAX_BODY = 8192;
@@ -61,6 +64,8 @@ const messages = {
   SCAN_BUSY: [409, '该 Context 已有扫描正在运行，请稍后查询。'],
   RULE_INFERENCE_BUSY: [409, '该 Context 已有规则推断正在运行，请稍后查询。'],
   EVALUATION_BUSY: [409, '该 Context 已有标准问题评测正在运行，请稍后查询结果。'],
+  QUALITY_GATE_FAILED: [422, '发布门禁未通过：有 error 级规则违规或必选标准问题未通过，修订未批准。请由编辑者按 details 修复后重新提交。'],
+  QUALITY_GATE_PENDING: [409, '提交时启动的规则检查或标准问题仍在运行，请稍后再批准。'],
   EVALUATION_TOO_LARGE: [422, '查询结果超过 50 行、30 列或单元格过长，不能作为预期结果。请先聚合或缩小范围。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
   ONTOLOGY_INVALID: [422, '本体文件或映射无法解析，请按 details 修改后重试。'],
@@ -112,7 +117,7 @@ const messages = {
   INTERNAL_ERROR: [500, '请求未能完成。']
 };
 const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ONTOLOGY_INVALID', 'ONTOLOGY_OPS_INVALID', 'ONTOLOGY_FORMAT_UNSUPPORTED', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID',
-  'ACCESS_AMBIGUOUS', ...Object.keys(messages).filter(code => code.startsWith('SQL_') || code.startsWith('METRIC_'))];
+  'ACCESS_AMBIGUOUS', 'QUALITY_GATE_FAILED', 'QUALITY_GATE_PENDING', ...Object.keys(messages).filter(code => code.startsWith('SQL_') || code.startsWith('METRIC_'))];
 // The T4-T8 replenishment pipeline. A lightweight deployment hides these modules and their routes.
 const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
 
@@ -179,7 +184,9 @@ const semanticRoutes = [
   route('POST', 'semantic/evaluations/generate', 'ontologies.write', 'semantic.evaluations.generate'),
   route('POST', 'semantic/evaluations/:evaluation/run', 'ontologies.write', 'semantic.evaluations.runOne'),
   route('GET', 'semantic/evaluations/runs', 'ontologies.read', 'semantic.evaluations.runs'),
-  route('GET', 'semantic/evaluations/runs/:run', 'ontologies.read', 'semantic.evaluations.runDetail')
+  route('GET', 'semantic/evaluations/runs/:run', 'ontologies.read', 'semantic.evaluations.runDetail'),
+  route('GET', 'semantic/revisions/:revision/quality-gate', 'ontologies.read', 'semantic.qualityGate'),
+  route('POST', 'semantic/quality-gate/run', 'ontologies.write', 'semantic.qualityGate.run')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
   .replace(':rule', '([a-z][A-Za-z0-9]{0,63})').replace(':evaluation', '([a-z][A-Za-z0-9]{0,63})').replace(':run', '([a-f0-9-]{36})')
   .replace(':scan', '([a-f0-9-]{36})').replace(':change', '([a-f0-9]{64})')
@@ -443,6 +450,22 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     limitAsk: (identity, record) => limit('askPerMinute', identity, record),
     limitSql: (identity, record) => limit('sqlPerMinute', identity, record),
     audit: event => audit({ event: 'sage.semantic.evaluations', ...event }), ...semanticAdapters.evaluations });
+  // Approval requires the rules and required standard questions of the revision to have passed.
+  const qualityGate = semantic && createQualityGate({ semantic, rules: ruleChecks, evaluations,
+    limitAsk: (identity, record) => limit('askPerMinute', identity, record),
+    audit: event => audit({ event: 'sage.semantic.quality', ...event }), ...semanticAdapters.qualityGate });
+  semanticService?.setQualityGate(qualityGate);
+  // Daily rule checks of approved revisions. Every task runs the scheduler; an S3 lease lets one of them check a day.
+  const scheduleTime = readScheduleTime(env.SAGE_QUALITY_SCHEDULE_UTC);
+  const qualitySchedule = semantic && scheduleTime && (env.SAGE_SEMANTIC_BUCKET || semanticAdapters.qualitySchedule)
+    && createQualitySchedule({ time: scheduleTime, semantic, rules: ruleChecks,
+      contexts: async () => {
+        const current = await admin.effective.get({ fresh: true });
+        return [...new Set([...semanticService.domains(), ...current.managed])];
+      },
+      lease: createLease({ document: day => createS3Document({ bucket: env.SAGE_SEMANTIC_BUCKET,
+        key: 'semantic/_schedule/quality/' + day + '.json' }) }),
+      publish: createMetricPublisher(), log: audit, ...semanticAdapters.qualitySchedule });
   // Modules whose backend this deployment has. Published releases, including fixtures, have pages of their own.
   const released = Boolean(t8) || catalog.domains.some(domain => domain.activeReleaseId || domain.candidates.length);
   const modules = Object.entries({ playground: true, semantic, sources: released || t4, ontologies: released || t5,
@@ -451,7 +474,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     .map(([module]) => module);
   const pin = domain => t8?.enabled(domain.id) ? t8.pin(domain.id) : getManifest(domain.activeReleaseId);
 
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     const requestId = randomUUID();
     res.setHeader('x-request-id', requestId);
     res.setHeader('cache-control', 'no-store');
@@ -685,6 +708,14 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
             : action === 'semantic.rules.dryRun' ? ruleChecks.dryRun({ ...input, ruleId: resourceId })
               : action === 'semantic.rules.runs' ? ruleChecks.list(input) : ruleChecks.detail({ ...input, runId: resourceId })) };
         }
+        if (action.startsWith('semantic.qualityGate')) {
+          trace.semantic = {};
+          const actor = { issuer, subject, grants, bearer: authorization[0],
+            scopeNames: Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50)) };
+          return { contextId: domainId, ...await (action === 'semantic.qualityGate'
+            ? qualityGate.detail({ domainId, revision: resourceId })
+            : qualityGate.rerun({ domainId, payload, actor, record: trace.semantic })) };
+        }
         if (action.startsWith('semantic.evaluations.')) {
           trace.semantic = {};
           // The bearer reaches only the agent, which asks the tools as this person. It is never recorded.
@@ -697,6 +728,14 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
                 : action === 'semantic.evaluations.runs' ? evaluations.list(input) : evaluations.detail({ ...input, runId: resourceId })) };
         }
         const result = await semantic.handle({ action, domainId, resourceId, query, actor: { issuer, subject }, payload });
+        // The submitter starts the release gate: questions run as them, since reviewers cannot ask. A replayed
+        // submission finds the gate already started and leaves it.
+        if (action === 'semantic.submit' && result.review) {
+          const gate = await qualityGate.start({ domainId, revision: result.review.revision, actor: { issuer, subject, grants,
+            bearer: authorization[0], scopeNames: Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50)) } })
+            .catch(() => null);
+          if (gate) result.review = { ...result.review, gate };
+        }
         trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision ?? result.to,
           scanId: result.scan?.id, version: result.version, ...(result.counts ? { import: result.counts } : {}),
           ...(result.inference ? { inferenceId: result.inference.id } : {}) };
@@ -1056,6 +1095,11 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         ...(candidate ? { candidateId } : {}), view: candidate ? 'preview' : 'published' };
     }
   });
+  if (qualitySchedule) {
+    server.on('listening', () => qualitySchedule.start());
+    server.on('close', () => { qualitySchedule.stop(); });
+  }
+  return server;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
