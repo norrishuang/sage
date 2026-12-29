@@ -1,14 +1,11 @@
 import { contextPath, semanticPath } from './routes.mjs';
 import { el, facts, link, panel, state as emptyState, timestamp } from './views.mjs';
-import { documentKinds } from './documents.mjs';
+import { details, modelTabs, unconfirmed } from './context-model.mjs';
+import { readTrials, sqlTrial } from './context-trial.mjs';
 
 const root = 'semantic';
 const draftBytes = 1024 * 1024;
 const globPattern = /^[a-z0-9_*]{1,128}$/;
-const origins = { scan: '扫描', llm: 'LLM · 待人工确认', human: '人工确认' };
-const cardinalities = { 'one-to-one': '一对一', 'one-to-many': '一对多', 'many-to-one': '多对一', 'many-to-many': '多对多' };
-const columnRoles = { identifier: '标识', dimension: '维度', measure: '度量', time: '时间', attribute: '属性' };
-const sensitivities = { public: '公开', internal: '内部', confidential: '机密', restricted: '受限' };
 const scanStatuses = { running: '扫描中', succeeded: '已完成', failed: '失败' };
 const skipReasons = {
   view: '视图', resource_link: '资源链接', federated: '联邦表', unsupported_type: '不支持的表类型',
@@ -30,19 +27,11 @@ const joined = values => values?.length ? values.map(String).join('、') : null;
 const field = (label, control) => el('label', {}, el('span', {}, label), control);
 const button = (label, onclick, hook, klass = 'secondary') =>
   el('button', { type: 'button', class: klass, 'data-action': hook, onclick }, label);
-const details = (title, ...nodes) => el('details', { class: 'expandable' }, el('summary', {}, title), ...nodes);
 const invalid = code => Object.assign(new Error(code), { code });
-const badge = origin => origins[origin] && el('span', { class: 'badge origin-' + origin }, origins[origin]);
 
 export function semanticAccess(domain) {
   const has = role => domain.grants.some(grant => (grant.role === role || grant.role === 'admin'));
   return { edit: has('editor'), review: has('reviewer') };
-}
-
-function unconfirmed(model) {
-  return [...(model.sources ?? []).flatMap(source => [source, ...(source.columns ?? [])]),
-    ...['concepts', 'relationships', 'metrics', 'verifiedQueries'].flatMap(kind => model[kind] ?? [])]
-    .filter(item => item.origin === 'llm').length;
 }
 
 // Each writer keeps one operation ID for as long as the same input is retried.
@@ -257,198 +246,13 @@ function scanPanel(data, access, actions, page, pollMs) {
       el('div', { class: 'semantic-item' }, scanSummary(scan), adopt(scan)))));
 }
 
-function editForm(item, { labelled }, apply, cancel) {
-  const label = labelled && el('input', { type: 'text', name: 'label', required: true, maxlength: 200 });
-  const description = el('textarea', { name: 'description', rows: 3, maxlength: 4000 });
-  const synonyms = el('textarea', { name: 'synonyms', rows: 3 });
-  const feedback = el('p', { role: 'alert' });
-  if (label) label.value = item.label;
-  description.value = item.description ?? '';
-  synonyms.value = (item.synonyms ?? []).join('\n');
-  return el('form', { class: 'semantic-form', onsubmit: event => {
-    event.preventDefault();
-    const name = label?.value.trim();
-    if (label && !name) {
-      feedback.textContent = '请输入名称。';
-      return;
-    }
-    const terms = [...new Set(synonyms.value.split('\n').map(value => value.trim()).filter(Boolean))];
-    const values = { ...(label ? { label: name } : {}), description: description.value.trim() || undefined,
-      synonyms: terms.length ? terms : undefined };
-    apply(() => {
-      for (const [key, value] of Object.entries(values)) {
-        if (value === undefined) delete item[key];
-        else item[key] = value;
-      }
-      item.origin = 'human';
-    }, message => { feedback.textContent = message; });
-  } }, label && field('名称', label), field('描述', description), field('同义词（每行一个）', synonyms),
-  muted('应用后，此项标记为人工确认，后续扫描会保留其内容。'), feedback,
-  el('div', { class: 'semantic-actions' }, el('button', { type: 'submit', class: 'secondary', 'data-action': 'apply-edit' }, '应用'),
-    button('取消', cancel, 'cancel-edit')));
-}
-
-// Renders one model element and replaces only that element after an edit, so other open forms stay intact.
-function element(item, editor, render, { fields, onChange } = {}) {
-  const feedback = el('p', { role: 'alert' });
-  let form;
-  function draw() {
-    const next = render(editor && el('div', { class: 'semantic-actions' },
-      fields && button('编辑', open, 'edit-item'),
-      item.origin !== 'human' && button('标记为已确认', () => apply(() => { item.origin = 'human'; },
-        message => { feedback.textContent = message; }), 'confirm-item'), feedback), form);
-    if (node) node.replaceWith(next);
-    node = next;
-  }
-  function apply(change, fail) {
-    const blocked = editor.change(change);
-    if (blocked) {
-      fail(blocked);
-      return;
-    }
-    close();
-    onChange?.();
-  }
-  function close() {
-    editor.forms.delete(item);
-    form = undefined;
-    feedback.textContent = '';
-    draw();
-    node.querySelector('button')?.focus();
-  }
-  function open() {
-    if (form) return;
-    editor.forms.add(item);
-    form = editForm(item, fields, apply, close);
-    draw();
-    form.querySelector('input, textarea').focus();
-  }
-  let node;
-  draw();
-  return node;
-}
-
-const table = (labels, bodies) => el('div', { class: 'semantic-scroll' }, el('table', { class: 'semantic-table' },
-  el('thead', {}, el('tr', {}, labels.map(label => el('th', { scope: 'col' }, label)))), bodies));
-const row = (cells, form) => el('tbody', {}, el('tr', {}, cells.map((cell, index) =>
-  index ? el('td', {}, cell) : el('th', { scope: 'row' }, cell))),
-form && el('tr', {}, el('td', { colspan: cells.length }, form)));
-const mark = (item, tools) => [badge(item.origin), tools];
-
-const tabs = {
-  concepts: ['概念与关系', (model, editor) => {
-    const sources = new Map(model.sources.map(source => [source.id, source]));
-    const tableName = id => sources.has(id) ? sources.get(id).database + '.' + sources.get(id).table : id;
-    const relationships = el('div');
-    function drawRelationships() {
-      const labels = new Map(model.concepts.map(concept => [concept.id, concept.label]));
-      const end = id => el('strong', {}, labels.get(id) ?? id);
-      relationships.replaceChildren(...(model.relationships?.length ? model.relationships.map(item => element(item, editor, tools =>
-        el('div', { class: 'semantic-item' },
-          el('div', {}, end(item.from), ' —' + item.label + '→ ', end(item.to),
-            ' （' + (cardinalities[item.cardinality] ?? item.cardinality) + '，',
-            code(item.join.map(pair => pair.from + ' = ' + pair.to).join('，')), '） ', badge(item.origin)),
-          item.description && el('p', {}, item.description), tools))) : [muted('暂无关系。')]));
-    }
-    drawRelationships();
-    return [el('h3', {}, '概念（' + model.concepts.length + '）'),
-      table(['概念', '来源表', '主键', '同义词', '来源标记'], model.concepts.map(item => element(item, editor, (tools, form) => row([
-        [el('strong', {}, item.label), ' ', code(item.id), item.description && el('p', {}, item.description),
-          item.properties?.length > 0 && details('属性（' + item.properties.length + '）', el('ul', { class: 'source-list' },
-            item.properties.map(property => el('li', {}, property.label, ' · ', code(property.column),
-              property.description && el('p', {}, property.description)))))],
-        code(tableName(item.source)), code(item.key.join('，')), joined(item.synonyms) ?? '无', mark(item, tools)
-      ], form), { fields: { labelled: true }, onChange: drawRelationships }))),
-      el('h3', {}, '关系（' + (model.relationships?.length ?? 0) + '）'), relationships];
-  }],
-  sources: ['数据表', (model, editor) => model.sources.map((source, index) => {
-    const columns = el('div');
-    let drawn = false;
-    // Wide catalogs hold thousands of columns. Build each table when it is opened.
-    function draw() {
-      if (drawn) return;
-      drawn = true;
-      columns.append(table(['列', '类型', '角色', '样例值', '来源标记'], source.columns.map(item =>
-        element(item, editor, (tools, form) => row([
-          [code(item.name), item.description && el('p', {}, item.description),
-            item.synonyms?.length > 0 && el('small', {}, '同义词 ' + joined(item.synonyms))],
-          [code(item.type), item.partitionKey && el('small', {}, ' 分区列'), item.unit && el('small', {}, ' 单位 ' + item.unit)],
-          [columnRoles[item.role] ?? '未标注', item.sensitivity &&
-            el('div', {}, el('small', {}, '敏感级别 ' + (sensitivities[item.sensitivity] ?? item.sensitivity)))],
-          joined(item.sampleValues) ?? '无', mark(item, tools)
-        ], form), { fields: {} }))));
-    }
-    const node = el('details', { class: 'expandable', open: index === 0, ontoggle: () => { if (node.open) draw(); } },
-      el('summary', {}, source.database + '.' + source.table + '（' + source.columns.length + ' 列）'),
-      element(source, editor, tools => el('div', {}, badge(source.origin), source.description && el('p', {}, source.description),
-        facts([['标识', code(source.id)], ['粒度', source.grain], ['行级权限列', source.rowScopes &&
-          Object.entries(source.rowScopes).map(([scope, column]) => scope + ' = ' + column).join('，')]]), tools)), columns);
-    if (index === 0) draw();
-    return node;
-  })],
-  metrics: ['指标', (model, editor) => model.metrics?.length ? model.metrics.map(item => element(item, editor, tools =>
-    el('div', { class: 'semantic-item' }, el('div', {}, el('strong', {}, item.label), ' ', code(item.id), ' ', badge(item.origin)),
-      item.description && el('p', {}, item.description),
-      el('pre', { class: 'ontology-code' }, item.expression),
-      facts([['来源表', code(item.source)], ['单位', item.unit], ['维度', joined(item.dimensions)],
-        ['过滤条件', item.filters?.length ? item.filters.map(filter => el('div', {}, code(filter))) : null],
-        ['同义词', joined(item.synonyms)]]), tools))) : muted('暂无指标。')],
-  verifiedQueries: ['已验证查询', (model, editor) => model.verifiedQueries?.length ? model.verifiedQueries.map(item =>
-    element(item, editor, tools => el('div', { class: 'semantic-item' },
-      el('div', {}, el('strong', {}, item.question), ' ', badge(item.origin)), item.description && el('p', {}, item.description),
-      el('pre', { class: 'ontology-code' }, el('code', {}, item.sql)),
-      facts([['标识', code(item.id)], ['来源表', joined(item.sources)], ['指标', joined(item.metrics)]]), tools)))
-    : muted('暂无已验证查询。')],
-  documents: ['文档', model => model.documents?.length ? model.documents.map(item => el('div', { class: 'semantic-item' },
-    el('strong', {}, item.title),
-    facts([['标识', code(item.id)], ['类型', documentKinds[item.kind] ?? item.kind], ['版本', item.version], ['位置', code(item.uri)],
-      ['关联概念', joined(item.concepts)]]),
-    item.sections?.length > 0 && details('章节（' + item.sections.length + '）', el('ul', { class: 'source-list' },
-      item.sections.map(section => el('li', {}, el('strong', {}, section.id + ' ' + section.title),
-        section.summary && el('p', {}, section.summary))))))) : muted('暂无文档。')]
-};
-
-function modelTabs(model, editor) {
-  const entries = Object.entries(tabs).map(([key, [label, render]]) => {
-    const body = el('div', { role: 'tabpanel', id: 'semantic-panel-' + key, 'aria-labelledby': 'semantic-tab-' + key });
-    const tab = el('button', { type: 'button', role: 'tab', id: 'semantic-tab-' + key, 'data-tab': key,
-      'aria-controls': 'semantic-panel-' + key, onclick: () => select(key) }, label);
-    return { key, tab, body, render, drawn: false };
-  });
-  function select(key) {
-    for (const entry of entries) {
-      const active = entry.key === key;
-      entry.tab.setAttribute('aria-selected', String(active));
-      entry.tab.setAttribute('tabindex', active ? '0' : '-1');
-      entry.body.hidden = !active;
-      if (active && !entry.drawn) {
-        entry.drawn = true;
-        // Edited JSON is previewed before the server validates it.
-        try { entry.body.replaceChildren(...[entry.render(model, editor)].flat(Infinity).filter(Boolean)); }
-        catch { entry.body.replaceChildren(el('p', { role: 'alert' }, '此部分的结构不完整，无法预览。保存时将显示校验结果。')); }
-      }
-    }
-  }
-  const bar = el('div', { role: 'tablist', class: 'semantic-tabs', 'aria-label': '语义模型内容', onkeydown: event => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-    if (!step) return;
-    event.preventDefault();
-    const index = entries.findIndex(entry => entry.tab.getAttribute('aria-selected') === 'true');
-    const next = entries[(index + step + entries.length) % entries.length];
-    select(next.key);
-    next.tab.focus();
-  } }, entries.map(entry => entry.tab));
-  select('concepts');
-  return [bar, entries.map(entry => entry.body)];
-}
-
 function pendingNotice(model) {
   let count;
   try { count = unconfirmed(model); } catch { return null; }
   return count > 0 && el('p', { class: 'semantic-pending' }, 'LLM 生成的 ' + count + ' 项内容待人工确认。');
 }
 
-function draftEditor(domain, data, source, actions, page) {
+function draftEditor(domain, data, source, actions, page, trials) {
   let model = structuredClone(source);
   let changed = false;
   let jsonChanged = false;
@@ -507,7 +311,7 @@ function draftEditor(domain, data, source, actions, page) {
   }
 
   function draw() {
-    view.replaceChildren(...(model ? modelTabs(model, editor).flat() : [muted('尚无草稿。可以运行扫描，或粘贴完整的语义模型 JSON。')]));
+    view.replaceChildren(...(model ? modelTabs(model, { editor, trials, actions }).flat() : [muted('尚无草稿。可以运行扫描，或粘贴完整的语义模型 JSON。')]));
     sync();
   }
 
@@ -547,14 +351,21 @@ function revisionPicker(domain, data, selected) {
     }));
 }
 
-function modelPanel(domain, data, access, actions, page, selected, loaded) {
+// Trials of the shown revision. Only editors run them; everyone who reads the model sees the latest results.
+function modelTrials(data, access, page, revision, latest) {
+  return { revision, latest, run: access.edit, unsaved: () => page.unsaved(),
+    pointers: ['draft', 'review', 'approved'].filter(name => data[name]?.revision === revision) };
+}
+
+function modelPanel(domain, data, access, actions, page, selected, loaded, trials) {
   const editable = access.edit && !selected;
   const { model, error } = loaded ?? {};
-  return panel('语义模型', revisionPicker(domain, data, selected),
+  return panel('语义模型', muted('此处为物理层：数据表、指标与已验证查询。概念与关系在「本体」页。'), revisionPicker(domain, data, selected),
     error ? actions.error(error, () => actions.refresh())
-      : editable ? draftEditor(domain, data, model ?? null, actions, page)
-        : model ? [model.domain.description && muted(model.domain.description), pendingNotice(model), modelTabs(model)]
-          : muted('尚无草稿。请由编辑者运行扫描并保存草稿。'));
+      : editable ? draftEditor(domain, data, model ?? null, actions, page, trials)
+        : model ? [model.domain.description && muted(model.domain.description), pendingNotice(model), modelTabs(model, { trials, actions })]
+          : muted('尚无草稿。请由编辑者运行扫描并保存草稿。'),
+    trials?.run && sqlTrial(trials, actions));
 }
 
 export function submitPanel(data, access, actions, page) {
@@ -589,7 +400,7 @@ export async function semanticState(actions) {
 
 export const notConnected = () => [emptyState('语义模型尚未接入', '请联系业务管理员确认此环境的语义模型配置。')];
 
-// 语义模型 tab: scans, the draft and its editor, and submission. The review is on the 发布 tab.
+// 语义模型 tab, the physical layer: scans, the draft and its editor, and submission. The review is on the 发布 tab.
 export async function modelTab(domain, actions, requested, { pollMs = 3000 } = {}) {
   if (requested && !/^[a-f0-9]{64}$/.test(requested)) throw invalid('NOT_FOUND');
   const data = await semanticState(actions);
@@ -597,30 +408,15 @@ export async function modelTab(domain, actions, requested, { pollMs = 3000 } = {
   const access = semanticAccess(domain);
   const selected = requested || null;
   const revision = selected ?? data.draft?.revision;
-  const shown = revision ? await readModel(actions, revision) : null;
+  const [shown, latest] = revision ? await Promise.all([readModel(actions, revision), readTrials(actions)]) : [null, []];
   const page = {
     unsaved: () => null,
     done: notice => selected ? actions.open(semanticPath(domain.id), notice) : actions.refresh(notice)
   };
-  const model = modelPanel(domain, data, access, actions, page, selected, shown);
+  const model = modelPanel(domain, data, access, actions, page, selected, shown,
+    shown?.model && modelTrials(data, access, page, revision, latest));
   return [statusPanel(data), scanPanel(data, access, actions, page, pollMs), model,
     submitPanel(data, access, actions, page),
     data.review && panel('待审核', muted('草稿已提交，等待另一名审核者评审。'),
       link(contextPath(domain.id, 'releases'), '前往发布页审核', 'button'))].filter(Boolean);
-}
-
-// 本体 tab: concepts and relationships of the effective revision, or of the newest one while none is approved.
-export async function ontologyTab(domain, actions) {
-  const data = await semanticState(actions);
-  if (!data) return notConnected();
-  const [label, current] = [['已生效修订', data.approved], ['待审核修订', data.review], ['草稿', data.draft]]
-    .find(([, item]) => item) ?? [];
-  if (!current) {
-    return [emptyState('尚无本体内容', '扫描数据源并保存草稿后，此处会列出概念与关系。',
-      link(contextPath(domain.id, 'model'), '前往语义模型', 'button'))];
-  }
-  const { model, error } = await readModel(actions, current.revision);
-  return [panel('概念与关系', el('p', { class: 'muted' }, label + ' ', hash(current.revision), '。此处只读，请在',
-    link(contextPath(domain.id, 'model'), '语义模型'), '中修改。'),
-  error ? actions.error(error, () => actions.refresh()) : tabs.concepts[1](model))];
 }

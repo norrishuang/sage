@@ -134,7 +134,10 @@ test('semantic model route is served and limited to the roles that read ontologi
     assert.equal(allowedDomains([domain], 'semantic').length, visible);
     assert.deepEqual(semanticAccess(domain), access);
   }
-  for (const path of ['/contexts/replenishment/model', '/sage-ui/semantic.mjs']) {
+  // The browser requests every module the page imports, so each one must be served.
+  const modules = ['semantic.mjs', 'context-model.mjs', 'context-trial.mjs'].flatMap(name => [name,
+    ...[...readFileSync(new URL(name, import.meta.url), 'utf8').matchAll(/from '\.\/([^']+)'/g)].map(match => match[1])]);
+  for (const path of ['/contexts/replenishment/model', ...new Set(modules.map(name => '/sage-ui/' + name))]) {
     let status;
     assert.equal(serveUi({ method: 'GET' }, { writeHead: value => { status = value; }, end() {} }, path), true);
     assert.equal(status, 200);
@@ -144,18 +147,20 @@ test('semantic model route is served and limited to the roles that read ontologi
 test('the page shows state and the model with catalog text kept inert', async t => {
   const attack = '<img src=x onerror=alert(1)><script>alert(2)</script>';
   const model = demo();
-  Object.assign(model.concepts[0], { description: attack, origin: 'llm' });
+  Object.assign(model.sources[0].columns[0], { description: attack, origin: 'llm' });
   model.sources[0].columns[1].sampleValues = [attack, 7];
   const { page } = await openPage(t, { models: { [hashes.draft]: model }, data: state({ approved }) });
   assert.match(page.textContent, /sage_demo、sage_ops/);
   assert.ok(page.textContent.includes(hashes.approved.slice(0, 12)));
-  assert.match(page.textContent, /组件库存头寸 —用于成品→ 物料清单条目 （一对多，plant_id = plant_id，component_id = component_id）/);
+  // Concepts and relationships belong to the ontology page.
+  assert.doesNotMatch(page.textContent, /用于成品→/);
+  assert.deepEqual(page.all(node => node.attributes.role === 'tab').map(node => node.attributes['data-tab']), ['sources', 'metrics', 'verifiedQueries']);
   assert.match(page.textContent, /LLM 生成的 1 项内容待人工确认/);
   assert.equal(page.all(node => node.attributes.class === 'badge origin-llm').length, 1);
-  for (const key of ['sources', 'metrics', 'verifiedQueries', 'documents']) {
+  for (const key of ['metrics', 'verifiedQueries', 'sources']) {
     click(page.all(node => node.attributes['data-tab'] === key)[0]);
   }
-  for (const expected of ['SUM(GREATEST(', '合格供应商及报价', '加急补货 SOP']) {
+  for (const expected of ['SUM(GREATEST(', '合格供应商及报价']) {
     assert.ok(page.textContent.includes(expected), expected);
   }
   // Only the first table is built until another one is opened.
@@ -241,12 +246,14 @@ test('polling stops when the page is left, and an adopted scan does not discard 
 
 test('draft edits are confirmed by a person, and validation details and conflicts keep the edit', async t => {
   const model = demo();
-  model.concepts[1].origin = 'llm';
+  Object.assign(model.metrics[1], { origin: 'llm' });
   const replies = [[422, { error: { code: 'SEMANTIC_MODEL_INVALID', details: ['concept X <b>', 'metric Y'] } }],
     [409, { error: { code: 'REVISION_CONFLICT' } }], [200, { version: 4, draft: {} }]];
   const { page, events, writes } = await openPage(t, { models: { [hashes.draft]: model },
     respond: call => call.path === 'draft' ? replies.shift() : null });
-  click(action(page, 'edit-item')[0]);
+  click(page.all(node => node.attributes['data-tab'] === 'metrics')[0]);
+  const card = id => page.all(node => node.attributes['data-element'] === id)[0];
+  click(action(card('shortageUnits'), 'edit-item')[0]);
   await click(action(page, 'save-draft')[0]);
   assert.equal(writes().length, 0);
   assert.match(page.textContent, /请先应用或取消正在编辑的内容/);
@@ -254,8 +261,8 @@ test('draft edits are confirmed by a person, and validation details and conflict
   named(form, 'label').value = '库存头寸';
   named(form, 'synonyms').value = '库存, 现货\n缺料\n库存, 现货';
   form.fire('submit');
-  assert.match(page.textContent, /库存头寸 —用于成品→/);
-  const confirm = action(page, 'confirm-item');
+  assert.match(card('shortageUnits').textContent, /库存头寸/);
+  const confirm = action(card('shortComponentCount'), 'confirm-item');
   assert.equal(confirm.length, 1);
   click(confirm[0]);
   assert.equal(page.all(node => node.attributes.class === 'badge origin-llm').length, 0);
@@ -273,7 +280,7 @@ test('draft edits are confirmed by a person, and validation details and conflict
   const json = named(page, 'model');
   json.value = '{';
   json.fire('input');
-  click(action(page, 'edit-item')[0]);
+  click(action(card('shortageUnits'), 'edit-item')[0]);
   page.all(node => node.attributes.class === 'semantic-form')[0].fire('submit');
   assert.match(page.textContent, /JSON 中有尚未预览的修改/);
   click(action(page, 'cancel-edit')[0]);
@@ -288,9 +295,9 @@ test('draft edits are confirmed by a person, and validation details and conflict
   assert.equal(first.body.expectedVersion, 3);
   assert.equal(first.body.operationId, second.body.operationId);
   assert.notEqual(third.body.operationId, first.body.operationId);
-  assert.equal(first.body.model.concepts[0].label, '库存头寸');
-  assert.deepEqual(first.body.model.concepts[0].synonyms, ['库存, 现货', '缺料']);
-  assert.equal(first.body.model.concepts[1].origin, 'human');
+  assert.equal(first.body.model.metrics[0].label, '库存头寸');
+  assert.deepEqual(first.body.model.metrics[0].synonyms, ['库存, 现货', '缺料']);
+  assert.equal(first.body.model.metrics[1].origin, 'human');
   assert.deepEqual(third.body.model.documents, []);
   assert.deepEqual(events, [['refresh', '草稿已保存。']]);
 });
@@ -306,10 +313,10 @@ test('submission follows the role, and the review happens on the release page', 
   const reviewer = await openPage(t, { subject: 'reviewer-east', role: 'reviewer', data: state({ review, approved }), models });
   assert.equal(reviewer.page.all(node => node.attributes['data-action']).length, 0);
   assert.ok(reviewer.page.all(node => node.tag === 'a').some(node => node.attributes.href === '/contexts/replenishment/releases'));
-  assert.deepEqual(reviewer.calls.map(call => call.path), ['', 'revisions/' + hashes.draft]);
+  assert.deepEqual(reviewer.calls.map(call => call.path), ['', 'revisions/' + hashes.draft, 'trials']);
   const readonly = await openPage(t, { data: state({ approved }), models, revision: hashes.approved });
   assert.equal(action(readonly.page, 'save-draft').length, 0);
-  assert.match(readonly.page.textContent, /组件库存头寸 —用于成品→/);
+  assert.equal(action(readonly.page, 'edit-item').length, 0);
 });
 
 test('launcher forwards semantic writes only for the scoped identity, method, origin and size', async t => {
@@ -329,7 +336,7 @@ test('launcher forwards semantic writes only for the scoped identity, method, or
     return response.status;
   }
   const routes = [['POST', '/scans', editor], ['PUT', '/draft', editor], ['POST', '/draft/adopt', editor],
-    ['POST', '/draft/submit', editor], ['POST', '/reviews', reviewer]];
+    ['POST', '/draft/submit', editor], ['POST', '/trial', editor], ['POST', '/reviews', reviewer]];
   for (const [method, suffix, owner] of routes) {
     for (const port of [editor, reviewer, planner, admin]) {
       assert.equal(await write(port, method, base + suffix), port === owner || port === admin ? 204 : 405, suffix);
@@ -347,4 +354,74 @@ test('launcher forwards semantic writes only for the scoped identity, method, or
   assert.equal(await write(editor, 'PUT', base + '/draft', { body: 'x'.repeat(1024 * 1024 + 1) }), 413);
   assert.equal(forwarded.length, count);
   assert.equal(await write(editor, 'PUT', base + '/draft', { body: 'x'.repeat(1024 * 1024) }), 204);
+});
+
+const trialled = { kind: 'metric', id: 'shortageUnits', revision: hashes.draft, at: '2026-12-28T03:00:00.000Z', by: { issuer: 'idp', subject: 'editor-east' },
+  status: 'succeeded', dimensions: ['plant_id'], sql: 'SELECT "plant_id"', columns: [{ name: 'plant_id', type: 'varchar' }, { name: 'value', type: 'bigint' }],
+  rows: [{ plant_id: '<img src=x>', value: 40 }], truncated: false, bytesScanned: 2048, executionMs: 5,
+  queryExecutionId: '30000000-0000-4000-8000-000000000001' };
+
+test('metrics and verified queries are edited in structured forms and marked as confirmed', async t => {
+  const model = demo();
+  model.metrics[0].filters = ['available_units >= 0'];
+  model.verifiedQueries[0].origin = 'llm';
+  const { page, writes } = await openPage(t, { models: { [hashes.draft]: model }, respond: call => call.path === 'draft' ? [200, {}] : null });
+  const card = id => page.all(node => node.attributes['data-element'] === id)[0];
+  const open = (tab, id) => {
+    click(page.all(node => node.attributes['data-tab'] === tab)[0]);
+    click(action(card(id), 'edit-item')[0]);
+    return card(id).all(node => node.tag === 'form')[0];
+  };
+  const metric = open('metrics', 'shortageUnits');
+  assert.equal(named(metric, 'filters').value, 'available_units >= 0');
+  assert.deepEqual(metric.all(node => node.attributes.name === 'dimensions' && node.checked).map(node => node.attributes.value),
+    ['plant_id', 'component_id', 'snapshot_at_utc'].sort((a, b) => model.sources[0].columns.findIndex(({ name }) => name === a)
+      - model.sources[0].columns.findIndex(({ name }) => name === b)));
+  named(metric, 'expression').value = ' ';
+  metric.fire('submit');
+  assert.match(card('shortageUnits').textContent, /请填写聚合表达式/);
+  named(metric, 'expression').value = 'SUM(available_units)';
+  named(metric, 'filters').value = 'available_units > 0\nplant_id IS NOT NULL';
+  named(metric, 'unit').value = '';
+  metric.all(node => node.attributes.value === 'component_id')[0].checked = false;
+  metric.fire('submit');
+  const query = open('verifiedQueries', 'plant-shortage-summary');
+  named(query, 'question').value = '缺口是多少？';
+  query.all(node => node.attributes.value === 'shortComponentCount')[0].checked = false;
+  query.fire('submit');
+  await click(action(page, 'save-draft')[0]);
+  const { metrics, verifiedQueries } = writes()[0].body.model;
+  assert.deepEqual([metrics[0].expression, metrics[0].filters, metrics[0].dimensions, 'unit' in metrics[0], metrics[0].origin],
+    ['SUM(available_units)', ['available_units > 0', 'plant_id IS NOT NULL'], ['plant_id', 'snapshot_at_utc'], false, 'human']);
+  assert.deepEqual([verifiedQueries[0].question, verifiedQueries[0].metrics, verifiedQueries[0].origin, verifiedQueries[0].sql],
+    ['缺口是多少？', ['shortageUnits'], 'human', model.verifiedQueries[0].sql]);
+});
+
+test('trials run on the saved revision, show the evidence and explain failures', async t => {
+  const replies = [[200, trialled], [422, { error: { code: 'SQL_INVALID', details: [{ field: 'detail', message: 'line 1:8 <b>' }] } }]];
+  const { page, writes } = await openPage(t, { models: { [hashes.draft]: demo() }, respond: call => call.path === 'trial' ? replies.shift()
+    : call.path === 'trials' ? [200, { trials: [{ ...trialled, revision: hashes.scan, current: [] }] }] : null });
+  click(page.all(node => node.attributes['data-tab'] === 'metrics')[0]);
+  const card = () => page.all(node => node.attributes['data-element'] === 'shortageUnits')[0];
+  assert.match(card().textContent, /此项在最近一次试算后已修改/);
+  card().all(node => node.attributes.name === 'trial-dimension').forEach(input => { input.checked = input.attributes.value === 'plant_id'; });
+  await click(action(card(), 'run-trial')[0]);
+  assert.deepEqual(writes()[0].body, { revision: hashes.draft, kind: 'metric', id: 'shortageUnits', dimensions: ['plant_id'] });
+  for (const text of ['<img src=x>', '2.0 KB', trialled.queryExecutionId]) assert.ok(card().textContent.includes(text), text);
+  assert.doesNotMatch(card().textContent, /此项在最近一次试算后已修改/);
+  assert.equal(page.all(node => node.tag === 'img').length, 0);
+
+  await click(action(page, 'run-sql-trial')[0]);
+  assert.equal(writes().length, 1);
+  named(page, 'trial-sql').value = ' SELECT nope ';
+  await click(action(page, 'run-sql-trial')[0]);
+  assert.deepEqual(writes()[1].body, { revision: hashes.draft, kind: 'sql', sql: 'SELECT nope' });
+  assert.match(page.textContent, /Athena 无法编译此语句.*说明：line 1:8 <b>/);
+
+  // An unsaved edit is not what the server would run.
+  click(action(card(), 'edit-item')[0]);
+  card().all(node => node.tag === 'form')[0].fire('submit');
+  await click(action(card(), 'run-trial')[0]);
+  assert.equal(writes().length, 2);
+  assert.match(card().textContent, /请先保存草稿/);
 });

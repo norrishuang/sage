@@ -124,3 +124,16 @@ test('rollback adopts the chosen revision as the draft after a confirmation, and
   assert.match(empty.page.textContent, /尚无修订/);
   assert.deepEqual(empty.diffs(), []);
 });
+
+test('reviewers see the latest trials, and whether they still match the pending revision', async t => {
+  const trial = { kind: 'metric', id: 'gmv', revision: old, at: day(22), by: person('editor-east'), status: 'succeeded', columns: [{ name: 'value' }],
+    rows: [{ value: attack }], rowCount: 12, truncated: false, bytesScanned: 10, queryExecutionId: 'q-1', current: ['draft', 'review'] };
+  const trials = [{ kind: 'verifiedQuery', id: 'top', revision: old, at: day(23), by: person('editor-east'), status: 'failed', errorCode: 'SQL_INVALID',
+    details: [{ field: 'detail', message: 'COLUMN_NOT_FOUND' }], current: [] }, trial, { ...trial, id: 'hidden', rows: undefined, rowsHidden: true }];
+  const { page } = await open(t, { respond: call => call.path === 'semantic/trials' ? [200, { trials }] : null });
+  const text = page.textContent;
+  assert.match(text, /指标 gmv 成功 与待审修订一致.*仅保留前 1 行.*已验证查询 top 失败 待审修订中已修改或删除.*COLUMN_NOT_FOUND/);
+  assert.match(text, /指标 hidden.*不显示数据行/);
+  assert.ok(text.includes(attack));
+  assert.equal(page.all('img').length, 0);
+});

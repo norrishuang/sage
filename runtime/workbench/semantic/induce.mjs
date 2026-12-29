@@ -2,7 +2,7 @@
 // each element is checked on its own before it enters the model, so one bad element never costs the others.
 import { isDeepStrictEqual } from 'node:util';
 import { SageError } from '../errors.mjs';
-import { checkSemanticModel, validateSemanticModel } from './model.mjs';
+import { checkSemanticModel, confirmed, validateSemanticModel } from './model.mjs';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const clip = (value, length) => String(value).slice(0, length);
@@ -195,7 +195,7 @@ When the input contains "errors", your previous output had invalid elements. Ret
 const compact = object => Object.fromEntries(Object.entries(object)
   .filter(([, value]) => value !== undefined && value !== '' && !(Array.isArray(value) && !value.length)));
 const short = text => text && clip(text, 500);
-const locked = element => (element.origin === 'human' ? true : undefined);
+const locked = element => (confirmed(element) ? true : undefined);
 const columnOrigin = (column, source) => column.origin ?? source.origin;
 const isPrivate = column => ['confidential', 'restricted'].includes(column.sensitivity);
 
@@ -228,8 +228,9 @@ function describeBatch(model, batch, documents, shareSampleValues) {
         locked: columnOrigin(column, source) === 'human' ? true : undefined
       }))
     })),
-    concepts: concepts.map(({ iri, origin, ...concept }) => compact({ ...concept, locked: locked({ origin }) })),
-    relationships: visible.relationship.map(({ origin, ...item }) => compact({ ...item, locked: locked({ origin }) })),
+    concepts: concepts.map(({ iri, origin, properties, ...concept }) => compact({ ...concept,
+      properties: properties?.map(({ iri: _, ...property }) => property), locked: locked({ origin }) })),
+    relationships: visible.relationship.map(({ iri, origin, ...item }) => compact({ ...item, locked: locked({ origin }) })),
     metrics: visible.metric.map(({ origin, ...item }) => compact({ ...item, locked: locked({ origin }) })),
     // Query SQL can hold literal data values, so only the question is shown.
     verifiedQueries: visible['verified query'].map(item => compact({ id: item.id, question: short(item.question), locked: locked(item) })),
@@ -294,7 +295,7 @@ function applyOutput(model, output, reserved) {
   const merge = (kind, section, raw, { existing, next, errors }) => {
     const id = clip(raw.id ?? '(missing id)', 128);
     if (reserved[kind].has(raw.id)) return reject(kind, id, 'id is already used by an element outside this request');
-    if (existing?.origin === 'human') return reject(kind, id, 'written by a person and cannot be changed', false);
+    if (confirmed(existing)) return reject(kind, id, 'written by a person and cannot be changed', false);
     const list = model[section] ??= [];
     if (!existing && list.length >= limits[section]) return reject(kind, id, `the model already has ${limits[section]}`, false);
     const candidate = { ...next, origin: 'llm' };

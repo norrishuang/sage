@@ -5,7 +5,7 @@
 // repeated values and tells an empty array from an absent one. Values it does not list follow in sorted order.
 //
 // Round trip normalisation: object keys come back in the order built below (equal under deepStrictEqual, not under
-// JSON.stringify), and an explicit domain or concept iri equal to the generated IRI is dropped as redundant.
+// JSON.stringify), and an explicit iri equal to the generated IRI is dropped as redundant.
 import { DataFactory, Store, Writer } from 'n3';
 import { fail } from '../errors.mjs';
 import { validateSemanticModel } from './model.mjs';
@@ -70,7 +70,8 @@ const shapes = {
     lists: [synonyms, ['sampleValues', sage('sampleValue'), scalar]] },
   concept: { types: [term('owl:Class')], fields: [label, description, origin], lists: [synonyms] },
   property: { types: [term('owl:DatatypeProperty')], fields: [label, description], lists: [synonyms] },
-  relationship: { types: [term('owl:ObjectProperty')], fields: [label, description, own('cardinality'), origin] },
+  relationship: { types: [term('owl:ObjectProperty')], fields: [label, description, own('cardinality'), origin],
+    lists: [synonyms] },
   metric: { types: [sage('Metric')], fields: [label, description, own('expression'), unit, origin],
     lists: [synonyms, ['filters', sage('filter'), string]] },
   query: { types: [sage('VerifiedQuery')], fields: [own('question', text), description, own('sql'), origin] },
@@ -178,14 +179,14 @@ export function modelToQuads(model, { baseIri }) {
     add(subject, sage('mappedTo'), namedNode(iri.table(concept.source)));
     if (concept.labelColumn) add(subject, sage('labelColumn'), namedNode(column(concept.labelColumn)));
     for (const item of concept.properties ?? []) {
-      const property = element(iri.property(concept.id, item.id), item.id, item, shapes.property);
+      const property = element(item.iri ?? iri.property(concept.id, item.id), item.id, item, shapes.property);
       add(property, domainOf, subject);
       add(property, sage('column'), namedNode(column(item.column)));
     }
   }
   for (const item of model.relationships ?? []) {
     const pairs = new Map(item.join.map(pair => [joinId(pair), pair]));
-    const relationship = member(iri.relationship(item.id), item.id, item, shapes.relationship, {
+    const relationship = member(item.iri ?? iri.relationship(item.id), item.id, item, shapes.relationship, {
       join: [sage('join'), item.join.map(joinId), id => iri.join(item.id, id)]
     });
     add(relationship, domainOf, namedNode(conceptIri(item.from)));
@@ -331,7 +332,7 @@ export function quadsToModel(quads, { baseIri, domainId }) {
         properties: arrange(order, 'properties', [...properties].map(([value, name]) => {
           const property = namedNode(value);
           return defined({ id: name, ...literals(property, shapes.property, orderOf(property)),
-            column: resolve(names, one(property, sage('column'))) });
+            iri: explicitIri(value, iri.property(id, name)), column: resolve(names, one(property, sage('column'))) });
         }), item => item.id)
       };
     }),
@@ -340,6 +341,7 @@ export function quadsToModel(quads, { baseIri, domainId }) {
       const to = one(subject, rangeOf);
       return {
         ...literals(subject, shapes.relationship, order),
+        iri: explicitIri(subject.value, iri.relationship(id)),
         from: resolve(concepts, from),
         to: resolve(concepts, to),
         join: arrange(order, 'join', objects(subject, sage('join')).map(join => ({

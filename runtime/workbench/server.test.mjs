@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { checkManifest, contentDigest, loadRegistry, queryFixture } from './release/registry.mjs';
@@ -1505,6 +1506,64 @@ test('semantic model routes enforce roles, bodies and independent review', async
   assert.equal((await reviewer('/reviews', { operationId: 'review-3', revision, decision: 'approve' })).data.approved.revision, revision);
 });
 
+test('ontology import and export follow the roles, the size limit and the draft version', async t => {
+  let state = { sequence: 0, version: 0, draft: null, review: null, approved: null, scans: [], history: [], operations: {} };
+  const artifacts = new Map();
+  const store = { load: async () => ({ state: structuredClone(state), etag: String(state.sequence) }),
+    save: async (scope, etag, next) => { state = structuredClone(next); return true; },
+    putArtifact: async (scope, kind, id, value) => { artifacts.set(kind + id, value); return value; },
+    getArtifact: async (scope, kind, id) => artifacts.get(kind + id) ?? null };
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const settings = { ...env, SAGE_SEMANTIC_DOMAINS_JSON: JSON.stringify({ replenishment: { databases: ['sage_demo'] } }),
+    SAGE_SEMANTIC_BASE_IRI: 'https://data.example.com/ontology/' };
+  const { request, traces, origin } = await service(t, { env: settings, semanticDependencies: { store } });
+  const path = '/v1/contexts/replenishment/semantic';
+  await request(path + '/draft', { subject: 'editor-east', method: 'PUT', body: { operationId: 'draft', expectedVersion: 0, model } });
+  const text = '@prefix owl: <http://www.w3.org/2002/07/owl#> . @prefix sage: <urn:sage:vocab#> . @prefix : <https://example.org/#> .\n'
+    + ':Stock a owl:Class ; sage:mappedTo "inventory-snapshot" . :Other a owl:Class .';
+  const body = { operationId: 'import', expectedVersion: 1, format: 'turtle', text };
+  const importing = (subject, input = body) => request(path + '/ontology/import', { subject, body: input });
+  error(await importing(undefined), 401, 'UNAUTHENTICATED');
+  for (const subject of ['planner-east', 'reviewer-east']) error(await importing(subject), 403, 'FORBIDDEN');
+  error(await importing('editor-east', { ...body, roles: ['admin'] }), 403, 'FORBIDDEN');
+  error(await importing('editor-east', { ...body, extra: 1 }), 400, 'BAD_REQUEST');
+  // Only the headers are sent, because the server answers before it reads a body that is too large.
+  const oversized = httpRequest(origin + path + '/ontology/import', { method: 'POST', headers: { 'content-type': 'application/json',
+    'content-length': 1024 * 1024 + 1, authorization: 'Bearer ' + await token('editor-east') } });
+  oversized.on('error', () => {});
+  oversized.flushHeaders();
+  const [refused] = await once(oversized, 'response');
+  assert.equal(refused.statusCode, 413);
+  oversized.destroy();
+  // A file far above the default body limit is read.
+  error(await importing('editor-east', { ...body, text: text + '#'.repeat(900 * 1024), expectedVersion: 0 }), 409, 'REVISION_CONFLICT');
+  const xml = await importing('editor-east', { ...body, format: 'rdfxml' });
+  assert.deepEqual([xml.status, xml.data.error.code, xml.data.error.details.length], [422, 'ONTOLOGY_FORMAT_UNSUPPORTED', 1]);
+  assert.equal(state.version, 1);
+
+  const imported = await importing('editor-east');
+  assert.equal(imported.status, 200);
+  assert.deepEqual([imported.data.contextId, imported.data.version, imported.data.draft.via], ['replenishment', 2, 'import']);
+  assert.deepEqual(imported.data.counts, { concepts: 1, properties: 0, relationships: 0, pending: 1, skipped: 0 });
+  assert.deepEqual(imported.data.pending.map(({ id, reason }) => [id, reason]), [['Other', 'mapping_missing']]);
+  const { revision } = imported.data.draft;
+  assert.ok(traces.some(trace => trace.action === 'semantic.ontology.import' && trace.semantic?.import?.concepts === 1));
+  assert.doesNotMatch(JSON.stringify(traces), /example\.org/);
+
+  const file = `${path}/revisions/${revision}/ontology.ttl`;
+  error(await request(file, { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  error(await request(file), 401, 'UNAUTHENTICATED');
+  error(await request(file.replace('ontology.ttl', 'ontologyxttl'), { subject: 'reviewer-east' }), 404, 'NOT_FOUND');
+  error(await request(file.replace(revision, 'f'.repeat(64)), { subject: 'reviewer-east' }), 404, 'NOT_FOUND');
+  const download = await fetch(origin + file, { headers: { authorization: 'Bearer ' + await token('reviewer-east') } });
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get('content-type'), 'text/turtle; charset=utf-8');
+  assert.equal(download.headers.get('content-disposition'), `attachment; filename="replenishment-${revision.slice(0, 12)}.ttl"`);
+  assert.equal(download.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(await download.text(), /<https:\/\/example\.org\/#Stock> a owl:Class/);
+  assert.ok(traces.some(trace => trace.action === 'semantic.ontology.export' && trace.semantic?.revision === revision));
+});
+
 test('approved semantic models answer through AgentCore and MCP, and other domains keep the legacy flow', async t => {
   const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
   const revision = 'c'.repeat(64);
@@ -1645,6 +1704,95 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   assert.equal(invocations[0].action, 'plan');
   error(await ask('华东可用库存', 'planner-east', { useModel: true }), 403, 'FORBIDDEN');
   assert.equal(invocations.length, 1);
+});
+
+test('editors trial a draft and ask against it without touching the effective revision', async t => {
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const objects = new Map([['state', JSON.stringify({ sequence: 0, version: 0, draft: null, review: null, approved: null, scans: [], history: [], operations: {} })]]);
+  let etag = 0;
+  const store = {
+    load: async ({ domainId }) => ({ state: JSON.parse(domainId === 'replenishment' ? objects.get('state')
+      : '{"draft":null,"approved":null,"review":null,"scans":[],"history":[],"operations":{}}'), etag: String(etag) }),
+    save: async (scope, tag, state) => tag === String(etag) && Boolean(objects.set('state', JSON.stringify(state)) && ++etag),
+    putArtifact: async (scope, kind, id, value) => { objects.set(id, value); },
+    getArtifact: async (scope, kind, id) => objects.get(id) ?? null
+  };
+  const queryExecutionId = '20000000-0000-4000-8000-000000000001';
+  const executions = [];
+  const executor = { validate: async () => {}, async execute(sql, options) {
+    executions.push({ sql, ...options });
+    if (/broken/.test(sql)) throw Object.assign(new SageError('SQL_INVALID'), { detail: 'line 1: broken' });
+    return { columns: [{ name: 'units', type: 'bigint' }], rows: [{ units: 80 }], truncated: false, queryExecutionId, bytesScanned: 10, executionMs: 5,
+      check: { tables: ['sage_demo.inventory_snapshot'], scopes: { 'sage_demo.inventory_snapshot': { plant: ['EAST'] } } } };
+  } };
+  const prompts = [];
+  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+    prompts.push(JSON.parse(user));
+    return { value: { sql: "SELECT 1 AS units WHERE 'EAST' = 'EAST'", explanation: '' }, usage: {}, model: 'deepseek-test' };
+  } };
+  let origin;
+  const agent = async (input, authorization) => ({ ...await runSemanticAgent(input, authorization, { url: new URL('https://sage.test/mcp'),
+    fetchImpl: (target, options) => fetch(origin + new URL(target).pathname, options) }), invocationRequestId: 'agent' });
+  const instance = await service(t, { env: { ...env, SAGE_T9_MODE: 'active', SAGE_CONTEXT_MCP_ORIGIN: 'https://sage.test',
+    SAGE_CONTEXT_ATHENA_WORKGROUP: 'test', SAGE_SEMANTIC_DOMAINS_JSON: JSON.stringify({ replenishment: { databases: ['sage_demo'] } }) },
+  t9Dependencies: { agent }, semanticDependencies: { store, retrieval, executor, chat } });
+  ({ origin } = instance);
+  const { request, traces } = instance;
+  const base = '/v1/contexts/replenishment/semantic';
+  const put = (value, expectedVersion) => request(base + '/draft', { subject: 'editor-east', method: 'PUT',
+    body: { operationId: 'edit-' + expectedVersion, expectedVersion, model: value } });
+  const ask = (extra, subject = 'editor-east') => request('/v1/ask', { subject, body: { question: '可用库存是多少？', contextId: 'replenishment', ...extra } });
+  error(await ask({ target: 'draft' }), 409, 'NO_DRAFT');
+
+  const effective = (await put(model, 0)).data.draft.revision;
+  await request(base + '/draft/submit', { subject: 'editor-east', body: { operationId: 'submit', expectedVersion: 1 } });
+  assert.equal((await request(base + '/reviews', { subject: 'reviewer-east', body: { operationId: 'review', revision: effective, decision: 'approve' } })).status, 200);
+  const next = structuredClone(model);
+  next.metrics[0].description = '草稿口径';
+  // The draft drops its row scope. The effective revision still requires it.
+  delete next.scopes;
+  for (const source of next.sources) delete source.rowScopes;
+  const draft = (await put(next, 1)).data.draft.revision;
+
+  const trial = (body, subject = 'editor-east') => request(base + '/trial', { subject, body: { revision: draft, ...body } });
+  const metric = await trial({ kind: 'metric', id: 'shortageUnits', dimensions: ['plant_id'] });
+  assert.equal(metric.status, 200, JSON.stringify(metric.data));
+  assert.deepEqual([metric.data.contextId, metric.data.queryExecutionId, metric.data.bytesScanned, metric.data.rows], ['replenishment', queryExecutionId, 10, [{ units: 80 }]]);
+  assert.match(executions[0].sql, /"plant_id" IN \('EAST'\)/);
+  assert.deepEqual([executions[0].maxRows, executions[0].grants], [50, { plant: ['EAST'] }]);
+  const failed = await trial({ kind: 'sql', sql: 'SELECT broken' });
+  error(failed, 422, 'SQL_INVALID');
+  assert.deepEqual(failed.data.error.details, [{ field: 'detail', message: 'line 1: broken' }]);
+  for (const subject of ['planner-east', 'reviewer-east']) error(await trial({ kind: 'sql', sql: 'SELECT 1' }, subject), 403, 'FORBIDDEN');
+  error(await trial({ kind: 'sql', sql: 'SELECT 1', plant: 'SOUTH' }), 403, 'FORBIDDEN');
+  error(await trial({ kind: 'sql', sql: 'x'.repeat(70_000) }), 413, 'BODY_TOO_LARGE');
+  error(await request(base + '/trials', { subject: 'planner-east' }), 403, 'FORBIDDEN');
+  const { trials } = (await request(base + '/trials', { subject: 'reviewer-east' })).data;
+  assert.deepEqual(trials.map(({ id, current, rows }) => [id, current, rows]), [['shortageUnits', ['draft', 'approved'], [{ units: 80 }]]]);
+  const recorded = traces.find(trace => trace.action === 'semantic.trial' && trace.status === 200);
+  assert.deepEqual([recorded.semantic.revision, recorded.semantic.queryExecutionId, recorded.rateLimit ?? recorded.semantic.rateLimit.kind], [draft, queryExecutionId, 'sqlPerMinute']);
+
+  const byDefault = await ask();
+  assert.deepEqual([byDefault.data.revision, byDefault.data.view], [effective, 'published']);
+  const answer = await ask({ target: 'draft' });
+  assert.equal(answer.status, 200, JSON.stringify(answer.data));
+  assert.deepEqual([answer.data.status, answer.data.revision, answer.data.view, answer.data.plant, answer.data.restrictedTables, 'approvedAt' in answer.data],
+    ['answered', draft, 'draft', 'EAST', [], false]);
+  assert.deepEqual(prompts.at(-1).requiredScopeValues, { plant: ['EAST'] });
+  assert.deepEqual([executions.at(-1).grants, executions.at(-1).allowedTables.get('sage_demo.inventory_snapshot').rowScopes], [{ plant: ['EAST'] }, { plant: 'plant_id' }]);
+  assert.equal(traces.find(trace => trace.requestId === answer.data.requestId).semantic.target, 'draft');
+  const state = (await request(base, { subject: 'reviewer-east' })).data;
+  assert.deepEqual([state.approved.revision, state.draft.revision, state.version], [effective, draft, 2]);
+  assert.equal((await ask({}, 'planner-east')).data.revision, effective);
+
+  error(await ask({ target: 'draft' }, 'planner-east'), 403, 'FORBIDDEN');
+  error(await ask({ target: 'draft', contextId: undefined }), 400, 'BAD_REQUEST');
+  error(await ask({ target: 'latest' }), 400, 'BAD_REQUEST');
+  error(await ask({ target: 'draft', question: '华南可用库存是多少？' }), 403, 'FORBIDDEN');
+  const relay = subject => request('/internal/model/semantic-sql', { subject, body: { contextId: 'replenishment', question: '库存', revision: draft, target: 'draft' } });
+  error(await relay('planner-east'), 403, 'FORBIDDEN');
+  assert.equal((await relay('editor-east')).status, 200);
+  assert.doesNotMatch(JSON.stringify(traces), /SELECT|草稿口径/);
 });
 
 test('IdP groups run agent SQL with the group data role through MCP and the Playground', async t => {

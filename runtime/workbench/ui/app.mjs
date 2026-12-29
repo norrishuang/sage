@@ -8,6 +8,7 @@ import { releaseValidation, validationDetail, validationSection } from './valida
 import { metricDetail, metricSection } from './metrics.mjs';
 import { releaseCandidateView, releasePath, releaseSection, retainedReleaseView } from './releases.mjs';
 import { contextListPage, contextPage } from './contexts.mjs';
+import { semanticAccess } from './semantic.mjs';
 import { settingsPage } from './settings.mjs';
 
 const main = document.querySelector('main');
@@ -319,12 +320,14 @@ const cellText = value => value === null || value === undefined ? '—' : typeof
 // Renders a turn over an approved semantic model. Every value becomes a text node.
 // open: show the SQL, SOP sections and basis without a click.
 function semanticAnswerView(result, domains, open = false) {
+  const draft = result.view === 'draft';
   const { columns, rows, evidence, context } = result;
   const name = domains.find(domain => domain.id === result.contextId)?.name ?? result.contextId;
   const provider = context.sqlProvider === 'deepseek' ? 'DeepSeek' + (result.model ? ' · ' + result.model : '') : '已审核查询';
   const expandable = (title, ...nodes) => el('details', { class: 'expandable', open }, el('summary', {}, title), ...nodes);
   return el('article', { class: 'answer semantic-answer' },
-    el('div', { class: 'answer-label' }, icon('spark'), semanticStatus[result.status], el('span', { class: 'badge' }, '语义模型')),
+    el('div', { class: 'answer-label' }, icon('spark'), semanticStatus[result.status], el('span', { class: 'badge' }, '语义模型'),
+      el('span', { class: 'badge' + (draft ? ' access-warning' : '') }, (draft ? '草稿修订 ' : '已生效修订 ') + result.revision.slice(0, 12))),
     el('p', { class: 'conclusion' }, result.answer),
     el('p', { class: 'answer-meta' }, [name, plantName(result.plant)].filter(Boolean).join(' · ')),
     el('p', { class: 'muted' }, ['AgentCore', 'MCP', provider, 'Athena'].join(' · ')),
@@ -332,6 +335,7 @@ function semanticAnswerView(result, domains, open = false) {
       el('table', { class: 'semantic-table' },
         el('thead', {}, el('tr', {}, columns.map(column => el('th', { scope: 'col' }, column.name)))),
         el('tbody', {}, rows.map(row => el('tr', {}, columns.map(column => el('td', {}, cellText(row[column.name])))))))),
+    result.restrictedTables?.length > 0 && el('p', { class: 'muted' }, '以下草稿表因尚未确认行级权限或不在已挂载的数据源中，未参与回答：' + result.restrictedTables.join('、')),
     result.truncated && el('p', { class: 'muted' }, '结果较多，仅显示前 ' + rows.length + ' 行。'),
     result.sql && expandable('查看 SQL', el('pre', { class: 'ontology-code' }, el('code', {}, result.sql))),
     evidence.sections.length > 0 && expandable('相关 SOP 条款', el('ul', { class: 'answer-evidence' }, evidence.sections.map(section =>
@@ -339,7 +343,7 @@ function semanticAnswerView(result, domains, open = false) {
         section.summary && el('p', { class: 'citation-text' }, section.summary))))),
     expandable('查看依据', facts([
       ['模型修订', el('code', { title: result.revision }, result.revision.slice(0, 12))],
-      ['批准时间', timestamp(result.approvedAt)],
+      ['批准时间', timestamp(result.approvedAt)], ['草稿更新时间', timestamp(result.draftUpdatedAt)],
       ['Athena 执行 ID', result.queryExecutionId && el('code', {}, result.queryExecutionId)],
       ['查询次数', context.attempts], ['数据表', evidence.tables.join('、')],
       ['相关指标', evidence.metrics.map(metric => metric.label + (metric.unit ? '（' + metric.unit + '）' : '')).join('、')],
@@ -360,6 +364,10 @@ function questionPage(route, domains, signal, { manifest, preparationId, picker,
   const questions = [...new Set((selected ? [selected] : domains).flatMap(item => item.exampleQuestions))];
   const input = el('textarea', { id: 'question', name: 'question', maxlength: 2000, rows: 3,
     placeholder: '输入你的业务问题', required: true, oninput: () => { selection = null; } });
+  // Editors can check a draft before its review. A conversation stays with one revision.
+  const target = embedded && semanticAccess(selected).edit ? el('select', { name: 'target', onchange: () => startOver() },
+    el('option', { value: 'approved' }, '已生效修订'), el('option', { value: 'draft' }, '当前草稿')) : null;
+  if (target) target.value = 'approved';
   const send = el('button', { type: 'submit', class: 'primary' }, '发送问题', icon('arrow'));
   const restart = el('button', { type: 'button', class: 'secondary', hidden: true, onclick: startOver }, '开始新对话');
   const status = el('div', { role: 'status', class: 'query-status' });
@@ -368,6 +376,7 @@ function questionPage(route, domains, signal, { manifest, preparationId, picker,
   const historyPanel = el('details', { class: 'expandable', hidden: true },
     el('summary', {}, '此前问答'), earlier);
   const form = el('form', { class: 'composer', onsubmit: event => { event.preventDefault(); query(); } },
+    target && el('label', { class: 'revision-choice' }, '回答依据', target),
     el('label', { for: 'question' }, '业务问题'), input, el('div', { class: 'form-actions' }, restart, status, send));
   let busy = false;
   let conversationId;
@@ -401,6 +410,7 @@ function questionPage(route, domains, signal, { manifest, preparationId, picker,
     current = undefined;
     output.replaceChildren();
     input.readOnly = restart.disabled = true;
+    if (target) target.disabled = true;
     send.setAttribute('aria-disabled', 'true');
     status.textContent = '正在读取业务数据…';
     try {
@@ -416,7 +426,8 @@ function questionPage(route, domains, signal, { manifest, preparationId, picker,
       const result = preview
         ? await api(domainApi(domain, 'preview'), signal, { question, candidateId: route.id,
           ...(preparationId && { preparationId }) })
-        : await api('/v1/ask', signal, { question, ...(selected && { contextId: selected.id }), ...(conversationId && { conversationId }),
+        : await api('/v1/ask', signal, { question, ...(selected && { contextId: selected.id }),
+          ...(target?.value === 'draft' && { target: 'draft' }), ...(conversationId && { conversationId }),
           ...(conversationId && optionId && { optionId }) });
       if (signal.aborted) return;
       const clarification = result.status === 'clarification_required';
@@ -452,6 +463,7 @@ function questionPage(route, domains, signal, { manifest, preparationId, picker,
       if (!signal.aborted) {
         busy = false;
         input.readOnly = restart.disabled = false;
+        if (target) target.disabled = false;
         send.removeAttribute('aria-disabled');
         status.textContent = '';
       }
@@ -499,7 +511,8 @@ function questionPage(route, domains, signal, { manifest, preparationId, picker,
 
   return el('div', { class: 'playground' },
     preview && link(pagePath('releases', route.id, domain.id), '← 返回候选详情', 'back'),
-    embedded ? el('p', { class: 'muted' }, '问题只在此 Context 中查询，回答使用当前生效修订。')
+    embedded ? el('p', { class: 'muted' }, target ? '问题只在此 Context 中查询。用草稿试问不影响生效修订，数据权限与正式问答相同。'
+      : '问题只在此 Context 中查询，回答使用当前生效修订。')
       : heading(title, description, preview && manifest.kind === 'fixture' ? '合成样例' : null),
     picker, form,
     questions.length > 0 && el('section', { class: 'examples', 'aria-labelledby': 'examples-title' },

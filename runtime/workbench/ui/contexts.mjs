@@ -9,7 +9,8 @@ import { sourcesTab } from './context-sources.mjs';
 import { documentsTab } from './documents.mjs';
 import { overviewTab } from './context-overview.mjs';
 import { releasesTab } from './context-releases.mjs';
-import { modelTab, ontologyTab, semanticAccess, semanticState } from './semantic.mjs';
+import { ontologyTab } from './context-ontology.mjs';
+import { modelTab, semanticAccess, semanticState } from './semantic.mjs';
 
 const idPattern = /^[a-z][a-z0-9-]{0,63}$/;
 const canReadModel = member => Boolean(member && allowedDomains([member], 'semantic').length);

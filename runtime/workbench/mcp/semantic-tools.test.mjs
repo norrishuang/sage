@@ -13,11 +13,11 @@ const model = JSON.parse(readFileSync(new URL('../../../fixtures/demo/replenishm
 const revision = 'b'.repeat(64);
 const catalog = { domains: [{ id: 'replenishment', name: '补货', aliases: ['补货'] }, { id: 'quality', name: '质量', aliases: [] }] };
 
-async function connect({ grants, approved = { revision, model, approvedAt: '2026-12-28T00:00:00.000Z' }, executor, dataAccess, identity } = {}) {
+async function connect({ grants, draft = null, approved = { revision, model, approvedAt: '2026-12-28T00:00:00.000Z' }, executor, dataAccess, identity } = {}) {
   const calls = [];
   const audits = [];
   const tools = createSemanticTools({ catalog, retrieval, dataAccess, audit: event => audits.push(event),
-    semantic: { approved: async domainId => domainId === 'replenishment' ? approved : null },
+    semantic: { approved: async domainId => domainId === 'replenishment' ? approved : null, draft: async () => draft },
     executor: executor ?? { execute: async (sql, options) => {
       calls.push({ sql, options });
       return { columns: [{ name: 'n', type: 'bigint' }], rows: [{ n: 1 }], truncated: false,
@@ -132,6 +132,26 @@ test('the service identity keeps the executor defaults, and access errors never 
   assert.equal((await unavailable.call('execute_sql', { contextId: 'replenishment', sql: 'SELECT 1' })).structuredContent.error.code, 'ACCESS_UNAVAILABLE');
   assert.equal(unavailable.audits.at(-1).dataAccess.groupId, 'a');
   assert.equal(ambiguous.calls.length + unavailable.calls.length, 0);
+});
+
+test('only editors reach the draft, by asking for it explicitly', async () => {
+  const draft = { revision: 'd'.repeat(64), blocked: [], model: { ...model, domain: { ...model.domain, description: 'draft' } } };
+  const target = { contextId: 'replenishment', target: 'draft' };
+  const grants = [{ role: 'editor', domainId: 'replenishment', plants: ['EAST'] }];
+  const { call, calls, audits } = await connect({ grants, draft });
+  const found = (await call('search_context', { ...target, question: '缺多少' })).structuredContent;
+  assert.deepEqual([found.revision, found.target, found.approvedAt, found.context.description], [draft.revision, 'draft', null, 'draft']);
+  assert.equal((await call('execute_sql', { ...target, revision: draft.revision, sql: 'SELECT 1' })).structuredContent.revision, draft.revision);
+  assert.deepEqual([calls[0].options.grants, audits.at(-1).target], [{ plant: ['EAST'] }, 'draft']);
+  assert.equal((await call('execute_sql', { ...target, revision, sql: 'SELECT 1' })).structuredContent.error.code, 'RELEASE_STALE');
+  // Without the explicit target the draft revision stays unreachable.
+  assert.equal((await call('execute_sql', { contextId: 'replenishment', revision: draft.revision, sql: 'SELECT 1' })).structuredContent.error.code, 'RELEASE_STALE');
+  const planner = await connect({ draft });
+  for (const [name, input] of [['search_context', { question: '缺多少' }], ['describe_table', { table: 'supplier_quote' }], ['execute_sql', { sql: 'SELECT 1' }]]) {
+    assert.equal((await planner.call(name, { ...target, ...input })).structuredContent.error.code, 'FORBIDDEN', name);
+  }
+  assert.equal(planner.calls.length, 0);
+  assert.equal((await (await connect({ grants })).call('search_context', { ...target, question: '缺' })).structuredContent.error.code, 'NO_DRAFT');
 });
 
 test('a Context without a dimension needs no scope filter, and a model that still has one stays closed', async () => {

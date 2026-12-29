@@ -157,3 +157,29 @@ test('archiving goes through the app, reloads the session and returns to the lis
   assert.equal(archive[2].expectedVersion, 7);
   assert.equal(requests.filter(([, path]) => path === '/v1/me').length, 2);
 });
+
+test('editors choose the draft on the ask tab, and the answer names the revision', async () => {
+  const revision = 'abcdef012345' + '6'.repeat(52);
+  const reply = { mode: 'semantic', view: 'draft', status: 'answered', answer: '草稿回答', contextId: 'ecommerce', plant: 'NORTH', revision,
+    draftUpdatedAt: '2026-12-28T01:00:00.000Z', restrictedTables: ['mart.salary'], sql: 'SELECT 1', queryExecutionId: '30000000-0000-4000-8000-000000000001',
+    columns: [], rows: [], truncated: false, model: null, conversationId: 'c', evidence: { tables: [], metrics: [], sections: [] },
+    context: { protocol: 'mcp', revision, sqlProvider: 'verified-query', attempts: 1 } };
+  const respond = contexts => path => path === '/v1/me' ? [200, me(advanced, contexts)] : path === '/v1/ask' ? [200, reply] : null;
+  const { main } = await start('ask-draft', '/contexts/ecommerce/ask', respond(domains));
+  const target = main.all('select')[0];
+  const ask = async question => {
+    const count = requests.length;
+    main.all('textarea')[0].value = question;
+    main.all('form')[0].fire('submit');
+    await until(() => requests.length > count && !main.all('textarea')[0].readOnly);
+    return requests.at(-1)[2];
+  };
+  assert.deepEqual(await ask('一'), { question: '一', contextId: 'ecommerce' });
+  // Another revision starts another conversation.
+  target.value = 'draft';
+  target.fire('change');
+  assert.deepEqual(await ask('二'), { question: '二', contextId: 'ecommerce', target: 'draft' });
+  assert.match(main.all('article')[0].textContent, /草稿修订 abcdef012345.*mart\.salary/);
+  const plain = await start('ask-planner', '/contexts/ecommerce/ask', respond(planner));
+  assert.equal(plain.main.all('select').length, 0);
+});

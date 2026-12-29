@@ -24,7 +24,7 @@ const written = (sql, extra) => ({ provider: 'deepseek', model: 'test-model', re
 
 // Serves scripted tool and relay replies behind the HTTPS endpoint the agent expects.
 async function runtime(t, { executions = [], sql = [], answer, search = context } = {}) {
-  const calls = { search: [], execute: [], sql: [], answer: [], authorizations: new Set(), ports: new Set() };
+  const calls = { targets: [], search: [], execute: [], sql: [], answer: [], authorizations: new Set(), ports: new Set() };
   const server = createServer(async (req, res) => {
     calls.authorizations.add(req.headers.authorization);
     let body = '';
@@ -33,19 +33,21 @@ async function runtime(t, { executions = [], sql = [], answer, search = context 
     if (action) {
       const input = JSON.parse(body);
       calls[action].push(input);
+      calls.targets.push(input.target);
       const reply = action === 'sql' ? sql.shift() : answer;
       const status = typeof reply === 'number' ? reply : reply ? 200 : 404;
       return res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200 ? reply : {}));
     }
     const mcp = new McpServer({ name: 'test', version: '1' });
     const tool = (value, name, inputSchema) => mcp.registerTool(name, { inputSchema }, async input => {
+      calls.targets.push(input.target);
       if (name === 'search_context') calls.search.push(input.question);
       if (name === 'execute_sql') calls.execute.push(input.sql);
       const structuredContent = typeof value === 'function' ? value() : value;
       return { structuredContent, content: [], ...(structuredContent.error ? { isError: true } : {}) };
     });
-    tool(search, 'search_context', { contextId: z.string(), question: z.string() });
-    tool(() => executions.shift(), 'execute_sql', { contextId: z.string(), sql: z.string(), revision: z.string() });
+    tool(search, 'search_context', { contextId: z.string(), question: z.string(), target: z.string().optional() });
+    tool(() => executions.shift(), 'execute_sql', { contextId: z.string(), sql: z.string(), revision: z.string(), target: z.string().optional() });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await mcp.connect(transport);
     await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
@@ -269,4 +271,16 @@ test('a Context without a row-level dimension is asked without a focus', async t
   const { result } = await run({ focus: {} });
   assert.equal(result.status, 'answered');
   assert.deepEqual([calls.execute.length, calls.sql[0].focus], [1, {}]);
+});
+
+test('a question about the draft names it in every tool and relay call', async t => {
+  for (const [input, expected] of [[{ target: 'draft' }, 'draft'], [{}, undefined]]) {
+    const { calls, run } = await runtime(t, { executions: [done()], sql: [written('SELECT good', { answerWithModel: true })],
+      answer: { provider: 'deepseek', model: 'test-model', revision, answer: '80 件' } });
+    assert.equal((await run(input)).result.answer, '80 件');
+    assert.deepEqual(calls.targets, Array(4).fill(expected));
+  }
+  const { calls, run } = await runtime(t);
+  await assert.rejects(run({ target: 'other' }), /SEMANTIC_REQUEST/);
+  assert.equal(calls.targets.length, 0);
 });

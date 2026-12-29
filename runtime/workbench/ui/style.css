@@ -219,7 +219,12 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
 .semantic-field .semantic-json { font-family: ui-monospace, monospace; font-size: .8rem; line-height: 1.5; }
 .badge.origin-scan { background: #e8edf0; color: #40545c; }
 .badge.origin-llm { background: #fff0d2; color: #7a4b00; border: 1px dashed #b98324; }
-.badge.origin-human { background: var(--accent); color: #235e4b; }
+.trial-result { margin-top: 8px; }
+.semantic-form .semantic-options { max-height: 220px; overflow-y: auto; }
+.semantic-form select { font: inherit; font-weight: 400; min-height: 36px; padding: 5px 8px; background: white; border: 1px solid var(--line); border-radius: 8px; }
+.composer .revision-choice { display: flex; align-items: center; gap: 9px; }
+.composer .revision-choice select { font: inherit; font-weight: 400; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: white; }
+.badge.origin-human, .badge.origin-import { background: var(--accent); color: #235e4b; }
 .semantic-pending { padding: 10px 12px; background: #fff8ea; border-left: 3px solid #b98324; font-size: .9rem; }
 .semantic-answer .conclusion { white-space: pre-wrap; overflow-wrap: anywhere; }
 .semantic-answer .semantic-table :is(th, td):first-child { min-width: 6.5rem; }
@@ -248,3 +253,15 @@ main { max-width: 1140px; padding: clamp(27px, 5vw, 58px) clamp(18px, 4vw, 54px)
   .sidebar .nav-group { display: flex; flex-wrap: wrap; gap: 4px; width: 100%; margin-top: 4px; padding-top: 6px; }
   .nav-group-title, .nav-group small { width: 100%; margin: 0 4px; }
 }
+.ontology-graph { overflow: auto; max-height: 640px; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfb; }
+.ontology-graph svg { width: auto; height: auto; max-width: none; display: block; }
+.ontology-graph rect { fill: white; stroke: #7f9a94; }
+.ontology-graph [data-node] { cursor: pointer; }
+.ontology-graph [data-node]:hover rect { stroke: var(--teal); }
+.ontology-graph [aria-pressed="true"] rect { fill: var(--accent); stroke: var(--teal); stroke-width: 2.5; }
+.ontology-graph [data-origin="llm"] rect { stroke-dasharray: 5 4; stroke: #b98324; }
+.ontology-graph path { fill: none; stroke: #8fa39e; }
+.ontology-graph marker path { fill: #8fa39e; stroke: none; }
+.ontology-graph text { fill: var(--ink); stroke: none; font-size: 13px; text-anchor: middle; }
+.ontology-graph text.ontology-note { fill: var(--muted); font-size: 11px; }
+.ontology-graph text.ontology-edge { fill: #40545c; font-size: 11px; stroke: #fbfcfb; stroke-width: 4px; paint-order: stroke; }

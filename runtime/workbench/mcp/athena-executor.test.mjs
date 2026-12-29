@@ -88,6 +88,11 @@ test('results stop at maxRows', async () => {
     assert.equal(result.truncated, truncated);
     assert.equal(athena.of('GetQueryResults').filter(input => input.QueryExecutionId === 'query').length, requests);
   }
+  // One statement can ask for fewer rows, never for more.
+  for (const [maxRows, expected] of [[2, 2], [9, 3]]) {
+    const result = await executor(fake({ query: { rows: rows(5) } }), { maxRows: 3 }).execute(sql, { ...scope, maxRows });
+    assert.deepEqual([result.rows.length, result.truncated], [expected, true]);
+  }
 });
 
 test('rejected SQL never runs', async () => {

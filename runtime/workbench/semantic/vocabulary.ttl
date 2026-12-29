@@ -233,4 +233,4 @@ sage:summary a owl:DatatypeProperty ;
 
 sage:origin a owl:DatatypeProperty ;
   rdfs:label "origin" ;
-  rdfs:comment "Who produced the element: scan, llm or human." .
+  rdfs:comment "Who produced the element: scan, llm, human or import (an imported ontology)." .

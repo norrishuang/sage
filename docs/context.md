@@ -17,7 +17,7 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 | `describe_table` | `contextId`、`table` | 一张表的全部列与关系。 |
 | `execute_sql` | `contextId`、`sql`、可选 `revision` | 列定义、最多 1000 行结果、`truncated`、Athena `queryExecutionId`、扫描字节数，以及服务端核对的表和范围。 |
 
-`search_context`、`describe_table` 与 `execute_sql` 的结果都带有 `contextId` 和 `revision`。
+`search_context`、`describe_table` 与 `execute_sql` 的结果都带有 `contextId` 和 `revision`。三者默认使用已批准的修订。具有 `ontologies.write` 权限的编辑者可传入 `"target": "draft"` 查询当前草稿，规则见[试算与草稿试问](#试算与草稿试问)。
 
 推荐流程：`search_context` → Agent 按返回的表、join 和指标写一条 Athena（Trino）SELECT → `execute_sql`，并传入 `revision`。若返回 `RELEASE_STALE`，重新调用 `search_context`。
 
@@ -50,5 +50,21 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 `Playground → AgentCore → search_context → 模型生成 SQL → execute_sql（失败时带错误修正，最多重试两次）→ 回答`
 
 配置模型后，SQL 由模型生成。未配置模型或问答请求传入 `"useModel": false` 时，AgentCore 选用与问题最匹配的已验证查询，同样经 `execute_sql` 执行。回答默认由结果行确定性生成；部署配置 `semantic.answerWithModel` 为 `true` 时，才把结果行（最多 100 行）发送给模型组织回答。发送给模型的内容为问题、表结构与描述、指标口径、SOP 摘要和非敏感列的样例值，用户 access token 不会发送给模型。启用前按组织的数据出境规则核对。
+
+## 试算与草稿试问
+
+审核前可用两种方式核对口径，两者都需要该 Context 的 `ontologies.write` 权限，都不改变生效修订：
+
+- **试算**：`POST /v1/contexts/:id/semantic/trial`，请求体为 `{ revision, kind, id?, sql?, dimensions? }`。`kind` 为 `metric`、`verifiedQuery` 或 `sql`。前两种用 `id` 指定修订中的指标或查询，`dimensions` 可从指标已声明的维度中选取，省略时使用全部维度。语句经过与 `execute_sql` 相同的检查和身份执行，计入同一 SQL 频率限制，最多返回 50 行，并返回扫描量与 Athena 执行 ID。失败时返回 `SQL_*` 错误，`details` 为 `{ field, message }` 列表。
+- **草稿试问**：`POST /v1/ask` 同时传入 `contextId` 与 `"target": "draft"`。响应的 `view` 为 `draft`，`revision` 为回答所用的草稿修订，`restrictedTables` 列出未参与回答的表。
+
+每个指标和已验证查询保留最近一次试算，由 `GET /v1/contexts/:id/semantic/trials`（`ontologies.read`）返回，并显示在发布页。保存内容最多 10 行，仅在查看者的授权覆盖该次试算读取的全部维度取值时显示数据行。临时 SQL 的结果不保存。
+
+草稿由编辑者编写，因此不能自行决定数据权限。查询未批准的修订时：
+
+- 只能读取已批准修订中的表，以及 Context 已挂载数据库中符合筛选条件的表。
+- 已批准的表沿用已批准的行级权限列；新表使用数据源配置的权限列。草稿删除或改动这些绑定不会生效，直到新修订获批。
+- 数据源未配置权限列且草稿也未绑定时，只有具备全部维度取值的编辑者可以读取该表。
+- 访问组成员以组角色执行。新表在修订获批并同步 Lake Formation 之前，对组角色仍不可读。
 
 尚无批准语义模型的 Context 沿用早期的发布清单问答，工具为 `get_context` 与 `query_sql`，两者同样以 `contextId` 指定 Context，见[早期 SageContext 工作台记录](archive/context-workbench.md)及 [2026 年 12 月宁夏复验](production.md#2026-年-12-月-27-日宁夏-deepseek-与-mcp-复验)。

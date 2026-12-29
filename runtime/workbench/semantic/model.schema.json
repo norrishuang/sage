@@ -83,8 +83,8 @@
       "items": { "type": "string", "minLength": 1, "maxLength": 100 }
     },
     "origin": {
-      "description": "Who produced the element. Reviewers approve scan and llm elements before release.",
-      "enum": ["scan", "llm", "human"]
+      "description": "Who produced the element. human elements were confirmed in the Workbench and import elements came from an imported ontology; scans keep both. Reviewers approve scan and llm elements before release.",
+      "enum": ["scan", "llm", "human", "import"]
     },
     "column": {
       "type": "object",
@@ -165,7 +165,8 @@
               "label": { "$ref": "#/$defs/text" },
               "column": { "$ref": "#/$defs/identifier" },
               "description": { "$ref": "#/$defs/longText" },
-              "synonyms": { "$ref": "#/$defs/terms" }
+              "synonyms": { "$ref": "#/$defs/terms" },
+              "iri": { "$ref": "#/$defs/iri" }
             }
           }
         },
@@ -180,6 +181,8 @@
         "id": { "$ref": "#/$defs/camelId" },
         "label": { "$ref": "#/$defs/text" },
         "description": { "$ref": "#/$defs/longText" },
+        "synonyms": { "$ref": "#/$defs/terms" },
+        "iri": { "$ref": "#/$defs/iri" },
         "from": { "$ref": "#/$defs/conceptId" },
         "to": { "$ref": "#/$defs/conceptId" },
         "cardinality": { "enum": ["one-to-one", "one-to-many", "many-to-one", "many-to-many"] },

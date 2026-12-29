@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 const loopback = '127.0.0.1';
 const remoteHost = 'api.domains.sage.internal';
 const limits = { upstreamTimeout: 15_000, t4Timeout: 45_000, t5Timeout: 90_000, t6Timeout: 120_000, queryTimeout: 120_000, t8Timeout: 240_000, bodyBytes: 8_192,
-  sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024, semanticBodyBytes: 1024 * 1024,
+  sopBodyBytes: 128 * 1024, mappingBodyBytes: 128 * 1024, ontologyBodyBytes: 512 * 1024, semanticBodyBytes: 1024 * 1024, trialBodyBytes: 64 * 1024,
   adminBodyBytes: 64 * 1024, documentBodyBytes: 300 * 1024, adminTimeout: 60_000 };
 const t4WritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/(sources|sops|sources\/[a-z0-9][a-z0-9.-]{0,63}\/scan)$/;
 const t4WriteDomains = new Map([['data-owner-east', ['replenishment']], ['admin', ['replenishment', 'quality']]]);
@@ -37,7 +37,7 @@ function allowDocumentWrite(url, method, subject) {
   return Boolean(domain) && (subject === 'admin' || documentWriteDomains.get(subject)?.includes(domain) === true);
 }
 
-const semanticWritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/semantic\/(scans|draft|draft\/adopt|draft\/submit|reviews)$/;
+const semanticWritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/semantic\/(scans|ontology\/import|draft|draft\/adopt|draft\/submit|reviews|trial)$/;
 const t6WritePath = /^\/v1\/contexts\/([a-z0-9-]+)\/candidates\/([a-z0-9][a-z0-9.-]{0,127})\/validation$/;
 const t7QueryPath = /^\/v1\/contexts\/[a-z0-9-]+\/metrics\/query$/;
 const t7DraftPath = /^\/v1\/contexts\/([a-z0-9-]+)\/metrics\/draft\/query$/;
@@ -139,7 +139,8 @@ export function proxy(upstreamPort, identity, subject) {
       return errorResponse(res, 400, 'BAD_REQUEST', '请求正文格式无效。');
     }
     const largeBodyLimit = t5Write ? { import: limits.ontologyBodyBytes, mapping: limits.mappingBodyBytes }[t5[3]] :
-      semanticWrite && semantic[2] === 'draft' ? limits.semanticBodyBytes :
+      semanticWrite && ['draft', 'ontology/import'].includes(semantic[2]) ? limits.semanticBodyBytes :
+      semanticWrite && semantic[2] === 'trial' ? limits.trialBodyBytes :
       t4Write && path.endsWith('/sops') ? limits.sopBodyBytes :
       documentWrite ? limits.documentBodyBytes : adminWrite ? limits.adminBodyBytes : null;
     const bodyLimit = largeBodyLimit || limits.bodyBytes;

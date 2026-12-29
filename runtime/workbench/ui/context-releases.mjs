@@ -3,6 +3,7 @@ import { semanticPath } from './routes.mjs';
 import { el, facts, link, panel, timestamp } from './views.mjs';
 import { actor, badge, button, confirmation, field, hash, muted, table, textArea } from './parts.mjs';
 import { writer } from './writer.mjs';
+import { readTrials, trialsPanel } from './context-trial.mjs';
 import { notConnected, semanticAccess, semanticState, statusPanel, submitPanel } from './semantic.mjs';
 
 export const semanticEvents = {
@@ -165,13 +166,14 @@ function historyPanel(domain, history) {
 export async function releasesTab(domain, identity, actions) {
   const data = await semanticState(actions);
   if (!data) return notConnected();
-  const { revisions } = await actions.read('semantic/revisions');
+  const [{ revisions }, trials] = await Promise.all([actions.read('semantic/revisions'), readTrials(actions)]);
   if (!revisions.length) return [statusPanel(data), panel('修订', muted('尚无修订。扫描数据源或保存草稿后，此处会列出每个修订。'))];
   const access = semanticAccess(domain);
   const compare = comparePanel(revisions, data, actions);
   await compare.ready;
   const page = { unsaved: () => null, done: notice => actions.refresh(notice) };
-  return [statusPanel(data), submitPanel(data, access, actions, page), reviewPanel(domain, identity, data, access, actions), compare.node,
+  return [statusPanel(data), submitPanel(data, access, actions, page), reviewPanel(domain, identity, data, access, actions),
+    trialsPanel(trials, data), compare.node,
     panel('修订列表', table(['修订', '来源', '提交', '审核', 'EXPLAIN 校验', 'Lake Formation 同步', '操作'],
       revisions.map(item => revisionRow(domain, data, access, actions, compare, item))),
     data.history.length > 0 && historyPanel(domain, data.history))].filter(Boolean);

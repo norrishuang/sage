@@ -19,6 +19,9 @@ export class SemanticModelError extends Error {
   }
 }
 
+// Content a person stands behind: edited or confirmed in the Workbench, or imported as an ontology. Scans keep it.
+export const confirmed = item => item?.origin === 'human' || item?.origin === 'import';
+
 function indexById(items = [], kind, errors) {
   const index = new Map();
   for (const item of items) {
@@ -98,11 +101,34 @@ export function checkSemanticModel(model) {
     }
   }
   const iris = new Map();
-  for (const item of [model.domain, ...model.concepts].filter(entry => entry.iri)) {
+  for (const item of [model.domain, ...model.concepts, ...model.relationships ?? [], ...model.concepts.flatMap(concept =>
+    (concept.properties ?? []).map(({ id, iri }) => ({ id: concept.id + '.' + id, iri })))].filter(entry => entry.iri)) {
     if (iris.has(item.iri)) errors.push(`${iris.get(item.iri)} and ${item.id} share IRI ${item.iri}`);
     iris.set(item.iri, item.id);
   }
   return errors;
+}
+
+// Drops the elements that removable accepts and whose tables, columns, metrics or concepts the model no longer has.
+// Properties, documents and their concepts are trimmed the same way. Works on a shape-valid model.
+export function dropDangling(model, removable = () => true) {
+  const columns = new Map(model.sources.map(source => [source.id, new Set(source.columns.map(column => column.name))]));
+  const has = (source, names) => columns.has(source) && names.every(name => columns.get(source).has(name));
+  const keep = (items, valid) => items?.filter(item => !removable(item) || valid(item));
+  const concepts = keep(model.concepts, concept => has(concept.source, [...concept.key, ...(concept.labelColumn ? [concept.labelColumn] : [])]))
+    .map(concept => concept.properties && removable(concept)
+      ? { ...concept, properties: concept.properties.filter(property => has(concept.source, [property.column])) } : concept);
+  const sourceOf = new Map(concepts.map(concept => [concept.id, concept.source]));
+  const metrics = keep(model.metrics, metric => has(metric.source, metric.dimensions ?? []));
+  const metricIds = new Set(metrics?.map(metric => metric.id));
+  const parts = { concepts, metrics,
+    relationships: keep(model.relationships, ({ from, to, join }) => has(sourceOf.get(from), join.map(pair => pair.from))
+      && has(sourceOf.get(to), join.map(pair => pair.to))),
+    verifiedQueries: keep(model.verifiedQueries, query => query.sources.every(id => columns.has(id))
+      && (query.metrics ?? []).every(id => metricIds.has(id))),
+    documents: model.documents?.map(document => document.concepts
+      ? { ...document, concepts: document.concepts.filter(id => sourceOf.has(id)) } : document) };
+  return { ...model, ...Object.fromEntries(Object.entries(parts).filter(([, value]) => value !== undefined)) };
 }
 
 export function validateSemanticModel(model) {

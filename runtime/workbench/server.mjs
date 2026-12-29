@@ -23,8 +23,10 @@ import { createDynamoConversationStore } from './ask/dynamo-conversations.mjs';
 import { clarificationOptions, conversationStore, resolveAskScope, runAskTurn, scopeKey, semanticPrevious,
   semanticSummary } from './ask/turn.mjs';
 import { configureSemantic, semanticFields } from './semantic/service.mjs';
+import { createTrials } from './semantic/trial.mjs';
 import { semanticDefaults } from './semantic/defaults.mjs';
 import { withDemoModel } from './semantic/demo.mjs';
+import { createScopedSql } from './mcp/scoped-sql.mjs';
 import { createSemanticTools } from './mcp/semantic-tools.mjs';
 import { serveUi } from './ui/static.mjs';
 import { adminAllowed, configureAdmin, documentBodyLimit, matchAdminRoute, matchDocumentRoute } from './admin/routes.mjs';
@@ -56,7 +58,21 @@ const messages = {
   LIMIT_EXCEEDED: [409, '该业务范围已达到维护容量上限。'],
   SCAN_BUSY: [409, '该 Context 已有扫描正在运行，请稍后查询。'],
   SEMANTIC_MODEL_INVALID: [422, '语义模型未通过校验，请按 details 修改后重试。'],
+  ONTOLOGY_INVALID: [422, '本体文件或映射无法解析，请按 details 修改后重试。'],
+  ONTOLOGY_FORMAT_UNSUPPORTED: [422, '目前只支持导入 Turtle（.ttl）格式的本体，请转换后重试。'],
   ACCESS_SYNC_FAILED: [409, 'Lake Formation 权限同步未完成，修订未批准。请按 details 处理后重新批准。'],
+  NO_DRAFT: [409, '该 Context 尚无草稿修订。'],
+  DRAFT_RESTRICTED: [409, '草稿中的表都无法确认行级权限或不在已挂载的数据源中，暂时不能试问。'],
+  SQL_REJECTED: [422, '只接受一条只读 SELECT 语句，且不能包含注释。'],
+  SQL_INVALID: [422, 'Athena 无法编译该语句，请按 details 修改。'],
+  SQL_TABLE_FORBIDDEN: [422, '语句读取了此修订之外的表，或行级权限尚未确认的新表。'],
+  SQL_SCOPE_REQUIRED: [422, '受控表须按当前身份允许的维度取值过滤。'],
+  SQL_PLAN_INVALID: [422, '无法核对该语句读取的数据，请简化后重试。'],
+  SQL_TIMEOUT: [422, '查询超过时间限制，请缩小范围或先聚合。'],
+  SQL_SCAN_LIMIT: [422, '查询超过扫描上限，请过滤分区或先聚合。'],
+  SQL_FAILED: [422, 'Athena 执行该语句失败，请按 details 检查。'],
+  ACCESS_AMBIGUOUS: [403, '当前身份属于多个对该 Context 有权限的访问组，请联系管理员。'],
+  ACCESS_UNAVAILABLE: [503, '暂时无法取得当前身份的数据角色，请稍后重试。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
   RATE_LIMITED: [429, '请求过于频繁，请稍后重试。'],
   NOT_IMPLEMENTED: [501, '该维护能力尚未接入。'],
@@ -74,7 +90,8 @@ const messages = {
   GLUE_UNAVAILABLE: [503, '当前无法读取 Glue 数据目录或 Lake Formation 权限，请稍后重试。'],
   INTERNAL_ERROR: [500, '请求未能完成。']
 };
-const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID'];
+const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ONTOLOGY_INVALID', 'ONTOLOGY_FORMAT_UNSUPPORTED', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID',
+  'ACCESS_AMBIGUOUS', ...Object.keys(messages).filter(code => code.startsWith('SQL_'))];
 // The T4-T8 replenishment pipeline. A lightweight deployment hides these modules and their routes.
 const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
 
@@ -111,12 +128,16 @@ const semanticRoutes = [
   route('GET', 'semantic/revisions', 'ontologies.read', 'semantic.revisions'),
   route('GET', 'semantic/diff', 'ontologies.read', 'semantic.diff'),
   route('GET', 'semantic/revisions/:revision', 'ontologies.read', 'semantic.revision'),
+  route('GET', 'semantic/revisions/:revision/ontology[.]ttl', 'ontologies.read', 'semantic.ontology.export'),
+  route('POST', 'semantic/ontology/import', 'ontologies.write', 'semantic.ontology.import'),
   route('GET', 'semantic/scans/:scan', 'ontologies.read', 'semantic.scan.detail'),
   route('POST', 'semantic/scans', 'ontologies.write', 'semantic.scan'),
   route('PUT', 'semantic/draft', 'ontologies.write', 'semantic.draft'),
   route('POST', 'semantic/draft/adopt', 'ontologies.write', 'semantic.adopt'),
   route('POST', 'semantic/draft/submit', 'candidates.submit', 'semantic.submit'),
-  route('POST', 'semantic/reviews', 'candidates.review', 'semantic.review')
+  route('POST', 'semantic/reviews', 'candidates.review', 'semantic.review'),
+  route('POST', 'semantic/trial', 'ontologies.write', 'semantic.trial'),
+  route('GET', 'semantic/trials', 'ontologies.read', 'semantic.trials')
 ].map(entry => ({ ...entry, path: new RegExp('^' + entry.tail.replace(':revision', '([a-f0-9]{64})')
   .replace(':scan', '([a-f0-9-]{36})') + '$') }));
 // The only API path that takes a query string: from (optional) and to, each one revision given once.
@@ -356,6 +377,8 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
   const semanticTools = semantic && semanticAdapters.retrieval && createSemanticTools({ semantic, catalog, dataAccess,
     retrieval: semanticAdapters.retrieval,
     executor: semanticAdapters.executor, limitSql: (identity, record) => limit('sqlPerMinute', identity, record), audit: event => audit({ event: 'sage.context.tool', ...event }) });
+  const trials = semantic && createTrials({ semantic, scopedSql: createScopedSql({ executor: semanticAdapters.executor, dataAccess }),
+    limitSql: (identity, record) => limit('sqlPerMinute', identity, record) });
   // Semantic turns reach the tools through Context MCP, so the legacy flow stays in place without it.
   const semanticAsk = Boolean(mcpOrigin && semanticTools);
   const semanticRelay = semanticAsk && createSemanticRelay({ semantic, retrieval: semanticAdapters.retrieval,
@@ -434,13 +457,16 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         if (req.method !== 'POST' || !semanticRelay) reject('NOT_FOUND');
         // Relay calls come only from AgentCore within a /v1/ask turn, which is already counted.
-        const input = await readQuestion(req, ['contextId', 'question', 'revision', ...(semanticRelayAction === 'sql'
+        const input = await readQuestion(req, ['contextId', 'question', 'revision', 'target', ...(semanticRelayAction === 'sql'
           ? ['focus', 'previous', 'previousAttempts'] : ['columns', 'rows', 'sql', 'truncated'])], 160 * 1024);
         const { contextId: domainId, revision } = input;
         if (typeof domainId !== 'string' || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) reject('BAD_REQUEST');
+        if (![undefined, 'approved', 'draft'].includes(input.target)) reject('BAD_REQUEST');
         const allowed = plantAccess(grants, domainId, 'ask');
-        if (!catalog.domains.some(({ id }) => id === domainId) || !permitted(grants, domainId, 'ask')) reject('FORBIDDEN');
-        Object.assign(trace, { contextId: domainId, policyDecision: 'allowed', model: { revision } });
+        if (!catalog.domains.some(({ id }) => id === domainId) || !permitted(grants, domainId, 'ask')
+          || (input.target === 'draft' && !permitted(grants, domainId, 'ontologies.write'))) reject('FORBIDDEN');
+        Object.assign(trace, { contextId: domainId, policyDecision: 'allowed',
+          model: { revision, ...(input.target === 'draft' ? { target: input.target } : {}) } });
         return semanticRelay[semanticRelayAction]({ ...input, domainId, allowed }, trace.model);
       }
       if (mcpOrigin && (pathname === '/mcp' || pathname === '/internal/model/sql')) {
@@ -521,8 +547,14 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         await limit('askPerMinute', auth.identity, trace);
         if (t9Mode === 'active' || pathname === '/v1/ask/t9') {
-          const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel', 'contextId']);
+          const payload = await readQuestion(req, ['question', 'conversationId', 'optionId', 'useModel', 'contextId', 'target']);
           const fixed = fixedContext(payload.contextId, grants);
+          if (![undefined, 'approved', 'draft'].includes(payload.target) || (payload.target === 'draft' && !fixed)) reject('BAD_REQUEST');
+          if (payload.target === 'draft') {
+            // The draft is not reviewed, so only the people who can edit it may ask it.
+            if (!permitted(grants, fixed.id, 'ontologies.write')) reject('FORBIDDEN');
+            if (!semanticAsk) reject('NOT_IMPLEMENTED');
+          }
           if (payload.useModel !== undefined && typeof payload.useModel !== 'boolean') reject('BAD_REQUEST');
           if (payload.useModel && (mcpOrigin ? !model && !semanticRelay : (env.SAGE_T9_USE_MODEL !== 'true' || !env.SAGE_OIDC_JWKS_JSON))) {
             reject('FORBIDDEN');
@@ -566,12 +598,25 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         trace.policyDecision = 'allowed';
         const query = action === 'semantic.diff' ? readDiffQuery(url.searchParams) : undefined;
         const fields = semanticFields[action];
-        const payload = fields ? await readBody(req, fields, action === 'semantic.draft' ? 1024 * 1024 : MAX_BODY) : undefined;
+        const payload = fields ? await readBody(req, fields, ['semantic.draft', 'semantic.ontology.import'].includes(action) ? 1024 * 1024
+          : action === 'semantic.trial' ? 64 * 1024 : MAX_BODY) : undefined;
         trace.operationId = typeof payload?.operationId === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(payload.operationId)
           ? payload.operationId : undefined;
+        if (action === 'semantic.trials') return { contextId: domainId, ...await trials.list({ domainId, grants }) };
+        if (action === 'semantic.trial') {
+          trace.semantic = {};
+          return { contextId: domainId, ...await trials.run({ domainId, payload, identity: auth.identity, grants, groups: view.groups,
+            record: trace.semantic }) };
+        }
         const result = await semantic.handle({ action, domainId, resourceId, query, actor: { issuer, subject }, payload });
         trace.semantic = { revision: result.revision ?? result.draft?.revision ?? result.review?.revision ?? result.to,
-          scanId: result.scan?.id, version: result.version };
+          scanId: result.scan?.id, version: result.version, ...(result.counts ? { import: result.counts } : {}) };
+        if (action === 'semantic.ontology.export') {
+          res.writeHead(200, { 'content-type': 'text/turtle; charset=utf-8',
+            'content-disposition': `attachment; filename="${domainId}-${result.revision.slice(0, 12)}.ttl"` });
+          res.end(result.turtle);
+          return;
+        }
         return { contextId: domainId, ...result };
       }
       // A lightweight deployment has no T4-T8 pipeline routes.
@@ -772,14 +817,19 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         const { domain, plant } = resolved.scope;
         const selected = scopeKey(resolved.scope);
         const previous = selected === turn.selected ? turn.previous : undefined;
-        const approved = semanticAsk && await semantic.approved(domain.id).catch(() => reject('TOOL_UNAVAILABLE'));
+        const draft = payload.target === 'draft' && await semantic.draft(domain.id, plantAccess(identity.grants, domain.id, 'ask'))
+          .catch(() => reject('TOOL_UNAVAILABLE'));
+        if (payload.target === 'draft' && !draft) reject('NO_DRAFT');
+        if (draft && !draft.model.sources.length) reject('DRAFT_RESTRICTED');
+        // The model that answers: the effective revision, unless an editor asked for the draft.
+        const approved = draft || (semanticAsk && await semantic.approved(domain.id).catch(() => reject('TOOL_UNAVAILABLE')));
         const configured = Boolean(approved ? semanticRelay : model);
         const useModel = mcpOrigin
           ? (resolved.reusedQuestion ? turn.pending?.useModel : payload.useModel) ?? configured
           : payload.useModel === true && (!resolved.reusedQuestion || turn.pending?.useModel === true);
         if (mcpOrigin && useModel && !configured) reject('FORBIDDEN');
         const result = approved
-          ? await answerSemantic({ domain, plant, question: resolved.question, approved, useModel, bearer,
+          ? await answerSemantic({ domain, plant, question: resolved.question, approved, draft, useModel, bearer,
             previous: useModel ? semanticPrevious(turn.semantic, domain.id, approved.revision) : undefined })
           : await answerT9({ domain, plant, question: resolved.question, grants: identity.grants, previous, useModel, bearer });
         update = { selected, pending: undefined, previous: result.planHistory, semantic: undefined };
@@ -800,9 +850,10 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
       }
     }
 
-    async function answerSemantic({ domain, plant, question, approved: { revision, model: semanticModel, approvedAt }, useModel, previous,
+    async function answerSemantic({ domain, plant, question, approved: { revision, model: semanticModel, approvedAt }, draft, useModel, previous,
       bearer }) {
-      Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed', semantic: { revision } });
+      Object.assign(trace, { contextId: domain.id, plant, policyDecision: 'allowed',
+        semantic: { revision, ...(draft ? { target: 'draft' } : {}) } });
       const focus = plant === null ? {} : Object.fromEntries((semanticModel.scopes ?? []).map(({ id }) => [id, [plant]]));
       let response;
       let result;
@@ -810,7 +861,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         // Plant names let the agent phrase answers without sending result rows to a model.
         const scopeNames = Object.fromEntries(catalog.plants.map(({ id, name }) => [id, name]).slice(0, 50));
         response = await agent({ action: 'semantic-turn', contextId: domain.id, focus, question, scopeNames,
-          ...(previous ? { previous } : {}), useModel, requestId }, bearer);
+          ...(previous ? { previous } : {}), ...(draft ? { target: 'draft' } : {}), useModel, requestId }, bearer);
         result = semanticResult(response, revision, useModel);
       } catch {
         reject('TOOL_UNAVAILABLE');
@@ -820,8 +871,9 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         sqlProvider, attempts, queryExecutionId: result.queryExecutionId,
         ...(/^SQL_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}) };
       trace.resolution = result.status;
-      return { body: { ...result, mode: 'semantic', contextId: domain.id, plant, approvedAt,
-        context: { protocol: 'mcp', revision, sqlProvider, attempts }, view: 'published' } };
+      return { body: { ...result, mode: 'semantic', contextId: domain.id, plant,
+        ...(draft ? { draftUpdatedAt: draft.updatedAt, restrictedTables: draft.blocked } : { approvedAt }),
+        context: { protocol: 'mcp', revision, sqlProvider, attempts }, view: draft ? 'draft' : 'published' } };
     }
 
     async function answerT9({ domain, plant, question, grants, previous, candidate, candidateId, useModel = false, bearer }) {

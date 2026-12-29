@@ -149,7 +149,7 @@ function checkPrevious(previous) {
   return { questions, ...(sql ? { sql, rowCount } : {}) };
 }
 
-function checkRequest({ contextId, question, focus = {}, previous, useModel, scopeNames = {} }) {
+function checkRequest({ contextId, question, focus = {}, previous, useModel, scopeNames = {}, target }) {
   verify(typeof contextId === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(contextId)
     && typeof question === 'string' && question.trim() && question.length <= maxQuestionChars
     && typeof useModel === 'boolean' && isObject(focus)
@@ -157,12 +157,14 @@ function checkRequest({ contextId, question, focus = {}, previous, useModel, sco
   'SEMANTIC_REQUEST');
   verify(isObject(scopeNames) && Object.keys(scopeNames).length <= 50 && Object.entries(scopeNames)
     .every(([id, name]) => /^[A-Z][A-Z0-9-]{0,31}$/.test(id) && typeof name === 'string' && name.length <= 100), 'SEMANTIC_REQUEST');
+  // Editors can ask about the draft revision. The Workbench checks that right on every tool and relay call.
+  verify(target === undefined || target === 'draft', 'SEMANTIC_REQUEST');
   // Only the model can interpret a follow-up. Without it, each question stands alone.
-  return { contextId, question, focus, useModel, scopeNames, previous: useModel ? checkPrevious(previous) : undefined };
+  return { contextId, question, focus, useModel, scopeNames, revisionOf: target ? { target } : {}, previous: useModel ? checkPrevious(previous) : undefined };
 }
 
 export async function runSemanticAgent(payload, authorization, { url = endpoint, fetchImpl = clientFetch, now = Date.now } = {}) {
-  const { contextId, question, focus, useModel, previous, scopeNames } = checkRequest(payload);
+  const { contextId, question, focus, useModel, previous, scopeNames, revisionOf } = checkRequest(payload);
   verify(url?.protocol === 'https:' && url.pathname === '/mcp', 'MCP_CONFIGURATION');
   verify(typeof authorization === 'string' && /^Bearer [A-Za-z0-9_.-]{1,8192}$/i.test(authorization), 'MCP_AUTH');
   const deadline = now() + turnMs;
@@ -175,7 +177,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     const target = new URL('/internal/model/semantic-' + action, url);
     target.port = '8443';
     const response = await fetchImpl(target, { method: 'POST', redirect: 'error',
-      headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(within(timeoutMs)) });
+      headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ ...body, ...revisionOf }), signal: AbortSignal.timeout(within(timeoutMs)) });
     if ([404, 429].includes(response.status)) {
       await response.body?.cancel();
       return response.status === 429 ? { rateLimited: true } : null;
@@ -190,7 +192,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     await client.connect(transport, { timeout: within(15_000) });
     // A follow-up rarely repeats the business terms, so the earlier questions help to find its tables.
     const search = [question, ...(previous?.questions ?? []).toReversed()].join('\n').slice(0, maxQuestionChars);
-    const found = await client.callTool({ name: 'search_context', arguments: { contextId, question: search } }, undefined, { timeout: within(20_000) });
+    const found = await client.callTool({ name: 'search_context', arguments: { contextId, question: search, ...revisionOf } }, undefined, { timeout: within(20_000) });
     const context = found.structuredContent;
     const refuse = (errorCode, revision) => failedTurn({ protocol: 'mcp', revision,
       sqlProvider: useModel ? 'deepseek' : 'verified-query', attempts: 0 }, { errorCode });
@@ -203,7 +205,7 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
 
     // Returns { result } or { error } for errors the model can repair or the user must see. Everything else throws.
     async function execute(sql) {
-      const response = await client.callTool({ name: 'execute_sql', arguments: { contextId, sql, revision } }, undefined,
+      const response = await client.callTool({ name: 'execute_sql', arguments: { contextId, sql, revision, ...revisionOf } }, undefined,
         { timeout: within(45_000) });
       const value = response.structuredContent;
       if (response.isError) {

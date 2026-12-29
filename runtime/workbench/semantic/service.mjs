@@ -3,8 +3,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createS3Store } from '../sources/aws.mjs';
 import { fail, SageError } from '../errors.mjs';
-import { checkSemanticModel } from './model.mjs';
+import { checkSemanticModel, confirmed, dropDangling } from './model.mjs';
+import { importOntology } from './ontology-import.mjs';
+import { modelToTurtle } from './rdf.mjs';
 import { diffModels, listRevisions } from './revisions.mjs';
+import { guardRevision } from './draft-guard.mjs';
 
 const operationPattern = /^[a-zA-Z0-9._-]{1,128}$/;
 const revisionPattern = /^[a-f0-9]{64}$/;
@@ -13,6 +16,7 @@ const glob = /^[a-z0-9_*]{1,128}$/;
 const scanStaleMs = 30 * 60 * 1000;
 const historyLimit = 200;
 const scanLimit = 20;
+const trialLimit = 100;
 // The S3 state store is keyed by domain and plant. The semantic model is domain-wide.
 const domainScope = domainId => ({ domainId, plant: 'domain' });
 
@@ -20,8 +24,10 @@ export const semanticFields = {
   'semantic.scan': ['operationId', 'databases', 'include', 'exclude', 'profile', 'induce', 'shareSampleValues'],
   'semantic.draft': ['operationId', 'expectedVersion', 'model'],
   'semantic.adopt': ['operationId', 'expectedVersion', 'revision'],
+  'semantic.ontology.import': ['operationId', 'expectedVersion', 'format', 'text', 'mappings'],
   'semantic.submit': ['operationId', 'expectedVersion'],
-  'semantic.review': ['operationId', 'revision', 'decision', 'reason']
+  'semantic.review': ['operationId', 'revision', 'decision', 'reason'],
+  'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions']
 };
 
 const sortKeys = value => Array.isArray(value) ? value.map(sortKeys)
@@ -83,10 +89,10 @@ export function bindSourceScopes(sources, config) {
   });
 }
 
-// Keeps reviewer-owned content when a fresh scan replaces scan and LLM content.
+// Keeps content that people confirmed or imported when a fresh scan replaces scan and LLM content.
 export function overlayHuman(fresh, current) {
   if (!current) return fresh;
-  const human = item => item?.origin === 'human';
+  const human = confirmed;
   const merge = (key, freshItems = [], currentItems = []) => {
     const kept = currentItems.filter(human);
     const ids = new Set(kept.map(item => item.id));
@@ -122,8 +128,11 @@ export function overlayHuman(fresh, current) {
   for (const key of ['scopes', 'relationships', 'metrics', 'verifiedQueries', 'documents']) {
     if (!model[key]?.length) delete model[key];
   }
-  // Human elements may point at tables the new scan no longer finds. Keep the fresh model then.
-  return checkSemanticModel(model).length ? fresh : model;
+  if (!checkSemanticModel(model).length) return model;
+  // Kept elements may point at tables or columns the new scan no longer finds. Only those are lost.
+  const trimmed = dropDangling(model);
+  for (const key of ['relationships', 'metrics', 'verifiedQueries']) if (!trimmed[key]?.length) delete trimmed[key];
+  return checkSemanticModel(trimmed).length ? fresh : trimmed;
 }
 
 // The catalog decides the row-level dimension of a managed Context, so a scan drops the one an earlier draft had.
@@ -444,6 +453,42 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     return { installed, approved: state.approved };
   }
 
+  // One stored revision as a caller with these scope values may query it. The approved revision needs no limits beyond
+  // its own; any other one is limited by what the approved revision and the Context configuration confirm.
+  async function guarded(domainId, revision, values) {
+    const { domain, config } = await resolve(domainId);
+    const { approved, scans } = await read(domainId);
+    const stored = await getModel(domainId, revision);
+    const base = { revision, stored, plants: domain.plants ?? [] };
+    if (approved?.revision === revision) return { ...base, model: stored, blocked: [], unbound: [] };
+    const scan = scans.findLast(item => item.status === 'succeeded' && item.revision);
+    const [current, scanned] = await Promise.all([approved, scan].map(item => item ? getModel(domainId, item.revision) : null));
+    return { ...base, ...guardRevision(stored, { approved: current, config, scanned, domain, values }) };
+  }
+
+  // The current draft for a trial question. Never the source of what agents and other users see.
+  async function draftFor(domainId, values) {
+    const { draft } = await read(domainId);
+    return draft ? { ...await guarded(domainId, draft.revision, values), updatedAt: draft.updatedAt } : null;
+  }
+
+  // Trials belong to elements, not to the draft, so they leave its version alone.
+  const recordTrial = (domainId, trial) => update(domainId, state => {
+    const key = trial.kind + ':' + trial.id;
+    const { [key]: _previous, ...others } = state.trials ?? {};
+    state.trials = Object.fromEntries([...Object.entries(others).slice(-trialLimit + 1), [key, trial]]);
+    return state;
+  });
+
+  async function trials(domainId) {
+    await resolve(domainId);
+    const { trials: recorded = {}, draft, review, approved } = await read(domainId);
+    const list = Object.values(recorded);
+    const pointers = Object.entries({ draft, review, approved }).filter(([, item]) => item && list.length);
+    return { trials: list, pointers: Object.fromEntries(await Promise.all(pointers
+      .map(async ([name, { revision }]) => [name, await getModel(domainId, revision)]))) };
+  }
+
   const actions = {
     async 'semantic.state'({ domainId, config }) {
       const state = await read(domainId);
@@ -514,6 +559,39 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       await getModel(domainId, payload.revision);
       return setDraft(domainId, actor, payload, payload.revision, 'adopt');
     },
+    // Merges an OWL ontology into the draft, or into the approved revision when there is no draft. Elements without a
+    // table or column mapping come back in pending. The report is an artifact, so a retry returns the same one.
+    async 'semantic.ontology.import'({ domainId, domain, actor, payload }) {
+      const { operationId, expectedVersion, ...input } = payload;
+      if (!Number.isSafeInteger(expectedVersion)) fail('BAD_REQUEST');
+      const scope = domainScope(domainId);
+      const respond = async ({ report, ...result }) => ({ ...result,
+        ...JSON.parse(await store.getArtifact(scope, 'import-report', report)) });
+      const fingerprint = modelRevision({ expectedVersion, ...input });
+      const state = await read(domainId);
+      const previous = replay(state, operationId, fingerprint);
+      if (previous) return respond(previous);
+      if (expectedVersion !== state.version) fail('REVISION_CONFLICT');
+      const base = state.draft ?? state.approved;
+      if (!base) fail('WORKFLOW_CONFLICT');
+      const { model, ...report } = importOntology({ ...input, model: await getModel(domainId, base.revision), baseIri });
+      // Nothing had a complete mapping, so the draft stays as it is.
+      if (!model) return { draft: state.draft, version: state.version, ...report };
+      checkDimension(domain, model);
+      const revision = await putModel(domainId, model);
+      const id = modelRevision(report);
+      await store.putArtifact(scope, 'import-report', id, canonicalJson(report));
+      return respond(await setDraft(domainId, actor, payload, revision, 'import', { fingerprint, extra: { report: id } }));
+    },
+    async 'semantic.ontology.export'({ domainId, resourceId }) {
+      if (!baseIri) fail('NOT_IMPLEMENTED');
+      const model = await getModel(domainId, resourceId);
+      try {
+        return { revision: resourceId, turtle: modelToTurtle(model, { baseIri }) };
+      } catch (error) {
+        throw Object.assign(new SageError('SEMANTIC_MODEL_INVALID'), { details: [error.code ?? error.message] });
+      }
+    },
     async 'semantic.submit'({ domainId, domain, actor, payload }) {
       if (!hasDimension(domain)) {
         const { draft } = await read(domainId);
@@ -563,8 +641,8 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     }
   };
 
-  function setDraft(domainId, actor, payload, revision, via) {
-    const fingerprint = canonicalJson({ expectedVersion: payload.expectedVersion, revision });
+  function setDraft(domainId, actor, payload, revision, via, {
+    fingerprint = canonicalJson({ expectedVersion: payload.expectedVersion, revision }), extra } = {}) {
     return update(domainId, state => {
       const previous = replay(state, payload.operationId, fingerprint);
       if (previous) return previous;
@@ -576,7 +654,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       state.review = null;
       state.history.push({ event: 'draft.' + via, revision, actor, at });
       if (via === 'adopt') for (const scan of state.scans) if (scan.revision === revision) scan.adopted = true;
-      const result = { draft: state.draft, version: state.version };
+      const result = { draft: state.draft, version: state.version, ...extra };
       state.operations[payload.operationId] = { fingerprint, result };
       return result;
     });
@@ -588,6 +666,10 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     getModel,
     syncAccess: syncContextAccess,
     bootstrap,
+    guarded,
+    draft: draftFor,
+    recordTrial,
+    trials,
     approved: async domainId => {
       const { approved } = await read(domainId);
       return approved ? { ...approved, model: await getModel(domainId, approved.revision) } : null;
