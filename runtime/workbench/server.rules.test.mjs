@@ -102,3 +102,53 @@ test('editors run and dry-run rules, readers list runs, and only full-scope main
   for (const subject of ['reviewer-east', 'quality-owner-east']) assert.equal((await detail(subject)).data.run.results[0].samplesHidden, true);
   error(await request(base + '/rules/runs/30000000-0000-4000-8000-000000000000', { subject: 'admin' }), 404, 'NOT_FOUND');
 });
+
+test('editors write rules as draft operations and start rule inference; readers cannot', async t => {
+  const proposal = { id: 'quoteKeyUnique', label: '报价编号唯一', kind: 'unique', source: 'supplier-quote', columns: ['supplier_quote_id'],
+    severity: 'error', status: 'pending', origin: 'llm' };
+  const tasks = [];
+  const server = createApp({ env, audit: () => {}, semanticDependencies: { store: memoryStore(), retrieval, chat: { model: 'fake' },
+    induceRules: async ({ model }) => ({ model: { ...model, rules: [...model.rules ?? [], proposal] },
+      report: { model: 'fake', accepted: 1, rules: [proposal.id], dropped: [], repaired: false } }),
+    schedule: task => { tasks.push(task); } } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const request = async (path, { subject, body, method = body === undefined ? 'GET' : 'POST' } = {}) => {
+    const response = await fetch(origin + path, { method, body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { authorization: 'Bearer ' + await token(subject), ...(body === undefined ? {} : { 'content-type': 'application/json' }) } });
+    return { status: response.status, data: await response.json() };
+  };
+  const base = '/v1/contexts/replenishment/semantic';
+  const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+  const saved = await request(base + '/draft', { subject: 'editor-east', method: 'PUT', body: { operationId: 'edit', expectedVersion: 0, model } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+
+  const rule = { id: 'priceKnown', label: '单价必填', kind: 'not_null', source: 'supplier-quote', columns: ['unit_price_cny'],
+    severity: 'error', status: 'active' };
+  const ops = body => request(base + '/ontology/ops', { subject: 'editor-east', body });
+  assert.equal((await request(base + '/ontology/ops', { subject: 'reviewer-east', body: { operationId: 'r', expectedVersion: 1,
+    ops: [{ op: 'addRule', rule }] } })).status, 403);
+  const added = await ops({ operationId: 'add', expectedVersion: 1, ops: [{ op: 'addRule', rule }] });
+  assert.equal(added.status, 200, JSON.stringify(added.data));
+  const invalid = await ops({ operationId: 'bad', expectedVersion: 2, ops: [{ op: 'updateRule', id: 'priceKnown', columns: ['ghost'] }] });
+  assert.deepEqual([invalid.status, invalid.data.error.code], [422, 'ONTOLOGY_OPS_INVALID']);
+  assert.match(invalid.data.error.details.join('\n'), /missing column supplier-quote\.ghost/);
+  const stored = await request(base + '/revisions/' + added.data.draft.revision, { subject: 'reviewer-east' });
+  assert.deepEqual(stored.data.model.rules, [{ ...rule, origin: 'human' }]);
+
+  for (const subject of ['planner-east', 'reviewer-east', 'quality-owner-east']) {
+    assert.equal((await request(base + '/rules/infer', { subject, body: { operationId: 'x', expectedVersion: 2 } })).status, 403);
+  }
+  const started = await request(base + '/rules/infer', { subject: 'editor-east', body: { operationId: 'infer', expectedVersion: 2 } });
+  assert.equal(started.status, 200, JSON.stringify(started.data));
+  assert.equal(started.data.inference.status, 'running');
+  const extra = await request(base + '/rules/infer', { subject: 'editor-east', body: { operationId: 'y', expectedVersion: 2, plant: 'EAST' } });
+  assert.equal(extra.status, 403);
+  const busy = await request(base + '/rules/infer', { subject: 'editor-east', body: { operationId: 'z', expectedVersion: 2 } });
+  assert.deepEqual([busy.status, busy.data.error.code], [409, 'RULE_INFERENCE_BUSY']);
+  await Promise.all(tasks.splice(0).map(task => task()));
+  const state = await request(base, { subject: 'quality-owner-east' });
+  assert.deepEqual([state.data.ruleInferences[0].status, state.data.draft.via], ['succeeded', 'rules']);
+});

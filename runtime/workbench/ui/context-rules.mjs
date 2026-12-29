@@ -1,0 +1,367 @@
+// Business rules on the 质量 tab: the rules of one revision with their latest result, the form that writes them as
+// draft operations, enabling and disabling, dry runs, running every active rule, rule inference and the run history.
+import { contextPath } from './routes.mjs';
+import { el, facts, link, panel, state as emptyState, timestamp } from './views.mjs';
+import { actor, badge, button, code, confirmation, field, hash, muted, table, textArea, textInput } from './parts.mjs';
+import { writer } from './writer.mjs';
+import { semanticAccess } from './semantic.mjs';
+import { originBadge } from './context-model.mjs';
+import { bytesText } from './context-trial.mjs';
+import { select, sourceOptions, tableName } from './context-ontology-import.mjs';
+
+export const ruleKinds = { not_null: '非空', unique: '唯一', accepted_values: '允许取值', range: '数值区间', reference: '引用存在',
+  custom_sql: '自定义 SQL' };
+const severities = { error: ['错误', 'access-blocked'], warning: ['警告', 'access-warning'] };
+const statuses = { active: ['启用', 'access-ready'], pending: ['待定', 'access-warning'], disabled: ['停用', 'access-static'] };
+const outcomes = { passed: ['通过', 'access-ready'], violated: ['违规', 'access-blocked'], error: ['出错', 'access-warning'] };
+const triggers = { manual: '手动运行' };
+const inferenceErrors = { MODEL_TIMEOUT: '模型响应超时', MODEL_UNAVAILABLE: '模型暂时不可用', RULE_INFERENCE_ABANDONED: '推断已中断' };
+const ruleId = /^[a-z][A-Za-z0-9]{0,63}$/;
+const historyDepth = 5;
+const labelled = (map, key) => map[key] ? badge(...map[key]) : badge(key);
+const lines = value => [...new Set(value.split('\n').map(item => item.trim()).filter(Boolean))];
+const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+const numeric = type => /^(tinyint|smallint|int|integer|bigint|decimal|numeric|double|float|real)\b/i.test(type ?? '');
+const cellText = value => value === null || value === undefined ? '—' : String(value);
+
+// The documents a rule comes from, by title and section.
+function citations(rule, model) {
+  return (rule.documents ?? []).map(({ document, section }) => {
+    const found = model.documents?.find(item => item.id === document);
+    const part = found?.sections?.find(item => item.id === section);
+    return (found?.title ?? document) + (section ? ' §' + section + (part ? ' ' + part.title : '') : '');
+  });
+}
+
+function checks(rule, model) {
+  const source = model.sources.find(item => item.id === rule.source);
+  const columns = (rule.columns ?? []).join('、');
+  const params = rule.params ?? {};
+  const reference = params.reference && model.sources.find(item => item.id === params.reference.source);
+  return [source ? tableName(source) : rule.source, columns && '列 ' + columns,
+    params.values && '取值 ' + params.values.map(String).join('、'),
+    (params.min !== undefined || params.max !== undefined) && '区间 ' + (params.min ?? '−∞') + ' 至 ' + (params.max ?? '+∞'),
+    params.reference && '引用 ' + (reference ? tableName(reference) : params.reference.source) + '（' + params.reference.columns.join('、') + '）']
+    .filter(Boolean).join(' · ');
+}
+
+// One check result: from a run, a dry run or the history. Samples appear only when the server sent them.
+export function resultView(result) {
+  const rows = result.samples ?? [];
+  const keys = result.keyColumns ?? [];
+  return el('div', { class: 'trial-result', 'data-result': result.ruleId },
+    el('p', {}, labelled(outcomes, result.outcome), ' ', result.outcome === 'error' ? code(result.errorCode)
+      : '违规 ' + result.violations + ' 行', result.subset && muted('试运行只检查前 ' + result.subset.rows + (result.subset.of === 'table' ? ' 行数据。' : ' 条违规记录。'))),
+    result.details?.length > 0 && el('ul', { class: 'source-list' }, result.details.map(item => el('li', {}, item.field + '：' + item.message))),
+    facts([['扫描量', bytesText(result.bytesScanned)], ['Athena 执行 ID', code(result.queryExecutionId)]]),
+    result.samplesHidden && muted('违规样例只对维度取值覆盖全部取值的编辑者、审核者和管理员显示，此处只显示数量。'),
+    rows.length > 0 && keys.length > 0 && table(keys, rows.map(row => el('tr', {}, keys.map(key => el('td', {}, cellText(row[key])))))));
+}
+
+// The latest result of each rule from the newest runs. Older runs fill in rules the newest ones did not check.
+async function latestResults(actions, runs) {
+  const latest = new Map();
+  for (const run of runs.slice(0, historyDepth)) {
+    const { run: detail } = await actions.read('semantic/rules/runs/' + run.id);
+    for (const result of detail.results) if (!latest.has(result.ruleId)) latest.set(result.ruleId, { ...result, run: detail });
+  }
+  return latest;
+}
+
+// --- Form ---
+
+function checkboxes(name, options, chosen) {
+  const items = options.map(([value, label]) => ({ value, input: el('input', { type: 'checkbox', name, value, checked: chosen.includes(value) }), label }));
+  return { node: el('fieldset', { class: 'semantic-options' }, items.map(({ input, label }) => el('label', {}, input, label))),
+    read: () => items.filter(({ input }) => input.checked).map(({ value }) => value) };
+}
+
+function ruleForm(rule, model, submit, cancel) {
+  const creating = !rule;
+  const current = rule ?? { kind: 'not_null', severity: 'error', status: 'active', source: model.sources[0]?.id };
+  const sources = new Map(model.sources.map(source => [source.id, source]));
+  const id = creating && textInput('id', '', { maxlength: 64, placeholder: '例如 quoteKeyUnique' });
+  const label = textInput('label', current.label, { maxlength: 200 });
+  const description = textArea('description', current.description, { rows: 2, maxlength: 4000 });
+  const kind = select('kind', current.kind, Object.entries(ruleKinds), { onchange: () => draw() });
+  const source = select('source', current.source ?? '', sourceOptions(model, '不指定'), { onchange: () => draw() });
+  const severity = select('severity', current.severity, Object.entries(severities).map(([key, [text]]) => [key, text]));
+  const status = select('status', current.status, Object.entries(statuses).map(([key, [text]]) => [key, text]));
+  const sections = (model.documents ?? []).flatMap(document => document.sections?.length
+    ? document.sections.map(section => [JSON.stringify({ document: document.id, section: section.id }), document.title + ' §' + section.id + ' ' + section.title])
+    : [[JSON.stringify({ document: document.id }), document.title]]);
+  const documents = checkboxes('documents', sections, (current.documents ?? []).map(item => JSON.stringify(item)));
+  const area = el('div');
+  let reader;
+
+  // The inputs of the chosen kind. They start from the rule while its kind and table stay as they were.
+  function draw() {
+    const table = sources.get(source.value);
+    const keep = kind.value === current.kind && source.value === (current.source ?? '');
+    const columns = keep ? current.columns ?? [] : [];
+    const params = keep ? current.params ?? {} : {};
+    const options = (table?.columns ?? []).map(column => [column.name, column.name + ' · ' + column.type]);
+    const typeOf = name => table?.columns.find(column => column.name === name)?.type;
+    if (kind.value === 'not_null' || kind.value === 'unique') {
+      const picked = checkboxes('columns', options, columns);
+      area.replaceChildren(el('div', { class: 'semantic-field' }, el('span', {}, '检查的列'), picked.node));
+      reader = () => ({ columns: picked.read() });
+    } else if (kind.value === 'accepted_values' || kind.value === 'range') {
+      const column = select('column', columns[0], [['', '选择列'], ...options]);
+      const values = textArea('values', (params.values ?? []).map(String).join('\n'), { rows: 4 });
+      const min = textInput('min', params.min === undefined ? '' : String(params.min), { inputmode: 'decimal' });
+      const max = textInput('max', params.max === undefined ? '' : String(params.max), { inputmode: 'decimal' });
+      area.replaceChildren(field('检查的列', column), kind.value === 'range'
+        ? el('div', { class: 'source-fields' }, field('最小值（含，可留空）', min), field('最大值（含，可留空）', max))
+        : field('允许的取值（每行一个）', values));
+      reader = () => {
+        if (!column.value) return '请选择检查的列。';
+        if (kind.value === 'range') {
+          const bound = input => input.value.trim() === '' ? undefined : Number(input.value.trim());
+          const [low, high] = [bound(min), bound(max)];
+          if ([low, high].some(value => value !== undefined && !Number.isFinite(value))) return '最小值和最大值须为数字。';
+          if (low === undefined && high === undefined) return '请至少填写最小值或最大值。';
+          return { columns: [column.value], params: { ...(low !== undefined ? { min: low } : {}), ...(high !== undefined ? { max: high } : {}) } };
+        }
+        const type = typeOf(column.value);
+        const list = lines(values.value).map(value => numeric(type) ? Number(value) : /^boolean$/i.test(type ?? '') ? value === 'true' : value);
+        if (!list.length) return '请填写允许的取值。';
+        if (list.some(value => typeof value === 'number' && !Number.isFinite(value))) return '数值列的取值须为数字。';
+        return { columns: [column.value], params: { values: list } };
+      };
+    } else if (kind.value === 'reference') {
+      const target = select('referenceSource', params.reference?.source ?? '', sourceOptions(model, '选择被引用的表'), { onchange: () => refill() });
+      const rows = el('div', { class: 'admin-rows' });
+      const pairs = [];
+      const targetOptions = () => [['', '被引用的列'], ...(sources.get(target.value)?.columns ?? []).map(column => [column.name, column.name + ' · ' + column.type])];
+      const add = (from = '', to = '') => {
+        const pair = { from: select('referenceFrom', from, [['', '本表的列'], ...options], { 'aria-label': '本表的列' }),
+          to: select('referenceTo', to, targetOptions(), { 'aria-label': '被引用的列' }) };
+        pair.node = el('div', { class: 'semantic-actions' }, pair.from, ' → ', pair.to,
+          button('删除', () => { pairs.splice(pairs.indexOf(pair), 1); pair.node.remove(); }, 'remove-reference'));
+        pairs.push(pair);
+        rows.append(pair.node);
+      };
+      const refill = () => pairs.forEach(pair => pair.to.fill(targetOptions(), pair.to.value));
+      (columns.length ? columns : ['']).forEach((name, index) => add(name, params.reference?.columns[index]));
+      area.replaceChildren(field('被引用的表', target), el('div', { class: 'semantic-field' }, el('span', {}, '列对应'), rows,
+        el('div', {}, button('添加列', () => add(), 'add-reference'))));
+      reader = () => {
+        const chosen = pairs.map(pair => [pair.from.value, pair.to.value]).filter(([from, to]) => from || to);
+        if (!target.value) return '请选择被引用的表。';
+        if (!chosen.length || chosen.some(([from, to]) => !from || !to)) return '请为每一行选择本表的列和被引用的列。';
+        return { columns: chosen.map(([from]) => from), params: { reference: { source: target.value, columns: chosen.map(([, to]) => to) } } };
+      };
+    } else {
+      const sql = textArea('sql', params.sql, { rows: 6, maxlength: 8000, spellcheck: 'false' });
+      const keys = textInput('resultColumns', columns.join(', '), { placeholder: '例如 supplier_quote_id' });
+      area.replaceChildren(muted('只写一条返回违规行的 SELECT，只能读取此 Context 的表，写作 "database"."table"。运行前会经过词法检查和 EXPLAIN 校验。'),
+        field('SQL', sql), field('标识违规行的结果列（用逗号分隔，可留空）', keys));
+      reader = () => {
+        if (!sql.value.trim()) return '请填写 SQL。';
+        const names = [...new Set(keys.value.split(/[\s,，、]+/).filter(Boolean))];
+        return { columns: names, params: { sql: sql.value.trim() } };
+      };
+    }
+  }
+  draw();
+
+  const feedback = el('p', { role: 'alert' });
+  function read() {
+    if (creating && !ruleId.test(id.value.trim())) return '规则标识须以小写字母开头，只含字母和数字，最多 64 个字符。';
+    if (!label.value.trim()) return '请输入规则名称。';
+    if (kind.value !== 'custom_sql' && !source.value) return '请选择数据表。';
+    const checked = reader();
+    if (typeof checked === 'string') return checked;
+    if (!checked.columns.length && kind.value !== 'custom_sql') return '请选择检查的列。';
+    return { ...(creating ? { id: id.value.trim() } : { id: rule.id }), label: label.value.trim(), description: description.value.trim() || undefined,
+      kind: kind.value, source: source.value || undefined, columns: checked.columns.length ? checked.columns : undefined, params: checked.params,
+      severity: severity.value, status: status.value,
+      documents: documents.read().length ? documents.read().map(item => JSON.parse(item)) : undefined };
+  }
+  return el('form', { class: 'semantic-form', 'data-form': creating ? 'create-rule' : 'edit-rule', onsubmit: event => {
+    event.preventDefault();
+    const next = read();
+    feedback.textContent = typeof next === 'string' ? next : submit(next) ?? '';
+  } }, el('h3', {}, creating ? '新建规则' : '编辑规则 ' + rule.id),
+  creating && field('规则标识', id), field('名称', label), field('说明', description),
+  el('div', { class: 'source-fields' }, field('类型', kind), field('数据表', source)), area,
+  el('div', { class: 'source-fields' }, field('严重程度', severity), field('状态', status)),
+  sections.length > 0 && el('div', { class: 'semantic-field' }, el('span', {}, '来源章节'), documents.node),
+  muted('保存后，规则标记为人工确认，写入草稿，随语义模型一起提交审核。后续扫描和规则推断都不会覆盖它。'), feedback,
+  el('div', { class: 'semantic-actions' }, el('button', { type: 'submit', class: 'primary', 'data-action': 'save-rule' }, '保存到草稿'),
+    button('取消', cancel, 'cancel-rule')));
+}
+
+// The operation that turns rule into next: the whole rule when it is new, else the fields that changed.
+function ruleOperation(rule, next) {
+  if (!rule) return { op: 'addRule', rule: Object.fromEntries(Object.entries(next).filter(([, value]) => value !== undefined)) };
+  const fields = ['label', 'description', 'kind', 'source', 'columns', 'params', 'severity', 'status', 'documents'];
+  const changes = Object.fromEntries(fields.filter(name => !same(rule[name], next[name])).map(name => [name, next[name] ?? null]));
+  return Object.keys(changes).length ? { op: 'updateRule', id: rule.id, ...changes } : null;
+}
+
+// --- Inference ---
+
+function inferencePanel(data, access, actions, pollMs) {
+  const [latest] = data.ruleInferences ?? [];
+  const control = writer(actions);
+  const output = el('div', { 'aria-live': 'polite' });
+  const share = el('input', { type: 'checkbox', name: 'shareSampleValues', checked: true });
+
+  function summary(job) {
+    const adoption = writer(actions);
+    return [facts([['状态', job.status === 'running' ? '正在推断' : job.status === 'succeeded' ? '已完成' : '未完成'],
+      ['发起人', actor(job.startedBy)], ['开始时间', timestamp(job.startedAt)], ['完成时间', timestamp(job.finishedAt)],
+      ['基于修订', hash(job.baseRevision)], ['结果修订', hash(job.revision)],
+      ['结果', job.status === 'succeeded' && '新增或更新待定规则 ' + job.accepted + ' 条，丢弃 ' + job.dropped + ' 条' + (job.repaired ? '（已请模型修正一次）' : '') || null]]),
+    job.status === 'failed' && el('p', { role: 'alert' }, (inferenceErrors[job.errorCode] ?? '推断未能完成') + ' ', code(job.errorCode)),
+    job.droppedRules?.length > 0 && el('details', { class: 'expandable' }, el('summary', {}, '未通过校验而丢弃的规则（' + job.dropped + '）'),
+      el('ul', { class: 'source-list' }, job.droppedRules.map(item => el('li', {}, code(item.id), ' ', item.reason)))),
+    job.status === 'succeeded' && job.revision && !job.adopted && job.revision !== data.draft?.revision && access.edit && el('div', {},
+      muted('推断期间草稿已有其他修改，结果未自动成为草稿。采用后将替换当前草稿。'),
+      adoption.button('采用此结果', () => adoption.send('semantic/draft/adopt', { expectedVersion: data.version, revision: job.revision },
+        { onSuccess: () => actions.refresh('已采用规则推断结果。') }), 'adopt-inference'), adoption.status, adoption.feedback)].filter(Boolean);
+  }
+
+  function watch(job) {
+    output.replaceChildren(el('p', { role: 'status' }, '正在根据表结构、样例统计和文档章节推断规则。完成后会自动刷新。'), ...summary(job));
+    let timer;
+    const stop = () => clearTimeout(timer);
+    actions.signal.addEventListener('abort', stop, { once: true });
+    async function poll() {
+      try {
+        const state = await actions.read('semantic');
+        if (actions.signal.aborted) return;
+        const current = state.ruleInferences?.find(item => item.id === job.id);
+        if (current?.status === 'running') timer = setTimeout(poll, pollMs);
+        else actions.refresh(current?.adopted ? '规则推断完成，结果已成为新草稿。' : '规则推断已结束。');
+      } catch (error) {
+        if (!actions.signal.aborted) output.replaceChildren(actions.error(error, poll));
+      }
+    }
+    timer = setTimeout(poll, pollMs);
+  }
+
+  const start = access.edit && control.button('推断规则', () => control.send('semantic/rules/infer',
+    { expectedVersion: data.version, shareSampleValues: share.checked }, { onSuccess: ({ inference }) => watch(inference) }), 'infer-rules');
+  if (latest?.status === 'running') watch(latest);
+  else if (latest) output.append(...summary(latest));
+  return panel('规则推断', muted('让模型根据表结构、样例统计和已登记文档的章节提出候选规则。每条候选都按规则定义校验，无效的会丢弃并列在结果中；'
+    + '通过的以「待定」状态写入草稿，需人工启用后才会运行。'),
+  start && latest?.status !== 'running' && el('div', { class: 'semantic-actions' }, el('label', {}, share, '向模型发送样例取值（机密和受限列除外）'), start),
+  control.status, control.feedback, output);
+}
+
+// --- Section ---
+
+export async function rulesSection({ domain, actions, data, pollMs = 3000 }) {
+  const access = semanticAccess(domain);
+  const revisions = [['已生效修订', data.approved], ['待审核修订', data.review], ['草稿', data.draft]];
+  const [label, current] = (access.edit && data.draft ? revisions.toReversed() : revisions).find(([, item]) => item) ?? [];
+  if (!current) {
+    return [emptyState('尚无语义模型', '扫描数据源并保存草稿后，可以在此编写和运行业务规则。', link(contextPath(domain.id, 'model'), '前往语义模型', 'button'))];
+  }
+  const [{ model }, { runs }] = await Promise.all([actions.read('semantic/revisions/' + current.revision), actions.read('semantic/rules/runs')]);
+  const latest = await latestResults(actions, runs);
+  const rules = model.rules ?? [];
+  const control = writer(actions);
+  const slot = el('div');
+  const apply = (ops, notice) => control.send('semantic/ontology/ops', { expectedVersion: data.version, ops },
+    { conflict: '草稿已被其他人修改。重新加载后再试。', onSuccess: () => actions.refresh(notice) });
+  const save = rule => next => {
+    const op = ruleOperation(rule, next);
+    if (!op) return '没有需要保存的修改。';
+    slot.replaceChildren(control.status, control.feedback);
+    apply([op], rule ? '规则已保存到草稿。' : '已新建规则并保存到草稿。');
+    return undefined;
+  };
+  const openForm = rule => {
+    slot.replaceChildren(ruleForm(rule, model, save(rule), () => slot.replaceChildren()));
+    slot.querySelector('input')?.focus();
+  };
+
+  // Runs and dry runs read the shown revision with the service identity. Nothing here changes the draft.
+  async function check(path, body, output, start) {
+    start.disabled = true;
+    output.replaceChildren(el('p', { role: 'status' }, '正在 Athena 上检查…'));
+    try {
+      const result = await actions.write(path, body);
+      if (actions.signal.aborted) return;
+      if (result.results) actions.refresh('已运行 ' + result.counts.rules + ' 条规则：通过 ' + result.counts.passed + '，违规 '
+        + result.counts.violated + '，出错 ' + result.counts.error + '。');
+      else output.replaceChildren(resultView(result));
+    } catch (error) {
+      if (!actions.signal.aborted) output.replaceChildren(actions.error(error));
+    } finally {
+      start.disabled = false;
+    }
+  }
+
+  function ruleItem(rule) {
+    const result = latest.get(rule.id);
+    const output = el('div', { 'aria-live': 'polite' });
+    const toggle = rule.status === 'active' ? ['停用', 'disabled', 'disable-rule'] : ['启用', 'active', 'enable-rule'];
+    const removal = confirmation('删除规则「' + rule.label + '」？删除写入草稿，审核通过后生效。', '确认删除', 'confirm-delete-rule',
+      () => apply([{ op: 'deleteRule', id: rule.id }], '已删除规则。'));
+    const dry = access.edit && button('试运行', () => check('semantic/rules/' + rule.id + '/dry-run', { revision: current.revision }, output, dry), 'dry-run-rule');
+    return el('div', { class: 'semantic-item', 'data-rule': rule.id },
+      el('div', {}, el('strong', {}, rule.label), ' ', code(rule.id), ' ', badge(ruleKinds[rule.kind] ?? rule.kind), ' ',
+        labelled(severities, rule.severity), ' ', labelled(statuses, rule.status), ' ', originBadge(rule.origin)),
+      rule.description && el('p', {}, rule.description),
+      facts([['检查', checks(rule, model)], ['来源', citations(rule, model).join('；') || (rule.origin === 'llm' ? '表结构与样例统计' : null)],
+        ['最近结果', result ? el('span', {}, labelled(outcomes, result.outcome), ' ', result.outcome === 'violated' ? '违规 ' + result.violations + ' 行 · ' : '',
+          timestamp(result.run.at), result.run.revision !== current.revision && el('small', { class: 'muted' }, ' · 修订 ', hash(result.run.revision))) : '尚未运行']]),
+      rule.kind === 'custom_sql' && el('details', { class: 'expandable' }, el('summary', {}, '查看 SQL'),
+        el('pre', { class: 'ontology-code' }, el('code', {}, rule.params?.sql ?? ''))),
+      result && el('details', { class: 'expandable' }, el('summary', {}, '最近一次结果'), resultView(result)),
+      access.edit && el('div', { class: 'semantic-actions' }, button('编辑', () => openForm(rule), 'edit-rule'),
+        button(toggle[0], () => apply([{ op: 'setRuleStatus', id: rule.id, status: toggle[1] }], '已' + toggle[0] + '规则 ' + rule.id + '，保存在草稿中。'), toggle[2]),
+        rule.status === 'pending' && button('确认为停用', () => apply([{ op: 'setRuleStatus', id: rule.id, status: 'disabled' }], '已确认规则 ' + rule.id + '。'), 'confirm-rule-disabled'),
+        dry, button('删除', removal.open, 'delete-rule')),
+      removal.area, output);
+  }
+
+  const runOutput = el('div', { 'aria-live': 'polite' });
+  const active = rules.filter(rule => rule.status === 'active').length;
+  const runAll = access.edit && button('运行全部启用规则', () => check('semantic/rules/run', { revision: current.revision }, runOutput, runAll), 'run-rules');
+  if (runAll && !active) runAll.disabled = true;
+  const pending = rules.filter(rule => rule.status === 'pending').length;
+
+  return [panel('业务规则', el('p', { class: 'muted' }, label + ' ', hash(current.revision), '。共 ' + rules.length + ' 条规则，启用 ' + active + ' 条' + (pending ? '，待定 ' + pending + ' 条' : '')
+    + (access.edit ? '。修改保存为草稿，与语义模型一起提交审核；运行和试运行以服务身份检查全量数据，受扫描上限约束。' : '。当前身份只能查看。')),
+  access.edit && data.review && el('p', { class: 'semantic-pending' }, '草稿正在审核。保存修改会撤回待审核的提交。'),
+  access.edit && el('div', { class: 'form-actions' }, button('新建规则', () => openForm(null), 'new-rule', 'primary'), runAll),
+  slot, runOutput, control.status, control.feedback,
+  rules.length ? rules.map(ruleItem) : muted('暂无业务规则。可以新建规则，或让模型根据文档推断候选规则。')),
+  access.edit && inferencePanel(data, access, actions, pollMs),
+  historyPanel(runs, model, actions)];
+}
+
+function historyPanel(runs, model, actions) {
+  const labels = new Map((model.rules ?? []).map(rule => [rule.id, rule.label]));
+  return panel('运行记录', runs.length ? muted('保留最近 50 次运行。') : muted('尚无运行记录。'), runs.map(run => {
+    const body = el('div');
+    let loaded = false;
+    const item = el('details', { class: 'expandable', 'data-run': run.id, ontoggle: load },
+      el('summary', {}, timestamp(run.at), ' · ', triggers[run.trigger] ?? run.trigger, ' · ', actor(run.by) ?? '系统', ' · 修订 ', hash(run.revision),
+        ' · 通过 ' + run.counts.passed + ' / 违规 ' + run.counts.violated + ' / 出错 ' + run.counts.error, ' ',
+        run.counts.blocking ? badge('阻断 ' + run.counts.blocking, 'access-blocked') : badge('无阻断', 'access-ready')), body);
+    async function load() {
+      if (loaded) return;
+      loaded = true;
+      body.replaceChildren(el('p', { role: 'status' }, '正在读取…'));
+      try {
+        const { run: detail } = await actions.read('semantic/rules/runs/' + run.id);
+        if (actions.signal.aborted) return;
+        body.replaceChildren(facts([['扫描量', bytesText(detail.bytesScanned)], ['完成时间', timestamp(detail.finishedAt)]]),
+          ...detail.results.map(result => el('div', { class: 'semantic-item' }, el('div', {}, el('strong', {}, labels.get(result.ruleId) ?? result.ruleId), ' ',
+            code(result.ruleId), ' ', labelled(severities, result.severity)), resultView(result))));
+      } catch (error) {
+        loaded = false;
+        if (!actions.signal.aborted) body.replaceChildren(actions.error(error, load));
+      }
+    }
+    return item;
+  }));
+}

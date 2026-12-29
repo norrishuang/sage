@@ -20,6 +20,7 @@ const scanLimit = 20;
 const trialLimit = 100;
 const changeLimit = 50;
 const ruleRunLimit = 50;
+const inferenceLimit = 20;
 // The S3 state store is keyed by domain and plant. The semantic model is domain-wide.
 const domainScope = domainId => ({ domainId, plant: 'domain' });
 
@@ -35,7 +36,8 @@ export const semanticFields = {
   'semantic.review': ['operationId', 'revision', 'decision', 'reason'],
   'semantic.trial': ['revision', 'kind', 'id', 'sql', 'dimensions'],
   'semantic.rules.run': ['revision', 'ruleIds'],
-  'semantic.rules.dryRun': ['revision']
+  'semantic.rules.dryRun': ['revision'],
+  'semantic.inferRules': ['operationId', 'expectedVersion', 'shareSampleValues']
 };
 
 const sortKeys = value => Array.isArray(value) ? value.map(sortKeys)
@@ -170,6 +172,11 @@ function checkDimension(domain, model) {
 const changesOf = (state, revision = state.draft?.revision) => state.ontologyChanges && state.draft
   && state.ontologyChanges.revision === revision ? state.ontologyChanges : { undo: [], redo: [] };
 
+// What a scan or rule inference keeps of a rule induction report: counts and the first dropped proposals.
+const ruleReport = ({ accepted, dropped, repaired }) => ({ accepted, dropped: dropped.length, repaired,
+  ...(dropped.length ? { droppedRules: dropped.slice(0, 20).map(({ id, reason }) => ({ id: String(id).slice(0, 128),
+    reason: String(reason).slice(0, 300) })) } : {}) });
+
 const initialState = () => ({ sequence: 0, version: 0, draft: null, review: null, approved: null,
   scans: [], history: [], operations: {} });
 
@@ -186,7 +193,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
   // documents returns the current governed documents of a domain; accessGroups the access groups with their effective
   // grants for Lake Formation sync; contexts the IDs of every Context whose approved model can share tables with
   // another; recordAccess keeps the outcome of the sync that an approval ran.
-  const { scanner, profiler, chat, draftModel, induceModel, graphStore, toTurtle, graphIri, verifyQuery, syncAccess,
+  const { scanner, profiler, chat, draftModel, induceModel, induceRules, graphStore, toTurtle, graphIri, verifyQuery, syncAccess,
     lookup, documents: currentDocuments, accessGroups, recordAccess,
     contexts = async () => catalog.domains.map(({ id }) => id),
     now = () => new Date(), schedule = task => { task().catch(() => {}); } } = dependencies;
@@ -239,7 +246,10 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     const scans = state.scans.map(scan => scan.status === 'running' && at - Date.parse(scan.startedAt) > scanStaleMs
       ? { ...scan, status: 'failed', errorCode: 'SCAN_ABANDONED' } : scan);
     const { version, draft, review, approved, history } = state;
-    return { version, draft, review, approved, scans: scans.toReversed(), history: history.slice(-50).toReversed() };
+    const ruleInferences = (state.ruleInferences ?? []).map(job => job.status === 'running' && at - Date.parse(job.startedAt) > scanStaleMs
+      ? { ...job, status: 'failed', errorCode: 'RULE_INFERENCE_ABANDONED' } : job);
+    return { version, draft, review, approved, scans: scans.toReversed(), history: history.slice(-50).toReversed(),
+      ruleInferences: ruleInferences.toReversed() };
   }
 
   // Static domains keep their deployment configuration. Managed domains are resolved for each request.
@@ -313,13 +323,49 @@ export function configureSemantic(env, catalog, dependencies = {}) {
           if (!(error instanceof SageError) || !['MODEL_TIMEOUT', 'MODEL_UNAVAILABLE'].includes(error.code)) throw error;
           induction = { model: chat.model, errorCode: error.code };
         }
+        if (induceRules && !induction.errorCode) {
+          try {
+            const result = await induceRules({ model, chat, documents: model.documents ?? [],
+              shareSampleValues: request.shareSampleValues !== false });
+            model = result.model;
+            induction.rules = ruleReport(result.report);
+          } catch (error) {
+            if (!(error instanceof SageError) || !['MODEL_TIMEOUT', 'MODEL_UNAVAILABLE'].includes(error.code)) throw error;
+            induction.rules = { errorCode: error.code };
+          }
+        }
       }
       const revision = await putModel(domainId, model);
       await finish({ status: 'succeeded', revision, skipped: scanned.skipped.slice(0, 100), truncated: scanned.truncated,
         profiled, induction, counts: { sources: model.sources.length, concepts: model.concepts.length,
-          relationships: model.relationships?.length ?? 0, metrics: model.metrics?.length ?? 0 } });
+          relationships: model.relationships?.length ?? 0, metrics: model.metrics?.length ?? 0, rules: model.rules?.length ?? 0 } });
     } catch (error) {
       await finish({ status: 'failed', errorCode: error instanceof SageError ? error.code : 'SCAN_FAILED' }).catch(() => {});
+    }
+  }
+
+  async function runRuleInference({ domainId, job, actor, shareSampleValues }) {
+    const finish = fields => update(domainId, state => {
+      const entry = state.ruleInferences?.find(item => item.id === job.id);
+      if (!entry) return undefined;
+      Object.assign(entry, fields, { finishedAt: now().toISOString() });
+      if (fields.revision && state.version === job.baseVersion && !state.review) {
+        state.version += 1;
+        state.draft = { revision: fields.revision, version: state.version, updatedBy: actor, updatedAt: entry.finishedAt,
+          via: 'rules', inferenceId: job.id };
+        entry.adopted = true;
+        state.history.push({ event: 'draft.rules', revision: fields.revision, actor, at: entry.finishedAt, inferenceId: job.id });
+      }
+      return entry;
+    });
+    try {
+      const model = await getModel(domainId, job.baseRevision);
+      const { model: next, report } = await induceRules({ model, chat, documents: model.documents ?? [], shareSampleValues });
+      // Nothing new leaves the draft as it is.
+      const revision = report.accepted ? await putModel(domainId, next) : undefined;
+      await finish({ status: 'succeeded', ...(revision ? { revision } : {}), model: report.model, ...ruleReport(report) });
+    } catch (error) {
+      await finish({ status: 'failed', errorCode: error instanceof SageError ? error.code : 'RULE_INFERENCE_FAILED' }).catch(() => {});
     }
   }
 
@@ -606,6 +652,36 @@ export function configureSemantic(env, catalog, dependencies = {}) {
     async 'semantic.adopt'({ domainId, actor, payload }) {
       await getModel(domainId, payload.revision);
       return setDraft(domainId, actor, payload, payload.revision, 'adopt');
+    },
+    // Proposes rules for the draft, or the approved revision when there is no draft, in the background. The result
+    // becomes the next draft when nothing else changed the draft meanwhile; otherwise it can be adopted.
+    async 'semantic.inferRules'({ domainId, actor, payload }) {
+      const { operationId, expectedVersion, shareSampleValues } = payload;
+      if (!Number.isSafeInteger(expectedVersion) || (shareSampleValues !== undefined && typeof shareSampleValues !== 'boolean')) {
+        fail('BAD_REQUEST');
+      }
+      if (!chat || !induceRules) fail('NOT_IMPLEMENTED');
+      const fingerprint = canonicalJson({ expectedVersion, shareSampleValues });
+      let started;
+      const result = await update(domainId, state => {
+        const previous = replay(state, operationId, fingerprint);
+        if (previous) return previous;
+        if (expectedVersion !== state.version) fail('REVISION_CONFLICT');
+        const base = state.draft ?? state.approved;
+        if (!base) fail('WORKFLOW_CONFLICT');
+        const at = now();
+        if ((state.ruleInferences ?? []).some(job => job.status === 'running' && at - Date.parse(job.startedAt) <= scanStaleMs)) {
+          fail('RULE_INFERENCE_BUSY');
+        }
+        const job = { id: randomUUID(), status: 'running', startedAt: at.toISOString(), startedBy: actor,
+          baseRevision: base.revision, baseVersion: state.version };
+        state.ruleInferences = [...(state.ruleInferences ?? []), job].slice(-inferenceLimit);
+        state.operations[operationId] = { fingerprint, result: { inference: job } };
+        started = job;
+        return { inference: job };
+      });
+      if (started) schedule(() => runRuleInference({ domainId, job: started, actor, shareSampleValues: shareSampleValues !== false }));
+      return result;
     },
     // Merges an OWL ontology into the draft, or into the approved revision when there is no draft. Elements without a
     // table or column mapping come back in pending. The report is an artifact, so a retry returns the same one.

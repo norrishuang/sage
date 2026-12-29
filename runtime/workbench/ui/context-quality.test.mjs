@@ -1,0 +1,279 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { action, click, Element, installDocument, named, until } from '../test-support/fake-dom.mjs';
+import { launch } from '../test-support/ui-harness.mjs';
+import { qualityTab } from './context-quality.mjs';
+import { contextTabs, parseRoute } from './routes.mjs';
+import { serveUi } from './static.mjs';
+
+installDocument();
+
+const revisions = { draft: 'a'.repeat(64), approved: 'c'.repeat(64) };
+const attack = '<img src=x onerror=alert(1)>';
+const runId = '10000000-0000-4000-8000-000000000001';
+const olderRun = '10000000-0000-4000-8000-000000000002';
+const have = (page, name) => page.all(node => node.attributes[name] !== undefined);
+const at = (page, name, value) => have(page, name).find(node => node.attributes[name] === value);
+const pick = (node, value) => { node.value = value; return node.fire('change'); };
+
+function model() {
+  const demo = JSON.parse(readFileSync(new URL('../../../fixtures/demo/replenishment/semantic-model.json', import.meta.url)));
+  demo.rules = [
+    { id: 'quoteKeyUnique', label: '报价编号唯一', kind: 'unique', source: 'supplier-quote', columns: ['supplier_quote_id'],
+      severity: 'error', status: 'active', origin: 'human' },
+    { id: 'qualificationDates', label: attack, kind: 'not_null', source: 'supplier-qualification', columns: ['valid_from', 'valid_to'],
+      severity: 'warning', status: 'pending', documents: [{ document: 'expedited-replenishment', section: '4.2' }], origin: 'llm' },
+    { id: 'priceRange', label: '单价非负', kind: 'range', source: 'supplier-quote', columns: ['unit_price_cny'], params: { min: 0 },
+      severity: 'error', status: 'disabled', origin: 'human' }
+  ];
+  return demo;
+}
+
+const result = (ruleId, fields) => ({ ruleId, kind: 'unique', severity: 'error', status: 'active', definition: 'd'.repeat(64),
+  keyColumns: ['supplier_quote_id'], bytesScanned: 2048, queryExecutionId: 'q-1', ...fields });
+const runSummary = (id, revision, counts) => ({ id, revision, trigger: 'manual', at: '2026-12-29T08:00:00Z', by: { subject: 'editor-east' },
+  values: ['EAST'], counts, bytesScanned: 2048, results: 'e'.repeat(64) });
+
+async function open(t, { role = 'editor', subject = 'editor-east', state = {}, respond = () => null, rules } = {}) {
+  const data = { configured: true, databases: ['sage_demo'], version: 3, draft: { revision: revisions.draft, version: 3 }, review: null,
+    approved: { revision: revisions.approved }, scans: [], history: [], ruleInferences: [], ...state };
+  const shown = model();
+  if (rules) shown.rules = rules;
+  const runs = [runSummary(runId, revisions.draft, { rules: 1, passed: 0, violated: 1, error: 0, blocking: 1 }),
+    runSummary(olderRun, revisions.approved, { rules: 1, passed: 1, violated: 0, error: 0, blocking: 0 })];
+  const details = {
+    [runId]: { ...runs[0], finishedAt: '2026-12-29T08:00:05Z', results: [result('quoteKeyUnique', { outcome: 'violated', violations: 3,
+      ...(role === 'editor' ? { samples: [{ supplier_quote_id: attack }] } : { samplesHidden: true }) })] },
+    [olderRun]: { ...runs[1], finishedAt: '2026-12-29T07:00:05Z', results: [result('priceRange', { outcome: 'passed', violations: 0, samples: [] })] }
+  };
+  const session = await launch(t, { subject, base: '/v1/contexts/replenishment/', respond: call => respond(call, data) ?? (
+    call.path === 'semantic' ? [200, data]
+      : call.path.startsWith('semantic/revisions/') ? [200, { model: shown }]
+        : call.path === 'semantic/rules/runs' ? [200, { runs }]
+          : call.path.startsWith('semantic/rules/runs/') ? [200, { run: details[call.path.split('/').at(-1)] }] : null) });
+  const page = new Element('main');
+  page.append(...await qualityTab({ id: 'replenishment', name: '补货', grants: [{ role, plants: ['EAST'] }] }, session.actions, { pollMs: 5 }));
+  return { ...session, page, shown };
+}
+
+test('the 质量 tab is a Context tab for model readers, and its modules are served', () => {
+  assert.deepEqual(contextTabs.quality, { label: '质量', module: 'semantic' });
+  assert.deepEqual(parseRoute('/contexts/replenishment/quality'), { module: 'contexts', id: 'replenishment', tab: 'quality' });
+  for (const name of ['context-quality', 'context-rules']) {
+    let status;
+    assert.equal(serveUi({ method: 'GET' }, { writeHead: value => { status = value; }, end() {} }, '/sage-ui/' + name + '.mjs'), true);
+    assert.equal(status, 200);
+  }
+});
+
+test('editors see every rule with status, severity, source and latest result on the draft', async t => {
+  const { page, calls } = await open(t);
+  assert.match(page.textContent, /草稿 aaaaaaaaaaaa。共 3 条规则，启用 1 条，待定 1 条/);
+  assert.equal(have(page, 'data-rule').length, 3);
+  const unique = at(page, 'data-rule', 'quoteKeyUnique');
+  assert.match(unique.textContent, /报价编号唯一.*唯一.*错误.*启用.*人工确认/);
+  assert.match(unique.textContent, /sage_demo\.supplier_quote · 列 supplier_quote_id/);
+  assert.match(unique.textContent, /最近结果违规 违规 3 行/);
+  const pending = at(page, 'data-rule', 'qualificationDates');
+  assert.match(pending.textContent, /待定.*LLM · 待人工确认/);
+  assert.match(pending.textContent, /加急补货 SOP §4\.2 资质有效性/);
+  assert.match(pending.textContent, /尚未运行/);
+  // The older run fills in the rule the newest one did not check, with the revision it ran on.
+  assert.match(at(page, 'data-rule', 'priceRange').textContent, /通过.*修订 cccccccccccc/);
+  assert.ok(page.textContent.includes(attack));
+  assert.equal(page.all('img').length, 0);
+  assert.equal(page.all('td').some(node => node.textContent === attack), true);
+  assert.deepEqual(calls.filter(call => call.path.startsWith('semantic/rules/runs/')).map(call => call.path.split('/').at(-1)), [runId, olderRun]);
+});
+
+test('readers only view: no controls, and samples the server withheld stay hidden', async t => {
+  const { page, calls } = await open(t, { role: 'reviewer', subject: 'reviewer-east' });
+  assert.match(page.textContent, /已生效修订 cccccccccccc.*当前身份只能查看/);
+  assert.ok(calls.some(call => call.path === 'semantic/revisions/' + revisions.approved));
+  for (const hook of ['new-rule', 'run-rules', 'edit-rule', 'enable-rule', 'disable-rule', 'dry-run-rule', 'delete-rule', 'infer-rules']) {
+    assert.equal(action(page, hook).length, 0, hook);
+  }
+  assert.equal(page.textContent.includes('规则推断'), false);
+  assert.match(page.textContent, /违规样例只对维度取值覆盖全部取值的编辑者、审核者和管理员显示/);
+  assert.equal(page.all('td').some(node => node.textContent === attack), false);
+});
+
+test('a new rule is written as an addRule operation on the draft', async t => {
+  const { page, writes, events } = await open(t, { respond: call => call.path === 'semantic/ontology/ops' ? [200, { version: 4 }] : null });
+  click(action(page, 'new-rule')[0]);
+  const form = at(page, 'data-form', 'create-rule');
+  const submit = () => form.fire('submit');
+  submit();
+  assert.match(form.textContent, /规则标识须以小写字母开头/);
+  named(form, 'id')[0].value = 'quoteVersionKnown';
+  named(form, 'label')[0].value = '报价版本取值';
+  await pick(named(form, 'kind')[0], 'accepted_values');
+  await pick(named(form, 'source')[0], 'supplier-quote');
+  named(form, 'column')[0].value = 'quote_version';
+  submit();
+  assert.match(form.textContent, /请填写允许的取值/);
+  named(form, 'values')[0].value = 'v1\nv2\nv1';
+  named(form, 'severity')[0].value = 'warning';
+  named(form, 'documents').find(node => node.attributes.value.includes('"4.1"')).checked = true;
+  submit();
+  await until(() => events.length);
+  assert.deepEqual(writes()[0].body.ops, [{ op: 'addRule', rule: { id: 'quoteVersionKnown', label: '报价版本取值', kind: 'accepted_values',
+    source: 'supplier-quote', columns: ['quote_version'], params: { values: ['v1', 'v2'] }, severity: 'warning', status: 'active',
+    documents: [{ document: 'expedited-replenishment', section: '4.1' }] } }]);
+  assert.equal(writes()[0].body.expectedVersion, 3);
+  assert.ok(writes()[0].body.operationId);
+  assert.deepEqual(events[0], ['refresh', '已新建规则并保存到草稿。']);
+});
+
+test('editing sends only the changed fields, and range, reference and custom SQL forms read their parameters', async t => {
+  const { page, writes, events } = await open(t, { respond: call => call.path === 'semantic/ontology/ops' ? [200, { version: 4 }] : null });
+  click(action(at(page, 'data-rule', 'priceRange'), 'edit-rule')[0]);
+  let form = at(page, 'data-form', 'edit-rule');
+  form.fire('submit');
+  assert.match(form.textContent, /没有需要保存的修改/);
+  named(form, 'max')[0].value = 'abc';
+  form.fire('submit');
+  assert.match(form.textContent, /须为数字/);
+  named(form, 'max')[0].value = '5000';
+  named(form, 'description')[0].value = '单价合理';
+  form.fire('submit');
+  await until(() => events.length === 1);
+  assert.deepEqual(writes()[0].body.ops, [{ op: 'updateRule', id: 'priceRange', description: '单价合理', params: { min: 0, max: 5000 } }]);
+
+  click(action(at(page, 'data-rule', 'quoteKeyUnique'), 'edit-rule')[0]);
+  form = at(page, 'data-form', 'edit-rule');
+  await pick(named(form, 'kind')[0], 'reference');
+  form.fire('submit');
+  assert.match(form.textContent, /请选择被引用的表/);
+  await pick(named(form, 'referenceSource')[0], 'supplier-qualification');
+  named(form, 'referenceFrom')[0].value = 'supplier_id';
+  named(form, 'referenceTo')[0].value = 'supplier_id';
+  form.fire('submit');
+  await until(() => events.length === 2);
+  assert.deepEqual(writes()[1].body.ops, [{ op: 'updateRule', id: 'quoteKeyUnique', kind: 'reference', columns: ['supplier_id'],
+    params: { reference: { source: 'supplier-qualification', columns: ['supplier_id'] } } }]);
+
+  click(action(at(page, 'data-rule', 'quoteKeyUnique'), 'edit-rule')[0]);
+  form = at(page, 'data-form', 'edit-rule');
+  await pick(named(form, 'kind')[0], 'custom_sql');
+  await pick(named(form, 'source')[0], '');
+  named(form, 'sql')[0].value = ' SELECT supplier_quote_id FROM "sage_demo"."supplier_quote" WHERE unit_price_cny < 0 ';
+  named(form, 'resultColumns')[0].value = 'supplier_quote_id';
+  form.fire('submit');
+  await until(() => events.length === 3);
+  assert.deepEqual(writes()[2].body.ops, [{ op: 'updateRule', id: 'quoteKeyUnique', kind: 'custom_sql', source: null,
+    params: { sql: 'SELECT supplier_quote_id FROM "sage_demo"."supplier_quote" WHERE unit_price_cny < 0' } }]);
+});
+
+test('editors enable, disable and delete rules, and a refused operation shows the server details', async t => {
+  let reply = [200, { version: 4 }];
+  const { page, writes, events } = await open(t, { respond: call => call.path === 'semantic/ontology/ops' ? reply : null });
+  click(action(at(page, 'data-rule', 'qualificationDates'), 'enable-rule')[0]);
+  await until(() => events.length === 1);
+  click(action(at(page, 'data-rule', 'quoteKeyUnique'), 'disable-rule')[0]);
+  await until(() => events.length === 2);
+  const removed = at(page, 'data-rule', 'priceRange');
+  click(action(removed, 'delete-rule')[0]);
+  click(action(removed, 'confirm-delete-rule')[0]);
+  await until(() => events.length === 3);
+  assert.deepEqual(writes().map(call => call.body.ops[0]), [{ op: 'setRuleStatus', id: 'qualificationDates', status: 'active' },
+    { op: 'setRuleStatus', id: 'quoteKeyUnique', status: 'disabled' }, { op: 'deleteRule', id: 'priceRange' }]);
+  assert.deepEqual(events[0], ['refresh', '已启用规则 qualificationDates，保存在草稿中。']);
+
+  reply = [422, { error: { code: 'ONTOLOGY_OPS_INVALID', details: ['/ops/0 setRuleStatus: rule priceRange does not exist'] } }];
+  click(action(at(page, 'data-rule', 'priceRange'), 'enable-rule')[0]);
+  await until(() => /rule priceRange does not exist/.test(page.textContent));
+  assert.equal(events.length, 3);
+});
+
+test('a dry run shows its subset and samples, and run all reloads with the counts', async t => {
+  const { page, writes, events } = await open(t, { respond: call => call.path === 'semantic/rules/quoteKeyUnique/dry-run'
+    ? [200, { ...result('quoteKeyUnique', { outcome: 'violated', violations: 2, samples: [{ supplier_quote_id: 'Q-1' }] }),
+      revision: revisions.draft, subset: { rows: 1000, of: 'table' } }]
+    : call.path === 'semantic/rules/qualificationDates/dry-run' ? [200, { ...result('qualificationDates', { outcome: 'error', errorCode: 'SQL_SCAN_LIMIT',
+      details: [{ field: 'detail', message: '扫描超限' }] }), samples: undefined }]
+      : call.path === 'semantic/rules/run' ? [200, { counts: { rules: 1, passed: 1, violated: 0, error: 0, blocking: 0 }, results: [] }] : null });
+  const item = at(page, 'data-rule', 'quoteKeyUnique');
+  click(action(item, 'dry-run-rule')[0]);
+  await until(() => /试运行只检查前 1000 行数据/.test(item.textContent));
+  assert.match(item.textContent, /违规 2 行/);
+  assert.ok(item.all('td').some(node => node.textContent === 'Q-1'));
+  const failing = at(page, 'data-rule', 'qualificationDates');
+  click(action(failing, 'dry-run-rule')[0]);
+  await until(() => /SQL_SCAN_LIMIT/.test(failing.textContent));
+  assert.match(failing.textContent, /detail：扫描超限/);
+  click(action(page, 'run-rules')[0]);
+  await until(() => events.length);
+  assert.deepEqual(events[0], ['refresh', '已运行 1 条规则：通过 1，违规 0，出错 0。']);
+  // Checks carry the revision only, as their routes accept.
+  assert.deepEqual(writes().map(call => [call.path, call.body]), [['semantic/rules/quoteKeyUnique/dry-run', { revision: revisions.draft }],
+    ['semantic/rules/qualificationDates/dry-run', { revision: revisions.draft }], ['semantic/rules/run', { revision: revisions.draft }]]);
+});
+
+test('run all needs an active rule, and an empty model points at the scan', async t => {
+  const { page } = await open(t, { rules: [] });
+  assert.equal(action(page, 'run-rules')[0].disabled, true);
+  assert.match(page.textContent, /暂无业务规则/);
+  const empty = await open(t, { state: { draft: null, approved: null } });
+  assert.match(empty.page.textContent, /尚无语义模型/);
+});
+
+test('the run history loads per-rule results when opened, as the server trimmed them', async t => {
+  for (const [role, subject, sampled] of [['editor', 'editor-east', true], ['quality_owner', 'quality-owner-east', false]]) {
+    const { page } = await open(t, { role, subject });
+    const run = at(page, 'data-run', runId);
+    assert.match(run.textContent, /手动运行 · editor-east · 修订 aaaaaaaaaaaa · 通过 0 \/ 违规 1 \/ 出错 0 阻断 1/);
+    await run.fire('toggle');
+    await until(() => /报价编号唯一/.test(run.textContent));
+    assert.equal(run.all('td').some(node => node.textContent === attack), sampled);
+    assert.equal(/违规样例只对/.test(run.textContent), !sampled);
+    assert.match(at(page, 'data-run', olderRun).textContent, /无阻断/);
+  }
+});
+
+test('rule inference starts on the draft, is watched until it ends, and lists what it dropped', async t => {
+  let polls = 0;
+  let started = false;
+  const running = { id: 'job-1', status: 'running', startedAt: '2026-12-29T08:00:00Z', startedBy: { subject: 'editor-east' }, baseRevision: revisions.draft };
+  const { page, writes, events } = await open(t, { respond: (call, data) => {
+    if (call.path === 'semantic/rules/infer') {
+      started = true;
+      return [200, { inference: running }];
+    }
+    if (call.path === 'semantic' && started) {
+      polls++;
+      return [200, { ...data, ruleInferences: [polls > 1 ? { ...running, status: 'succeeded', adopted: true } : running] }];
+    }
+    return null;
+  } });
+  named(page, 'shareSampleValues')[0].checked = false;
+  click(action(page, 'infer-rules')[0]);
+  await until(() => events.length);
+  assert.deepEqual(writes()[0].body.expectedVersion, 3);
+  assert.equal(writes()[0].body.shareSampleValues, false);
+  assert.deepEqual(events[0], ['refresh', '规则推断完成，结果已成为新草稿。']);
+  assert.equal(polls, 2);
+
+  const finished = await open(t, { state: { ruleInferences: [{ ...running, status: 'succeeded', finishedAt: '2026-12-29T08:01:00Z',
+    revision: 'b'.repeat(64), accepted: 2, dropped: 1, droppedRules: [{ id: 'ghost', reason: attack }] }] },
+  respond: call => call.path === 'semantic/draft/adopt' ? [200, { version: 4 }] : null });
+  assert.match(finished.page.textContent, /新增或更新待定规则 2 条，丢弃 1 条/);
+  assert.ok(finished.page.textContent.includes(attack));
+  click(action(finished.page, 'adopt-inference')[0]);
+  await until(() => finished.events.length);
+  assert.deepEqual(finished.writes()[0].body.revision, 'b'.repeat(64));
+  const failed = await open(t, { state: { ruleInferences: [{ ...running, status: 'failed', errorCode: 'MODEL_TIMEOUT' }] } });
+  assert.match(failed.page.textContent, /模型响应超时 MODEL_TIMEOUT/);
+  assert.doesNotMatch(finished.page.textContent + failed.page.textContent, /false/);
+});
+
+test('a failing section leaves the others on the tab', async t => {
+  const session = await launch(t, { subject: 'editor-east', base: '/v1/contexts/replenishment/', respond: call => call.path === 'semantic'
+    ? [200, { version: 0, draft: null, review: null, approved: null }] : null });
+  const nodes = await qualityTab({ id: 'replenishment', grants: [{ role: 'editor' }] }, session.actions, { sections: [
+    async () => { throw Object.assign(new Error('TOOL_UNAVAILABLE'), { code: 'TOOL_UNAVAILABLE' }); },
+    async ({ data }) => ['版本 ' + data.version]] });
+  assert.equal(nodes.length, 2);
+  assert.equal(nodes[1], '版本 0');
+});
