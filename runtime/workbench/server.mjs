@@ -78,6 +78,16 @@ const messages = {
   SQL_TIMEOUT: [422, '查询超过时间限制，请缩小范围或先聚合。'],
   SQL_SCAN_LIMIT: [422, '查询超过扫描上限，请过滤分区或先聚合。'],
   SQL_FAILED: [422, 'Athena 执行该语句失败，请按 details 检查。'],
+  METRIC_NOT_FOUND: [422, '所选修订中没有该指标。'],
+  METRIC_DEFINITION_INVALID: [422, '指标定义无法编译为查询，请按 details 修改指标。'],
+  METRIC_MIXED_BASE: [422, '一次查询的多个指标须来自同一张基表，且各自的必带过滤条件可以合并。'],
+  METRIC_DIMENSION_NOT_ALLOWED: [422, '该维度不在指标允许的维度中。'],
+  METRIC_DIMENSION_UNREACHABLE: [422, '没有已声明的关系能从指标的基表到达该维度。'],
+  METRIC_AMBIGUOUS_JOIN: [422, '从指标的基表到该维度有多条关系路径，无法确定按哪条关联。'],
+  METRIC_FAN_OUT: [422, '该维度须沿一对多方向关联，会重复计数，已拒绝。'],
+  METRIC_FAN_OUT_DETECTED: [422, '关联后基表记录出现重复，结果会重复计数，已拒绝。请检查关系的基数与关联列。'],
+  METRIC_GRAIN_NOT_ALLOWED: [422, '该时间粒度不适用于此维度或指标。'],
+  METRIC_FILTER_INVALID: [422, '过滤条件或时间范围与列的类型不符。'],
   ACCESS_AMBIGUOUS: [403, '当前身份属于多个对该 Context 有权限的访问组，请联系管理员。'],
   ACCESS_UNAVAILABLE: [503, '暂时无法取得当前身份的数据角色，请稍后重试。'],
   BODY_TOO_LARGE: [413, '请求内容超过大小限制。'],
@@ -98,7 +108,7 @@ const messages = {
   INTERNAL_ERROR: [500, '请求未能完成。']
 };
 const detailCodes = ['SEMANTIC_MODEL_INVALID', 'ONTOLOGY_INVALID', 'ONTOLOGY_OPS_INVALID', 'ONTOLOGY_FORMAT_UNSUPPORTED', 'ACCESS_SYNC_FAILED', 'SOURCE_ACCESS_REQUIRED', 'ADMIN_INPUT_INVALID',
-  'ACCESS_AMBIGUOUS', ...Object.keys(messages).filter(code => code.startsWith('SQL_'))];
+  'ACCESS_AMBIGUOUS', ...Object.keys(messages).filter(code => code.startsWith('SQL_') || code.startsWith('METRIC_'))];
 // The T4-T8 replenishment pipeline. A lightweight deployment hides these modules and their routes.
 const legacyModules = ['sources', 'ontologies', 'metrics', 'validation', 'releases', 'preview'];
 

@@ -80,9 +80,9 @@ export function elementTrial(kind, item, trials, actions) {
   const output = el('div', { 'aria-live': 'polite' }, ...[latest && !matches && el('p', { class: 'semantic-pending' }, '此项在最近一次试算后已修改。'),
     latest && trialView(latest)].filter(Boolean));
   if (!trials.run) return latest ? el('details', { class: 'expandable' }, el('summary', {}, '最近一次试算'), output) : null;
-  // Trials read the metric's own table, so dimensions on joined tables are not offered.
-  const dimensions = (kind === 'metric' ? (item.dimensions ?? []).filter(name => !name.includes('.')) : []).map(name => ({ name,
-    input: el('input', { type: 'checkbox', name: 'trial-dimension', value: name, checked: true }) }));
+  // Dimensions on joined tables are offered unchecked: the default trial reads the metric's own table.
+  const dimensions = (kind === 'metric' ? item.dimensions ?? [] : []).map(name => ({ name,
+    input: el('input', { type: 'checkbox', name: 'trial-dimension', value: name, checked: !name.includes('.') }) }));
   return el('details', { class: 'expandable' }, el('summary', {}, '试算' + (latest ? '（最近一次' + (latest.status === 'failed' ? '失败' : '成功') + '）' : '')),
     dimensions.length > 0 && el('fieldset', { class: 'semantic-options' }, el('legend', {}, '分组维度'),
       dimensions.map(({ name, input }) => el('label', {}, input, name))),

@@ -7,7 +7,7 @@ import { loadRegistry } from '../release/registry.mjs';
 import { guardRevision } from './draft-guard.mjs';
 import { loadSemanticModel } from './model.mjs';
 import { configureSemantic } from './service.mjs';
-import { createTrials, metricSql } from './trial.mjs';
+import { createTrials } from './trial.mjs';
 
 const demo = () => structuredClone(loadSemanticModel(new URL('../../../fixtures/demo/replenishment/semantic-model.json', import.meta.url)));
 const domainId = 'replenishment';
@@ -43,8 +43,12 @@ function setup({ scopes = [{ id: 'plant', label: '工厂', column: 'plant_id' }]
         constraints: plants.length ? { plant_id: { values: plants, nullsAllowed: false, none: false } } : {} };
     });
     const check = checkPlan({ tables }, options);
-    return execute?.(sql, options) ?? { columns: [{ name: 'plant_id', type: 'varchar' }, { name: 'value', type: 'bigint' }],
-      rows: [{ plant_id: plants[0] ?? 'EAST', value: 40 }], truncated: false, queryExecutionId, bytesScanned: 10, executionMs: 5, check };
+    // A compiled metric returns its own columns; anything else a plant and a value.
+    const names = /AS "shortage_units"$/m.test(sql) ? [...sql.split('\n')[0].matchAll(/"(\w+)"(?=,|$)/g)].map(match => match[1]) : ['plant_id', 'value'];
+    const numeric = name => name === 'value' || name === 'shortage_units';
+    return execute?.(sql, options) ?? { columns: names.map(name => ({ name, type: numeric(name) ? 'bigint' : 'varchar' })),
+      rows: [Object.fromEntries(names.map(name => [name, numeric(name) ? 40 : plants[0] ?? 'EAST']))], truncated: false,
+      queryExecutionId, bytesScanned: 10, executionMs: 5, check };
   } };
   const trials = createTrials({ semantic, scopedSql: createScopedSql({ executor, dataAccess }), limitSql, now: () => new Date('2026-12-29T00:00:00.000Z') });
   let version = 0;
@@ -61,12 +65,12 @@ test('a metric trial groups by the chosen dimensions within the caller scope', a
   model.metrics[0].filters = ['available_units > 0 OR component_id IS NOT NULL'];
   const revision = await save(model);
   const result = await run({ revision, kind: 'metric', id: 'shortageUnits', dimensions: ['plant_id'] });
-  assert.equal(calls[0].sql, 'SELECT "plant_id", SUM(GREATEST(net_demand_7d_units - available_units, 0)) AS value\n'
+  assert.equal(calls[0].sql, 'SELECT "plant_id", (SUM(GREATEST(net_demand_7d_units - available_units, 0))) AS "shortage_units"\n'
     + 'FROM "sage_demo"."inventory_snapshot"\n'
-    + 'WHERE (available_units > 0 OR component_id IS NOT NULL) AND "plant_id" IN (\'EAST\')\nGROUP BY "plant_id"\nLIMIT 50');
+    + 'WHERE (available_units > 0 OR component_id IS NOT NULL) AND "plant_id" IN (\'EAST\')\nGROUP BY 1\nORDER BY 1\nLIMIT 50');
   assert.deepEqual([calls[0].options.maxRows, calls[0].options.grants, calls[0].options.database], [50, { plant: ['EAST'] }, 'sage_demo']);
   assert.deepEqual([result.status, result.rows, result.bytesScanned, result.queryExecutionId, result.dimensions, result.sql],
-    ['succeeded', [{ plant_id: 'EAST', value: 40 }], 10, queryExecutionId, ['plant_id'], calls[0].sql]);
+    ['succeeded', [{ plant_id: 'EAST', shortage_units: 40 }], 10, queryExecutionId, ['plant_id'], calls[0].sql]);
   // A trial does not change the draft or its version.
   const state = await semantic.handle({ action: 'semantic.state', domainId });
   assert.deepEqual([state.version, state.draft.revision, state.approved], [1, revision, null]);
@@ -74,7 +78,7 @@ test('a metric trial groups by the chosen dimensions within the caller scope', a
   assert.deepEqual([stored.id, stored.current, stored.rowCount, stored.by.subject], ['shortageUnits', ['draft'], 1, 'editor']);
 
   await run({ revision, kind: 'metric', id: 'shortageUnits', dimensions: [] });
-  assert.match(calls[1].sql, /^SELECT SUM\(.*\) AS value\nFROM .*\nWHERE .*\nLIMIT 50$/);
+  assert.match(calls[1].sql, /^SELECT \(SUM\(.*\)\) AS "shortage_units"\nFROM .*\nWHERE .*\nLIMIT 50$/);
   assert.equal((await list()).length, 1);
   // Another definition makes the stored trial outdated, another label does not.
   model.metrics[0].label = '缺口';
@@ -85,25 +89,25 @@ test('a metric trial groups by the chosen dimensions within the caller scope', a
   assert.deepEqual((await list())[0].current, []);
 });
 
-test('scope values are quoted, and a caller without values gets no statement', () => {
-  const source = demo().sources[0];
-  const metric = demo().metrics[0];
-  assert.match(metricSql(metric, source, { grants: { plant: ["O'X"] } }), /IN \('O''X'\)/);
-  assert.throws(() => metricSql(metric, source, { grants: {} }), { code: 'SQL_SCOPE_REQUIRED', table: stock, column: 'plant_id' });
-});
-
-test('structured metrics render their measure and typed filters; joined parts wait for the compiler', () => {
+test('metric trials compile joined dimensions and filters, and refuse repeated base rows', async () => {
+  const repeated = [];
+  const { calls, save, run, list } = setup({ execute: sql => repeated.shift()?.(sql) });
   const model = demo();
-  const source = model.sources[3];
-  const metric = { ...model.metrics.find(item => item.id === 'lowestQuotePrice'),
-    filters: [{ column: 'supplier_id', op: 'in', values: ["S'1", 'S2'] }, { column: 'unit_price_cny', op: '>', value: 0 }] };
-  assert.equal(metricSql(metric, source, { grants: { plant: ['EAST'] } }), [
-    'SELECT "plant_id", "component_id", "supplier_id", MIN("unit_price_cny") AS value',
-    'FROM "sage_demo"."supplier_quote"',
-    `WHERE ("supplier_id" IN ('S''1', 'S2')) AND ("unit_price_cny" > 0) AND "plant_id" IN ('EAST')`,
-    'GROUP BY "plant_id", "component_id", "supplier_id"', 'LIMIT 50'].join('\n'));
-  metric.filters.push({ column: 'SupplierQualification.valid_to', op: '>=', value: '2026-01-01' });
-  assert.throws(() => metricSql(metric, source, { grants: { plant: ['EAST'] } }), { code: 'NOT_IMPLEMENTED' });
+  model.metrics.find(item => item.id === 'lowestQuotePrice').filters = [{ column: 'SupplierQualification.valid_to', op: '>=', value: '2026-01-01' }];
+  const revision = await save(model);
+  const trial = { revision, kind: 'metric', id: 'lowestQuotePrice', dimensions: ['SupplierQualification.supplier_name'] };
+  const result = (rows, keys, joinRows) => () => ({ columns: ['supplier_name', 'lowest_quote_price', 'sage_rows', 'sage_keys', 'sage_join_rows']
+    .map(name => ({ name, type: 'varchar' })), rows: [{ supplier_name: 'S', lowest_quote_price: 9.5, sage_rows: rows, sage_keys: keys, sage_join_rows: joinRows }],
+    truncated: false, queryExecutionId, bytesScanned: 1 });
+  repeated.push(result(2, 2, 1), result(3, 2, 2));
+  const ok = await run(trial);
+  assert.match(calls[0].sql, /LEFT JOIN \(SELECT .* FROM "sage_demo"\."supplier_qualification" WHERE "plant_id" IN \('EAST'\)\) "sage_j1" ON /);
+  assert.match(calls[0].sql, /WHERE \("sage_j1_valid_to" >= DATE '2026-01-01'\) AND "plant_id" IN \('EAST'\)/);
+  assert.deepEqual([ok.columns.map(({ name }) => name), ok.rows], [['supplier_name', 'lowest_quote_price'], [{ supplier_name: 'S', lowest_quote_price: 9.5 }]]);
+  await assert.rejects(run(trial), { code: 'METRIC_FAN_OUT_DETECTED' });
+  const [failed] = await list();
+  assert.deepEqual([failed.status, failed.errorCode], ['failed', 'METRIC_FAN_OUT_DETECTED']);
+  await assert.rejects(run({ ...trial, dimensions: [] }, []), { code: 'SQL_SCOPE_REQUIRED', table: 'sage_demo.supplier_quote', column: 'plant_id' });
 });
 
 test('verified queries and ad-hoc SQL run under the caller scope, and only elements keep their result', async () => {
@@ -126,14 +130,14 @@ test('verified queries and ad-hoc SQL run under the caller scope, and only eleme
 });
 
 test('results are capped, stored in short form and hidden from viewers without the scope', async () => {
-  const wide = { columns: [{ name: 'note', type: 'varchar' }], rows: Array.from({ length: 60 }, () => ({ note: 'x'.repeat(500) })), truncated: false,
+  const wide = { columns: [{ name: 'shortage_units', type: 'varchar' }], rows: Array.from({ length: 60 }, () => ({ shortage_units: 'x'.repeat(500) })), truncated: false,
     queryExecutionId, bytesScanned: 1, check: { tables: [stock], scopes: { [stock]: { plant: ['EAST'] } } } };
   const { save, run, list } = setup({ execute: () => wide });
   const revision = await save(demo());
-  const result = await run({ revision, kind: 'metric', id: 'shortageUnits' });
+  const result = await run({ revision, kind: 'metric', id: 'shortageUnits', dimensions: [] });
   assert.deepEqual([result.rows.length, result.truncated], [50, true]);
   const [stored] = await list();
-  assert.deepEqual([stored.rows.length, stored.rowCount, stored.rows[0].note.length], [10, 50, 201]);
+  assert.deepEqual([stored.rows.length, stored.rowCount, stored.rows[0].shortage_units.length], [10, 50, 201]);
   const [other] = await list([grant('reviewer', 'SOUTH')]);
   assert.deepEqual([other.rowsHidden, 'rows' in other, other.queryExecutionId], [true, false, queryExecutionId]);
 });

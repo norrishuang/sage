@@ -55,7 +55,7 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 
 审核前可用两种方式核对口径，两者都需要该 Context 的 `ontologies.write` 权限，都不改变生效修订：
 
-- **试算**：`POST /v1/contexts/:id/semantic/trial`，请求体为 `{ revision, kind, id?, sql?, dimensions? }`。`kind` 为 `metric`、`verifiedQuery` 或 `sql`。前两种用 `id` 指定修订中的指标或查询，`dimensions` 可从指标已声明的维度中选取，省略时使用全部维度。试算只读取指标自身的表：经关系到达的维度（`概念.列`）不参与试算，过滤条件引用此类列的指标返回 `NOT_IMPLEMENTED`。语句经过与 `execute_sql` 相同的检查和身份执行，计入同一 SQL 频率限制，最多返回 50 行，并返回扫描量与 Athena 执行 ID。失败时返回 `SQL_*` 错误，`details` 为 `{ field, message }` 列表。
+- **试算**：`POST /v1/contexts/:id/semantic/trial`，请求体为 `{ revision, kind, id?, sql?, dimensions? }`。`kind` 为 `metric`、`verifiedQuery` 或 `sql`。前两种用 `id` 指定修订中的指标或查询，`dimensions` 可从指标已声明的维度中选取。指标试算由确定性指标编译器（`semantic/metric-compiler.mjs`）生成语句：只按已声明的关系、沿多对一方向关联，经关系到达的维度（`概念.列`）须显式选取，省略 `dimensions` 时只按指标自身表上的维度分组；歧义路径、一对多方向和关联后出现重复计数分别返回 `METRIC_AMBIGUOUS_JOIN`、`METRIC_FAN_OUT` 和 `METRIC_FAN_OUT_DETECTED`。语句经过与 `execute_sql` 相同的检查和身份执行，计入同一 SQL 频率限制，最多返回 50 行，并返回扫描量与 Athena 执行 ID。失败时返回 `SQL_*` 或 `METRIC_*` 错误，`details` 为 `{ field, message }` 列表。
 - **草稿试问**：`POST /v1/ask` 同时传入 `contextId` 与 `"target": "draft"`。响应的 `view` 为 `draft`，`revision` 为回答所用的草稿修订，`restrictedTables` 列出未参与回答的表。
 
 每个指标和已验证查询保留最近一次试算，由 `GET /v1/contexts/:id/semantic/trials`（`ontologies.read`）返回，并显示在发布页。保存内容最多 10 行，仅在查看者的授权覆盖该次试算读取的全部维度取值时显示数据行。临时 SQL 的结果不保存。

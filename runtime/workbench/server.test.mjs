@@ -1825,7 +1825,10 @@ test('editors trial a draft and ask against it without touching the effective re
   const executor = { validate: async () => {}, async execute(sql, options) {
     executions.push({ sql, ...options });
     if (/broken/.test(sql)) throw Object.assign(new SageError('SQL_INVALID'), { detail: 'line 1: broken' });
-    return { columns: [{ name: 'units', type: 'bigint' }], rows: [{ units: 80 }], truncated: false, queryExecutionId, bytesScanned: 10, executionMs: 5,
+    // A compiled metric trial returns its dimension and metric columns.
+    const metricTrial = /AS "shortage_units"/.test(sql);
+    return { columns: metricTrial ? [{ name: 'plant_id', type: 'varchar' }, { name: 'shortage_units', type: 'bigint' }] : [{ name: 'units', type: 'bigint' }],
+      rows: [metricTrial ? { plant_id: 'EAST', shortage_units: 80 } : { units: 80 }], truncated: false, queryExecutionId, bytesScanned: 10, executionMs: 5,
       check: { tables: ['sage_demo.inventory_snapshot'], scopes: { 'sage_demo.inventory_snapshot': { plant: ['EAST'] } } } };
   } };
   const prompts = [];
@@ -1860,7 +1863,7 @@ test('editors trial a draft and ask against it without touching the effective re
   const trial = (body, subject = 'editor-east') => request(base + '/trial', { subject, body: { revision: draft, ...body } });
   const metric = await trial({ kind: 'metric', id: 'shortageUnits', dimensions: ['plant_id'] });
   assert.equal(metric.status, 200, JSON.stringify(metric.data));
-  assert.deepEqual([metric.data.contextId, metric.data.queryExecutionId, metric.data.bytesScanned, metric.data.rows], ['replenishment', queryExecutionId, 10, [{ units: 80 }]]);
+  assert.deepEqual([metric.data.contextId, metric.data.queryExecutionId, metric.data.bytesScanned, metric.data.rows], ['replenishment', queryExecutionId, 10, [{ plant_id: 'EAST', shortage_units: 80 }]]);
   assert.match(executions[0].sql, /"plant_id" IN \('EAST'\)/);
   assert.deepEqual([executions[0].maxRows, executions[0].grants], [50, { plant: ['EAST'] }]);
   const failed = await trial({ kind: 'sql', sql: 'SELECT broken' });
@@ -1871,7 +1874,7 @@ test('editors trial a draft and ask against it without touching the effective re
   error(await trial({ kind: 'sql', sql: 'x'.repeat(70_000) }), 413, 'BODY_TOO_LARGE');
   error(await request(base + '/trials', { subject: 'planner-east' }), 403, 'FORBIDDEN');
   const { trials } = (await request(base + '/trials', { subject: 'reviewer-east' })).data;
-  assert.deepEqual(trials.map(({ id, current, rows }) => [id, current, rows]), [['shortageUnits', ['draft', 'approved'], [{ units: 80 }]]]);
+  assert.deepEqual(trials.map(({ id, current, rows }) => [id, current, rows]), [['shortageUnits', ['draft', 'approved'], [{ plant_id: 'EAST', shortage_units: 80 }]]]);
   const recorded = traces.find(trace => trace.action === 'semantic.trial' && trace.status === 200);
   assert.deepEqual([recorded.semantic.revision, recorded.semantic.queryExecutionId, recorded.rateLimit ?? recorded.semantic.rateLimit.kind], [draft, queryExecutionId, 'sqlPerMinute']);
 
