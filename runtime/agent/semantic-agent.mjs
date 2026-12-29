@@ -1,5 +1,6 @@
 // Answers one question from the approved semantic model of a Context:
-// search_context -> SQL from the Workbench model relay -> execute_sql, with repair -> answer.
+// search_context -> a metric binding from the Workbench model relay -> query_metric, or when no metric answers the
+// question, SQL from the relay -> execute_sql, with repair -> answer.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { clientFetch, endpoint, verify } from './context-agent.mjs';
@@ -220,6 +221,36 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
       return error ? { error } : { result: value };
     }
 
+    // Returns { result, binding, model, answerWithModel } when a defined metric answers the question, { error } for errors
+    // that end the turn, or { fallback } with the reason to write SQL instead. Only the Workbench checks a binding.
+    async function queryMetric() {
+      const bound = await relay('bind', { contextId, question, focus, revision, ...(previous ? { previous } : {}) }, 20_000)
+        .catch(() => ({ failed: true }));
+      // A Workbench without the bind action answers 404, like one without a model.
+      if (!bound) return {};
+      if (bound.rateLimited || bound.failed) return { fallback: bound.rateLimited ? 'RATE_LIMITED' : 'BIND_UNAVAILABLE' };
+      const { binding } = bound;
+      // The relay audit record keeps the exact reason a binding was refused.
+      if (!isObject(binding) || !Array.isArray(binding.metrics) || !binding.metrics.length) {
+        return { fallback: ['none', 'no_metric'].includes(bound.reason) ? 'NO_BINDING' : 'BINDING_REJECTED' };
+      }
+      attempts++;
+      const response = await client.callTool({ name: 'query_metric', arguments: { contextId, revision, ...binding,
+        ...(Object.keys(focus).length ? { scopeValues: focus } : {}), ...revisionOf } }, undefined, { timeout: within(45_000) });
+      const value = response.structuredContent;
+      if (response.isError) {
+        const code = value?.error?.code;
+        verify(code !== 'RELEASE_STALE', 'MCP_RELEASE');
+        return accessErrors.includes(code) ? { error: value.error }
+          : { fallback: /^(?:METRIC|SQL)_[A-Z_]{1,40}$/.test(code) ? code : 'MCP_QUERY' };
+      }
+      verify(value?.contextId === contextId && value.revision === revision && Array.isArray(value.columns) && Array.isArray(value.rows)
+        && isObject(value.check) && Array.isArray(value.check.tables) && typeof value.sql === 'string' && Array.isArray(value.metrics)
+        && /^[a-f0-9-]{36}$/.test(value.queryExecutionId), 'MCP_QUERY');
+      if (outsideFocus(value.check, focus)) return { fallback: 'SQL_SCOPE_REQUIRED' };
+      return { result: value, binding, model: bound.model, answerWithModel: bound.answerWithModel === true };
+    }
+
     const previousAttempts = [];
     let sqlProvider = useModel ? 'deepseek' : 'verified-query';
     let attempts = 0;
@@ -230,8 +261,33 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     let result;
     let errorCode;
     let explanation;
+    let metricQuery;
+    let metricFallback;
+    let ended = false;
 
-    while (!result && attempts < maxAttempts) {
+    if (useModel && context.metrics?.length) {
+      const outcome = await queryMetric();
+      if (outcome.result) {
+        sqlProvider = 'metric';
+        ({ result, model, answerWithModel } = outcome);
+        ({ sql } = result);
+        const { metrics, groupBy, filters, timeRange } = outcome.binding;
+        metricQuery = { metrics, ...(groupBy ? { groupBy } : {}), ...(filters ? { filters } : {}), ...(timeRange ? { timeRange } : {}) };
+      } else if (outcome.error) {
+        sqlProvider = 'metric';
+        errorCode = outcome.error.code;
+        ended = true;
+      } else {
+        metricFallback = outcome.fallback;
+        // SQL generation needs the time a repair would.
+        if (attempts && deadline - now() < retryReserveMs) {
+          errorCode = metricFallback;
+          ended = true;
+        }
+      }
+    }
+
+    while (!result && !ended && attempts < maxAttempts) {
       if (sqlProvider === 'deepseek') {
         const generated = await relay('sql', { contextId, question, focus, revision, previousAttempts,
           ...(previous ? { previous } : {}) }, 32_000);
@@ -278,11 +334,13 @@ export async function runSemanticAgent(payload, authorization, { url = endpoint,
     const evidence = {
       tables,
       sections: context.sections ?? [],
-      metrics: (context.metrics ?? []).filter(({ source }) => tables.includes(source))
-        .map(({ id, label, unit }) => ({ id, label, ...(unit ? { unit } : {}) })),
+      metrics: metricQuery ? result.metrics.map(({ id, label, unit }) => ({ id, label, ...(unit ? { unit } : {}) }))
+        : (context.metrics ?? []).filter(({ source }) => tables.includes(source))
+          .map(({ id, label, unit }) => ({ id, label, ...(unit ? { unit } : {}) })),
+      ...(metricQuery ? { metricQuery } : {}),
       ...(verifiedQuery ? { verifiedQuery: { id: verifiedQuery.id, question: verifiedQuery.question } } : {})
     };
-    const turn = { protocol: 'mcp', revision, sqlProvider, attempts };
+    const turn = { protocol: 'mcp', revision, sqlProvider, attempts, ...(metricFallback ? { metricFallback } : {}) };
     if (!result) return failedTurn(turn, { errorCode, explanation, sql, model, evidence });
 
     const { columns, queryExecutionId } = result;

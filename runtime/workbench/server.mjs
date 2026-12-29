@@ -323,6 +323,17 @@ function resultMatchesManifest(result, manifest) {
 // Tool errors about the caller's access. They end a semantic turn with an explanation instead of a 503.
 const accessErrors = ['ACCESS_AMBIGUOUS', 'ACCESS_UNAVAILABLE', 'FORBIDDEN', 'RATE_LIMITED'];
 
+// The query_metric request of a turn answered by a metric, with only the documented fields, or null.
+function metricQueryEvidence(query) {
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const { metrics, groupBy, filters, timeRange } = isObject(query) ? query : {};
+  if (!Array.isArray(metrics) || !metrics.length || metrics.length > 16 || !metrics.every(id => typeof id === 'string' && id.length <= 64)
+    || (groupBy !== undefined && (!Array.isArray(groupBy) || groupBy.length > 16))
+    || (filters !== undefined && (!Array.isArray(filters) || filters.length > 32))
+    || (timeRange !== undefined && !isObject(timeRange)) || JSON.stringify(query).length > 8000) return null;
+  return { metrics, ...(groupBy ? { groupBy } : {}), ...(filters ? { filters } : {}), ...(timeRange ? { timeRange } : {}) };
+}
+
 // Checks an AgentCore semantic turn against the approved revision and returns only the documented fields.
 function semanticResult({ context, result }, revision, useModel) {
   const failed = result?.status === 'failed';
@@ -333,17 +344,19 @@ function semanticResult({ context, result }, revision, useModel) {
   if (context?.protocol !== 'mcp' || (!refused && (context.revision !== revision || result?.revision !== revision))
     || !['answered', 'no_records', 'failed'].includes(result.status)
     || !text(result.answer, 32_000) || !result.answer.trim()
-    || !(context.sqlProvider === 'verified-query' || (useModel && context.sqlProvider === 'deepseek'))
+    || !(context.sqlProvider === 'verified-query' || (useModel && ['deepseek', 'metric'].includes(context.sqlProvider)))
     || !Number.isInteger(context.attempts) || context.attempts < (failed ? 0 : 1) || context.attempts > 3
     || (failed ? result.sql !== null && !text(result.sql, 20_000) : !text(result.sql, 20_000))
     || !(failed && result.queryExecutionId === null) && !/^[a-f0-9-]{36}$/.test(result.queryExecutionId)
     || !Array.isArray(result.columns) || !Array.isArray(result.rows) || result.rows.length > 50
     || typeof result.truncated !== 'boolean' || (result.model !== null && !text(result.model, 200))
-    || !['tables', 'sections', 'metrics'].every(key => Array.isArray(result.evidence?.[key]))) reject('TOOL_UNAVAILABLE');
+    || !['tables', 'sections', 'metrics'].every(key => Array.isArray(result.evidence?.[key]))
+    || !(result.evidence.metricQuery === undefined || metricQueryEvidence(result.evidence.metricQuery))) reject('TOOL_UNAVAILABLE');
   const { status, answer, sql, queryExecutionId, columns, rows, truncated, evidence, model } = result;
   return { status, answer, revision, sql, queryExecutionId, columns, rows, truncated, model,
     evidence: { tables: evidence.tables, sections: evidence.sections, metrics: evidence.metrics,
-      ...(evidence.verifiedQuery ? { verifiedQuery: evidence.verifiedQuery } : {}) } };
+      ...(evidence.verifiedQuery ? { verifiedQuery: evidence.verifiedQuery } : {}),
+      ...(evidence.metricQuery ? { metricQuery: metricQueryEvidence(evidence.metricQuery) } : {}) } };
 }
 
 function guardManifest(manifest, domainId, plants, missingCode) {
@@ -496,14 +509,14 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
       const { issuer, subject, grants, accessGroups } = auth.identity;
       trace.actor = { issuer, subject };
       if (url.search && !(req.method === 'GET' && diffPath.test(pathname))) reject('BAD_REQUEST');
-      const semanticRelayAction = /^\/internal\/model\/semantic-(sql|answer)$/.exec(pathname)?.[1];
+      const semanticRelayAction = /^\/internal\/model\/semantic-(sql|answer|bind)$/.exec(pathname)?.[1];
       if (mcpOrigin && semanticRelayAction) {
         trace.action = 'model.semantic-' + semanticRelayAction;
         if (!grants.some(grant => permits(grant, 'ask'))) reject('FORBIDDEN');
         if (req.method !== 'POST' || !semanticRelay) reject('NOT_FOUND');
         // Relay calls come only from AgentCore within a /v1/ask turn, which is already counted.
-        const input = await readQuestion(req, ['contextId', 'question', 'revision', 'target', ...(semanticRelayAction === 'sql'
-          ? ['focus', 'previous', 'previousAttempts'] : ['columns', 'rows', 'sql', 'truncated'])], 160 * 1024);
+        const input = await readQuestion(req, ['contextId', 'question', 'revision', 'target', ...({
+          sql: ['focus', 'previous', 'previousAttempts'], bind: ['focus', 'previous'] }[semanticRelayAction] ?? ['columns', 'rows', 'sql', 'truncated'])], 160 * 1024);
         const { contextId: domainId, revision } = input;
         if (typeof domainId !== 'string' || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) reject('BAD_REQUEST');
         if (![undefined, 'approved', 'draft'].includes(input.target)) reject('BAD_REQUEST');
@@ -920,10 +933,12 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
       } catch {
         reject('TOOL_UNAVAILABLE');
       }
-      const { sqlProvider, attempts, errorCode } = response.context;
+      const { sqlProvider, attempts, errorCode, metricFallback } = response.context;
       trace.agent = { backend: 'agentcore', invocationRequestId: response.invocationRequestId, protocol: 'mcp', revision,
         sqlProvider, attempts, queryExecutionId: result.queryExecutionId,
-        ...(/^SQL_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}) };
+        ...(/^(?:SQL|METRIC)_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}),
+        // Why a turn that tried a metric query went on to model SQL.
+        ...(typeof metricFallback === 'string' && /^[A-Z_]{1,40}$/.test(metricFallback) ? { metricFallback } : {}) };
       trace.resolution = result.status;
       return { body: { ...result, mode: 'semantic', contextId: domain.id, plant,
         ...(draft ? { draftUpdatedAt: draft.updatedAt, restrictedTables: draft.blocked } : { approvedAt }),

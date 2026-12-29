@@ -4,12 +4,31 @@ import { z } from 'zod';
 import { SageError } from '../errors.mjs';
 import { permitted } from '../authz/identity.mjs';
 import { allowedTables, askValues, createScopedSql, scopeGrants } from './scoped-sql.mjs';
+import { readMetricResult } from '../semantic/metric-compiler.mjs';
+import { filterOperators, timeGrains } from '../semantic/metric-definition.mjs';
+import { compileForCaller, metricCatalog } from '../semantic/metric-query.mjs';
 
 const contextId = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
 const revision = z.string().regex(/^[a-f0-9]{64}$/);
 const target = z.enum(['approved', 'draft']).optional()
   .describe('The model revision to use. Default: approved. draft is limited to editors of the Context, for checks before a review.');
 const readOnly = { readOnlyHint: true, openWorldHint: false };
+const reference = z.string().regex(/^(?:[A-Z][A-Za-z0-9]{0,63}\.)?[a-z_][a-z0-9_]{0,127}$/);
+const literal = z.union([z.string().max(1000), z.number().finite()]);
+// Mirrors the request of semantic/metric-compiler.mjs, which checks it again.
+const metricRequest = {
+  metrics: z.array(z.string().min(1).max(64)).min(1).max(16).describe('Metric ids from search_context.'),
+  groupBy: z.array(z.union([reference, z.object({ dimension: reference, grain: z.enum(timeGrains).optional() }).strict()])).max(16).optional()
+    .describe('Dimensions of every listed metric; a grain applies to the time dimension only.'),
+  filters: z.array(z.object({ dimension: reference, op: z.enum(filterOperators), value: literal.optional(),
+    values: z.array(literal).max(100).optional() }).strict()).max(32).optional(),
+  timeRange: z.object({ from: z.string().max(40).optional(), to: z.string().max(40).optional() }).strict().optional()
+    .describe('On the time dimension of the metrics: from inclusive, to exclusive.'),
+  limit: z.number().int().min(1).max(1000).optional().describe('Default 100.'),
+  scopeValues: z.record(z.string(), z.array(z.string().max(200)).min(1).max(100)).optional()
+    .describe('Narrow a row scope to some of the allowed scope values. Never widens them.'),
+  dry: z.boolean().optional().describe('Compile only: return the SQL without running it.')
+};
 
 // Codes an agent can act on. Everything else becomes TOOL_UNAVAILABLE without detail.
 const agentErrors = {
@@ -28,7 +47,18 @@ const agentErrors = {
   SQL_FAILED: 'Athena could not run the statement. Fix it using detail.',
   ACCESS_AMBIGUOUS: 'More than one access group of this identity covers the Context. An administrator must leave one.',
   ACCESS_UNAVAILABLE: 'The data role of this identity is unavailable. Retry later.',
-  RATE_LIMITED: 'This identity sent too many queries. Retry after retryAfter seconds.'
+  RATE_LIMITED: 'This identity sent too many queries. Retry after retryAfter seconds.',
+  BAD_REQUEST: 'The metric request is malformed. Fix the field named in detail.',
+  METRIC_NOT_FOUND: 'The metric is not in this revision. Use a metric id from search_context.',
+  METRIC_DEFINITION_INVALID: 'The metric definition cannot be compiled. Write SQL with execute_sql instead.',
+  METRIC_MIXED_BASE: 'The metrics do not share one base table or their filters conflict. Query them one at a time.',
+  METRIC_DIMENSION_NOT_ALLOWED: 'The dimension is not allowed for every listed metric. Use the dimensions search_context lists.',
+  METRIC_DIMENSION_UNREACHABLE: 'No declared relationship reaches the dimension from the metric. Use the dimensions search_context lists.',
+  METRIC_AMBIGUOUS_JOIN: 'More than one relationship path reaches the dimension. Choose another dimension or write SQL.',
+  METRIC_FAN_OUT: 'The dimension needs a one-to-many join that would count rows twice. Choose another dimension or write SQL.',
+  METRIC_FAN_OUT_DETECTED: 'The joined result repeated base rows, so the metric would be counted twice. Group by fewer joined dimensions or write SQL.',
+  METRIC_GRAIN_NOT_ALLOWED: 'The time grain does not apply. Use a grain from the metric timeGrains on its time dimension.',
+  METRIC_FILTER_INVALID: 'A filter or time range does not fit the column type. Fix it using detail.'
 };
 const errorFields = ['reason', 'detail', 'tables', 'table', 'column', 'allowed', 'groups', 'retryAfter'];
 
@@ -129,7 +159,14 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
       return { contextId: domain, revision: current.revision, approvedAt: current.approvedAt,
         ...(target === 'draft' ? { target } : {}), sqlDialect: 'Amazon Athena engine version 3 (Trino SQL)',
         allowedScopeValues: scopeGrants(current.model, values), context: summary, ...context,
+        // How query_metric can group and filter each offered metric, including dimensions reached through relationships.
+        metrics: (context.metrics ?? []).map(metric => {
+          const [query] = metricCatalog(current.model, [metric.id]);
+          return query ? { ...metric, query: { dimensions: query.dimensions,
+            ...query.timeDimension ? { timeDimension: query.timeDimension, timeGrains: query.timeGrains } : {} } } : metric;
+        }),
         rules: [
+          ...(context.metrics?.length ? ['When a listed metric answers the question, call query_metric with its id, dimensions and filters instead of writing SQL.'] : []),
           'Send one SELECT statement. Qualify tables as "database"."table".',
           ...(current.model.scopes?.length ? ['Every table with a row scope column must be filtered to allowed scope values, for example WHERE plant_id IN (\'EAST\').'] : []),
           'Results are capped at 1000 rows. Aggregate in SQL instead of returning raw rows.',
@@ -169,6 +206,43 @@ export function createSemanticTools({ semantic, retrieval, executor, catalog, da
       Object.assign(event, { queryExecutionId: result.queryExecutionId, bytesScanned: result.bytesScanned,
         rows: result.rows.length, tables: result.check?.tables });
       return { contextId: domain, revision: current.revision, ...result, ...(access ? { dataAccess: access } : {}) };
+    }));
+
+    server.registerTool('query_metric', {
+      description: 'Compute metrics of the approved semantic model deterministically: the server compiles the metrics, '
+        + 'group-by dimensions, filters and time range into one Athena statement along declared relationships, adds the '
+        + 'row scope filters, checks it with Athena EXPLAIN and runs it like execute_sql. Prefer this to writing SQL when a '
+        + 'metric from search_context answers the question. dry returns the compiled SQL without running it.',
+      inputSchema: { contextId, ...metricRequest, revision: revision.optional(), target }, annotations: readOnly
+    }, wrap('mcp.query_metric', requestId, async ({ contextId: domain, revision: expected, target, scopeValues: narrow, dry, ...request }, event) => {
+      if (target === 'draft') event.target = target;
+      Object.assign(event, { metrics: request.metrics, ...(dry ? { dry } : {}) });
+      if (!executor && !dry) throw new SageError('TOOL_UNAVAILABLE');
+      // Compiling reads nothing, so only a run counts against the SQL rate limit.
+      if (!dry) await limitSql(identity, event);
+      const current = await open({ domain, target, grants, expected, known, values: () => scoped.access(identity, grants, domain, groups).values });
+      event.revision = current.revision;
+      const caller = scoped.access(identity, grants, domain, groups);
+      const { access } = caller;
+      if (access) event.dataAccess = access;
+      let compiled;
+      try {
+        compiled = compileForCaller(current.model, request, { values: caller.values, narrow });
+      } catch (error) {
+        // A joined table that the draft guard left out looks unreachable to the compiler.
+        if (error.code === 'METRIC_DIMENSION_UNREACHABLE' && current.blocked?.length) {
+          throw Object.assign(new SageError('SQL_TABLE_FORBIDDEN'), { tables: current.blocked });
+        }
+        throw error;
+      }
+      const head = { contextId: domain, revision: current.revision, ...(target === 'draft' ? { target } : {}),
+        metrics: compiled.metrics, sql: compiled.sql, parameters: compiled.parameters, warnings: compiled.warnings };
+      if (dry) return { ...head, dry: true, columns: compiled.columns.filter(({ kind }) => kind !== 'check') };
+      const executed = await scoped.execute(compiled.sql, { model: current.model, identity, caller });
+      Object.assign(event, { queryExecutionId: executed.queryExecutionId, bytesScanned: executed.bytesScanned, tables: executed.check?.tables });
+      const result = readMetricResult(compiled, executed);
+      event.rows = result.rows.length;
+      return { ...head, ...result, ...(access ? { dataAccess: access } : {}) };
     }));
   }
 

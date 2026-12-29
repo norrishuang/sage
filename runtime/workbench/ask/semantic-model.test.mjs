@@ -124,3 +124,61 @@ test('result rows reach the model only when the deployment allows it', async () 
     await assert.rejects(open.answer({ ...input, ...invalid }), { code: 'BAD_REQUEST' });
   }
 });
+
+// Binding runs against a real model, so every metric, dimension and value is checked the way query_metric checks it.
+const demoModel = JSON.parse((await import('node:fs')).readFileSync(new URL('../../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
+const retrieval = await import('../context/retrieval.mjs');
+const bindRelay = (...replies) => {
+  const chat = chatWith(...replies);
+  return { chat, relay: createSemanticRelay({ chat, retrieval,
+    semantic: { approved: async id => id === 'replenishment' ? { revision, model: demoModel } : null } }) };
+};
+const bindRequest = { domainId: 'replenishment', question: '各工厂缺口件数是多少', revision, focus: { plant: ['EAST'] }, allowed: ['EAST', 'SOUTH'] };
+
+test('a metric binding is accepted only when it compiles from values the model and the caller know', async () => {
+  demoModel.sources.find(({ id }) => id === 'supplier-qualification').columns.find(({ name }) => name === 'supplier_name').sampleValues = ['供应商甲'];
+  const { chat, relay } = bindRelay({ metrics: ['shortageUnits'], groupBy: ['plant_id'] });
+  const record = {};
+  const bound = await relay.bind(bindRequest, record);
+  assert.deepEqual(bound.binding, { metrics: ['shortageUnits'], groupBy: [{ dimension: 'plant_id' }] });
+  assert.deepEqual([bound.provider, bound.revision, record.binding, record.metrics], ['deepseek', revision, 'bound', ['shortageUnits']]);
+  const sent = JSON.parse(chat.calls[0].user);
+  assert.deepEqual(sent.requiredScopeValues, { plant: ['EAST'] });
+  assert.ok(sent.metrics.some(metric => metric.id === 'shortageUnits' && metric.dimensions.some(({ dimension }) => dimension === 'plant_id')));
+  assert.match(chat.calls[0].system, /\{"none": true\}/);
+
+  const cases = [
+    [{ metrics: ['inventedMetric'] }, 'metric'],
+    [{ metrics: ['shortageUnits'], groupBy: ['supplier_id'] }, 'dimension'],
+    [{ metrics: ['shortageUnits'], groupBy: ['Invented.name'] }, 'dimension'],
+    [{ metrics: ['shortageUnits'], filters: [{ dimension: 'plant_id', op: '=', value: 'SOUTH' }] }, 'value'],
+    [{ metrics: ['shortageUnits'], filters: [{ dimension: 'plant_id', op: '=', value: 'NORTH' }] }, 'value'],
+    [{ metrics: ['lowestQuotePrice'], filters: [{ dimension: 'SupplierQualification.supplier_name', op: '=', value: '供应商乙' }] }, 'value'],
+    [{ metrics: ['shortageUnits'], groupBy: [{ dimension: 'snapshot_at_utc', grain: 'year' }] }, 'METRIC_GRAIN_NOT_ALLOWED'],
+    [{ metrics: ['shortageUnits'], timeRange: { from: 'yesterday' } }, 'METRIC_FILTER_INVALID'],
+    [{ metrics: 'shortageUnits' }, 'shape'],
+    [{ none: true }, 'none']
+  ];
+  for (const [reply, reason] of cases) {
+    const { relay: other } = bindRelay(reply);
+    const result = await other.bind(bindRequest);
+    assert.deepEqual([result.binding, result.reason], [null, reason], JSON.stringify(reply));
+  }
+  const { relay: named } = bindRelay({ metrics: ['lowestQuotePrice'], groupBy: ['component_id'],
+    filters: [{ dimension: 'SupplierQualification.supplier_name', op: '=', value: '供应商甲' }] });
+  assert.equal((await named.bind(bindRequest)).binding.filters[0].value, '供应商甲');
+  // The focus narrows and cannot widen the caller's values.
+  await assert.rejects(relay.bind({ ...bindRequest, focus: { plant: ['NORTH'] } }), { code: 'FORBIDDEN' });
+  await assert.rejects(relay.bind({ ...bindRequest, revision: 'c'.repeat(64) }), { code: 'RELEASE_STALE' });
+});
+
+test('a question without offered metrics is not sent to the model, and a failed model call is one public code', async () => {
+  const { chat } = bindRelay();
+  const noMetric = createSemanticRelay({ chat, retrieval: { buildIndex: model => model, searchContext: () => ({ ...structuredClone(context), metrics: [] }) },
+    semantic: { approved: async () => ({ revision, model: demoModel }) } });
+  assert.deepEqual([(await noMetric.bind(bindRequest)).reason, chat.calls.length], ['no_metric', 0]);
+  const failing = bindRelay(new Error('down'));
+  const record = {};
+  await assert.rejects(failing.relay.bind(bindRequest, record), { code: 'TOOL_UNAVAILABLE' });
+  assert.equal(record.reason, 'MODEL_UNAVAILABLE');
+});

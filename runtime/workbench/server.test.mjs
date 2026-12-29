@@ -1689,7 +1689,14 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   } };
   const prompts = [];
   const replies = [];
-  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+  // Metric bindings have a queue of their own. Without one the model finds no metric for the question.
+  const bindings = [];
+  const binds = [];
+  const chat = { model: 'deepseek-test', async completeJson({ system, user }) {
+    if (/bind it to one metric query/.test(system)) {
+      binds.push(user);
+      return { value: bindings.shift() ?? { none: true }, usage: { total_tokens: 1 }, model: 'deepseek-test' };
+    }
     prompts.push(user);
     return { value: replies.shift(), usage: { total_tokens: 1 }, model: 'deepseek-test' };
   } };
@@ -1732,7 +1739,8 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   assert.match(JSON.parse(prompts[1]).previousAttempts[0].error.detail, /column missing/);
   const turn = traces.find(trace => trace.requestId === data.requestId);
   assert.deepEqual(turn.agent, { backend: 'agentcore', invocationRequestId: 'agent-semantic', protocol: 'mcp', revision,
-    sqlProvider: 'deepseek', attempts: 2, queryExecutionId });
+    sqlProvider: 'deepseek', attempts: 2, queryExecutionId, metricFallback: 'NO_BINDING' });
+  assert.ok(binds.length && traces.some(trace => trace.action === 'model.semantic-bind' && trace.model.binding === 'none'));
   const relayed = traces.filter(trace => trace.action === 'model.semantic-sql');
   assert.deepEqual(relayed.map(trace => trace.model.outcome), ['accepted', 'accepted']);
   assert.equal(relayed[1].model.sqlSha256, createHash('sha256').update(statement).digest('hex'));
@@ -1744,6 +1752,24 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   assert.equal(fixed.data.context.sqlProvider, 'verified-query');
   assert.equal(fixed.data.sql, model.verifiedQueries[0].sql);
   assert.equal(prompts.length, 2);
+  // A question bound to a defined metric is compiled, not written by the model, and runs under the caller scope.
+  bindings.push({ metrics: ['shortageUnits'], groupBy: ['plant_id'] });
+  const deterministic = await ask('华东工厂缺口件数是多少？');
+  assert.equal(deterministic.status, 200, JSON.stringify(deterministic.data));
+  assert.deepEqual(deterministic.data.context, { protocol: 'mcp', revision, sqlProvider: 'metric', attempts: 1 });
+  assert.match(deterministic.data.sql, /SUM\(GREATEST\(net_demand_7d_units - available_units, 0\)\)[\s\S]*"plant_id" IN \('EAST'\)/);
+  assert.equal(executions.at(-1).sql, deterministic.data.sql);
+  assert.deepEqual(deterministic.data.evidence.metricQuery, { metrics: ['shortageUnits'], groupBy: [{ dimension: 'plant_id' }] });
+  assert.deepEqual(deterministic.data.evidence.metrics.map(({ id }) => id), ['shortageUnits']);
+  assert.equal(traces.find(trace => trace.requestId === deterministic.data.requestId).agent.sqlProvider, 'metric');
+  assert.equal(prompts.length, 2);
+  // A hallucinated dimension is rejected by the Workbench and the turn falls back to model SQL.
+  bindings.push({ metrics: ['shortageUnits'], groupBy: ['supplier_id'] });
+  replies.push({ sql: statement, explanation: '' });
+  const fallback = await ask('华东工厂缺口件数按供应商');
+  assert.deepEqual([fallback.data.context.sqlProvider, fallback.data.sql], ['deepseek', statement]);
+  assert.equal(traces.find(trace => trace.requestId === fallback.data.requestId).agent.metricFallback, 'BINDING_REJECTED');
+  prompts.length = 2;
   const quality = await ask(south, 'planner-south');
   assert.equal(quality.data.mode, 'fixture');
 
@@ -1832,7 +1858,8 @@ test('editors trial a draft and ask against it without touching the effective re
       check: { tables: ['sage_demo.inventory_snapshot'], scopes: { 'sage_demo.inventory_snapshot': { plant: ['EAST'] } } } };
   } };
   const prompts = [];
-  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+  const chat = { model: 'deepseek-test', async completeJson({ system, user }) {
+    if (/bind it to one metric query/.test(system)) return { value: { none: true }, usage: {}, model: 'deepseek-test' };
     prompts.push(JSON.parse(user));
     return { value: { sql: "SELECT 1 AS units WHERE 'EAST' = 'EAST'", explanation: '' }, usage: {}, model: 'deepseek-test' };
   } };
@@ -2022,7 +2049,8 @@ test('a lightweight deployment starts with the demo model, shared conversations 
         scopes: { 'sage_lite_demo.inventory_snapshot': { plant: [/'([A-Z]+)'/.exec(sql)[1]] } } } };
   } };
   const prompts = [];
-  const chat = { model: 'deepseek-test', async completeJson({ user }) {
+  const chat = { model: 'deepseek-test', async completeJson({ system, user }) {
+    if (/bind it to one metric query/.test(system)) return { value: { none: true }, usage: {}, model: 'deepseek-test' };
     prompts.push(JSON.parse(user));
     return { value: { sql: statement(prompts.at(-1).requiredScopeValues.plant[0]), explanation: '' }, usage: {}, model: 'deepseek-test' };
   } };

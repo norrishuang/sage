@@ -98,10 +98,19 @@ test('the Playground renders semantic results as text and keeps the legacy answe
   assert.match(failed.textContent, /已审核查询 · Athena/);
   assert.equal(failed.all('table').length + failed.all('pre').length, 0);
 
+  const metric = await ask('metric', { ...semantic, sql: 'SELECT compiled', evidence: { ...semantic.evidence,
+    metricQuery: { metrics: ['shortageUnits', 'shortComponentCount'], groupBy: [{ dimension: 'plant_id' }] } },
+    context: { ...semantic.context, sqlProvider: 'metric', attempts: 1 } });
+  for (const expected of ['确定性指标 · Athena', '查看编译 SQL', 'SELECT compiled', 'shortageUnits、shortComponentCount']) {
+    assert.ok(metric.textContent.includes(expected), expected);
+  }
+  assert.doesNotMatch(metric.textContent, /模型生成 SQL/);
+  assert.match(article.textContent, /模型生成 SQL · DeepSeek/);
+
   const legacy = await ask('three', { status: 'answered', answer: '缺口 40 件', releaseId: 'release-1', numbers: { shortage: 40 }, evidence: [] });
   assert.match(legacy.textContent, /已生效口径/);
   assert.match(legacy.textContent, /release-1/);
-  assert.equal(requests.filter(([path]) => path === '/v1/ask').length, 3);
+  assert.equal(requests.filter(([path]) => path === '/v1/ask').length, 4);
   // A planner may read metrics, but this deployment has no metrics backend.
   assert.equal(roots['#navigation'].textContent, 'ContextPlayground系统设置');
 });

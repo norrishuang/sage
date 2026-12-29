@@ -323,7 +323,9 @@ function semanticAnswerView(result, domains, open = false) {
   const draft = result.view === 'draft';
   const { columns, rows, evidence, context } = result;
   const name = domains.find(domain => domain.id === result.contextId)?.name ?? result.contextId;
-  const provider = context.sqlProvider === 'deepseek' ? 'DeepSeek' + (result.model ? ' · ' + result.model : '') : '已审核查询';
+  const metricQuery = context.sqlProvider === 'metric' ? evidence.metricQuery : undefined;
+  const provider = context.sqlProvider === 'metric' ? '确定性指标'
+    : context.sqlProvider === 'deepseek' ? '模型生成 SQL · DeepSeek' + (result.model ? ' · ' + result.model : '') : '已审核查询';
   const expandable = (title, ...nodes) => el('details', { class: 'expandable', open }, el('summary', {}, title), ...nodes);
   return el('article', { class: 'answer semantic-answer' },
     el('div', { class: 'answer-label' }, icon('spark'), semanticStatus[result.status], el('span', { class: 'badge' }, '语义模型'),
@@ -337,7 +339,7 @@ function semanticAnswerView(result, domains, open = false) {
         el('tbody', {}, rows.map(row => el('tr', {}, columns.map(column => el('td', {}, cellText(row[column.name])))))))),
     result.restrictedTables?.length > 0 && el('p', { class: 'muted' }, '以下草稿表因尚未确认行级权限或不在已挂载的数据源中，未参与回答：' + result.restrictedTables.join('、')),
     result.truncated && el('p', { class: 'muted' }, '结果较多，仅显示前 ' + rows.length + ' 行。'),
-    result.sql && expandable('查看 SQL', el('pre', { class: 'ontology-code' }, el('code', {}, result.sql))),
+    result.sql && expandable(metricQuery ? '查看编译 SQL' : '查看 SQL', el('pre', { class: 'ontology-code' }, el('code', {}, result.sql))),
     evidence.sections.length > 0 && expandable('相关 SOP 条款', el('ul', { class: 'answer-evidence' }, evidence.sections.map(section =>
       el('li', {}, el('h3', {}, [section.title, section.sectionId, section.sectionTitle].filter(Boolean).join(' · ')),
         section.summary && el('p', { class: 'citation-text' }, section.summary))))),
@@ -345,6 +347,7 @@ function semanticAnswerView(result, domains, open = false) {
       ['模型修订', el('code', { title: result.revision }, result.revision.slice(0, 12))],
       ['批准时间', timestamp(result.approvedAt)], ['草稿更新时间', timestamp(result.draftUpdatedAt)],
       ['Athena 执行 ID', result.queryExecutionId && el('code', {}, result.queryExecutionId)],
+      ['查询方式', provider], ['指标 ID', metricQuery?.metrics.join('、')],
       ['查询次数', context.attempts], ['数据表', evidence.tables.join('、')],
       ['相关指标', evidence.metrics.map(metric => metric.label + (metric.unit ? '（' + metric.unit + '）' : '')).join('、')],
       ['已审核查询', evidence.verifiedQuery?.question]]),
