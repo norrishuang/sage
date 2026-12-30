@@ -1,4 +1,4 @@
-# SAGE T5 宁夏部署与验收
+# SAGE T5 中国区部署与验收
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
@@ -6,24 +6,24 @@
 
 ## 隔离与身份
 
-- `SageT5VocBench` 复用宁夏 Fargate 集群和私有子网，固定已部署的 15.2.0 镜像摘要。服务通过私有 DNS、专用安全组和加密 EFS 提供持久化。EFS IAM 授权限定到专用挂载点，启用传输加密。单任务运行，替换时先停止旧任务。
+- `SageT5VocBench` 复用中国区 Fargate 集群和私有子网，固定已部署的 15.2.0 镜像摘要。服务通过私有 DNS、专用安全组和加密 EFS 提供持久化。EFS IAM 授权限定到专用挂载点，启用传输加密。单任务运行，替换时先停止旧任务。
 - `SageT5Credentials` 为编辑、审核、封存和引导管理员分别生成独立口令，并创建启用版本控制、阻止公开访问的制品桶。应用任务角色对前三项 Secret ARN 有读取权限，仅在制品桶 `t5/*` 允许读写。单次引导任务拥有引导 Secret 的读取权限。
 - CDK 只传递 Secret ARN。容器内启动器用独立的随机 SSRF token 在任务回环接口启动官方 Secrets Manager Agent，构造 `{{resolve:secretsmanager:...:SecretString:password}}` 并由官方 `asm-exec` 解析。应用与浏览器不直接访问 Agent，密码不写入镜像、任务元数据、日志或本机文件。[AWS Toolkit 技能](https://raw.githubusercontent.com/aws/agent-toolkit-for-aws/554ab0a7d67c5f12181c09873c1cf19afa3b270a/plugins/aws-core/skills/aws-secrets-manager/SKILL.md)
 - 浏览器经现有 SSM 启动器和隔离 SAGE OIDC 验收身份访问工作台。在工作台编辑页操作实时 Semantic Turkey 项目。引导管理员与实际审核身份分离。
 
 ## 部署顺序
 
-以下命令在仓库根目录执行。使用可从 Ningxia ECR 发布 amd64 容器的 Docker BuildKit。
+以下命令在仓库根目录执行。使用可从 China region ECR 发布 amd64 容器的 Docker BuildKit。
 
 ```bash
-bash scripts/t5-ningxia.sh credentials-diff --no-change-set
-bash scripts/t5-ningxia.sh credentials-deploy
-bash scripts/t5-ningxia.sh vocbench-diff --no-change-set
-bash scripts/t5-ningxia.sh vocbench-deploy
-bash scripts/t5-ningxia.sh vocbench-probe
-bash scripts/t5-ningxia.sh bootstrap-run new-instance
-bash scripts/t5-ningxia.sh domains-diff --no-change-set
-bash scripts/t5-ningxia.sh domains-deploy
+bash scripts/t5-china.sh credentials-diff --no-change-set
+bash scripts/t5-china.sh credentials-deploy
+bash scripts/t5-china.sh vocbench-diff --no-change-set
+bash scripts/t5-china.sh vocbench-deploy
+bash scripts/t5-china.sh vocbench-probe
+bash scripts/t5-china.sh bootstrap-run new-instance
+bash scripts/t5-china.sh domains-diff --no-change-set
+bash scripts/t5-china.sh domains-deploy
 ```
 
 确认匿名预检指向新建的 T5 私网服务，首次注册仅用 `new-instance`。已经注册管理员时用 `bootstrap-run reconcile` 完成幂等引导，或用 `open-only` 重新打开已配置项目。引导任务退出后自动结束。Domains 部署需要 backend、adapter、ui 三个待部署标记。
@@ -47,7 +47,7 @@ bash scripts/open-context.sh 41882
 
 2026-12-26 CST，`SageT5VocBench`、`SageT5Credentials` 和 `SageT5Bootstrap` 完成创建。隔离服务匿名访问页面与 `Users/getUser` 分别返回 200，列项目和列用户分别返回 401。AWS S3 返回制品桶版本控制为 `Enabled`。任务内官方 `asm-exec` 通过 SMA 成功解析，单次引导任务记录 `initialize → accounts → projects → identity-check → ready`，退出码 0。编辑者、审核者和封存身份分别通过了该隔离项目的访问检查。
 
-| 宁夏真实流程 | 云端请求 ID |
+| 中国区真实流程 | 云端请求 ID |
 | --- | --- |
 | 计划员、跨域访问和审核者写入均被拒绝 | `1b69ae95-b1e6-44e6-bfaf-93b77ebf9795`、`bb7edf06-fe98-4a25-9ef3-cad8e8604c2c`、`6ff35aca-cc1a-49d0-a227-4e54aa7c7455` |
 | 审核者看到首次 Turtle 待审差异，编辑者的批准尝试返回 403 | `9d682628-4a2d-47cf-b4b4-82b362b4e0fb`、`8e808eba-0a97-48e9-bab4-39817ba09793` |
@@ -76,6 +76,6 @@ node scripts/t5-browser.mjs --resume-export 9
 | 摘要反查及获批图浏览 | `8170366b-7ad3-4223-b460-8579e0747695`、`e8ac3a94-8641-4712-9518-e1ad67136d7d` |
 | 生效发布 | Domains 清单仍为 `replenishment-2026-12-26.1`，旧 Context 发布指针前后均为 `14bbf352-57ff-4693-96b3-72998613b45d` |
 
-浏览器通过摘要打开制品和映射归档，在历史看到原退回原因。导出的 OWL 含本次批准的类，退回类缺席。获批属性和关系可从工作区查询。可用 [scripts/t5-audit.mjs](../../scripts/t5-audit.mjs) 将验收 JSONL 里的请求 ID 与宁夏 CloudWatch 审计对应。
+浏览器通过摘要打开制品和映射归档，在历史看到原退回原因。导出的 OWL 含本次批准的类，退回类缺席。获批属性和关系可从工作区查询。可用 [scripts/t5-audit.mjs](../../scripts/t5-audit.mjs) 将验收 JSONL 里的请求 ID 与中国区 CloudWatch 审计对应。
 
 最终 VocBench 与 Domains 各保留一个私网任务，ECS 滚动部署均为 `COMPLETED`。Domains 健康检查为 `HEALTHY`，运行镜像摘要为 `sha256:306bb35c19c3fb832a732463ad6b766a13291c30a435149c92b70e04a56ad49d`。本轮引导任务已停止，验收标签和专用 SSM 转发已关闭，验收结束时 SSM 活动会话为 0。隔离工作区、项目、EFS、Secret 和 S3 制品留存，原共享管理员与正式业务数据未作变更。

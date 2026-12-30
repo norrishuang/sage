@@ -7,7 +7,7 @@ import { workbenchAlarms } from '../deploy/alarms.js';
 import { conversationConfig } from '../deploy/conversations.js';
 import { qualityScheduleConfig } from '../deploy/quality-schedule.js';
 import { contextAgentConfig, workbenchFoundation } from '../deploy/lightweight.js';
-import { productionRegion, readProductionConfig } from '../deploy/production-config.js';
+import { readProductionConfig } from '../deploy/production-config.js';
 import { accessGroupConfig } from '../deploy/access.js';
 import { semanticServiceConfig } from '../deploy/semantic.js';
 import { SageData, SageRuntime } from '../deploy/stacks.js';
@@ -21,7 +21,7 @@ for (const [key, value] of Object.entries({
   sageDemoSeeding: config.demo,
 })) app.node.setContext(key, value);
 
-const props = { env: { account: config.account, region: productionRegion }, terminationProtection: true };
+const props = { env: { account: config.account, region: config.region }, terminationProtection: true };
 const id = (name: string) => config.namespace + '-' + name;
 cdk.Tags.of(app).add('SageEnvironment', config.namespace);
 

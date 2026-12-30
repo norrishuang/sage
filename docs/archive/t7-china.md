@@ -1,8 +1,8 @@
-# SAGE T7 宁夏部署与验收
+# SAGE T7 中国区部署与验收
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-环境为 AWS 宁夏 `cn-northwest-1`，验收基线为 `10f13c9`。T7 使用补货域的合成 EAST 库存、T2 的签名测试身份和 T4 的数据源登记。指标页和受控 BI 均通过现有私网 Domains 服务查询。发布协调留给 T8，正式 Agent 接入留给 T9。[API 契约](t7-contract.md) · [指标页与 BI 调用](t7-ui.md)
+环境为亚马逊云科技中国区 `cn-northwest-1`，验收基线为 `10f13c9`。T7 使用补货域的合成 EAST 库存、T2 的签名测试身份和 T4 的数据源登记。指标页和受控 BI 均通过现有私网 Domains 服务查询。发布协调留给 T8，正式 Agent 接入留给 T9。[API 契约](t7-contract.md) · [指标页与 BI 调用](t7-ui.md)
 
 ## 部署
 
@@ -16,10 +16,10 @@
 npm ci
 npm --prefix runtime/domains ci
 npm run build
-bash scripts/t7-ningxia.sh cube-diff --no-change-set
-bash scripts/t7-ningxia.sh cube-deploy --require-approval never
-bash scripts/t7-ningxia.sh domains-diff --no-change-set
-DOCKER_BUILDKIT=1 bash scripts/t7-ningxia.sh domains-deploy --require-approval never
+bash scripts/t7-china.sh cube-diff --no-change-set
+bash scripts/t7-china.sh cube-deploy --require-approval never
+bash scripts/t7-china.sh domains-diff --no-change-set
+DOCKER_BUILDKIT=1 bash scripts/t7-china.sh domains-deploy --require-approval never
 node scripts/t7-api.mjs register | tee .sage-local/t7-register.jsonl
 ```
 
@@ -53,7 +53,7 @@ node scripts/t6-api.mjs regression
 
 当前 B 的缺口为 0，Z 返回无记录。使用 EAST 计划员或 BI 身份调用 SOUTH 返回 403。这套样例专用工作组只由私网 Cube 查询，审计脚本将 Domains 和 Cube 的请求事件关联到具有对应模型表达式与快照筛选的 Athena 执行。Cube 可能缓存相同查询，因此多个 HTTP 请求可能对应同一个物理执行。
 
-## 宁夏实测
+## 中国区实测
 
 2026-12-27 北京时间，`SageT7Metrics` 完成创建与最小权限更新。Cube 任务 `ebc3578c207b4750ac0dd1a8e11e3649` 为 `RUNNING/HEALTHY`，任务定义 `SageT7MetricsTask945D0E00:1`，三个容器运行镜像 `sha256:ea09234776de8de42f0cfd0542738f0472477aacc6c6a1f422c8cd2d9869321b`。实查禁用公网 IP，TCP 14000 入站仅允许 Domains 安全组。合成库存对象版本为 `5iZFhuwhXR6RYSJMCu8AVWh3F.Td4WuK`。
 
@@ -87,4 +87,4 @@ T2 的 42 项 HTTP 检查与 T3 的 13 组真实浏览器场景通过。T2 回�
 
 补货域生效清单前后为 `replenishment-2026-12-26.1`，同一响应内容摘要为 `b6a412a7b375a74f608f261081d9d362a2887d11325f6ad98b06989d255f3888`。Context 生效指针前后均为 `14bbf352-57ff-4693-96b3-72998613b45d`。T6 基线对象版本仍为 `NjQncgjzjrNS_uHc48dY_7JS_Ko.KDuh`，修复样本的通过报告仍为 `0a61cb698649fea1144c91138ebbb6bf4b9e0c3ff5dce4874042281bfc73bc21`。
 
-从新的 CDK 输出目录重放两套差异检查，Cube 与 Domains 均为零项差异。两栈为 `UPDATE_COMPLETE` 并继续服务。验收浏览器标签和本地转发已关闭，宁夏连接器活动 SSM 会话为 0。临时 Docker 配置已清理，构建虚拟机已停止。
+从新的 CDK 输出目录重放两套差异检查，Cube 与 Domains 均为零项差异。两栈为 `UPDATE_COMPLETE` 并继续服务。验收浏览器标签和本地转发已关闭，中国区连接器活动 SSM 会话为 0。临时 Docker 配置已清理，构建虚拟机已停止。

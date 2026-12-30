@@ -2,7 +2,7 @@
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-正式入口与 Playground 共用 `POST /v1/ask`，使用 [T2 登录身份](t2-contract.md)。宁夏候选验证启用 `SAGE_T9_MODE=candidate`，由同一身份入口调用 `POST /v1/ask/t9`。验收后用 `active` 在正式路径启用。维护者通过现有 `POST /v1/domains/{domainId}/preview` 查询 T8 已准备的产品候选。
+正式入口与 Playground 共用 `POST /v1/ask`，使用 [T2 登录身份](t2-contract.md)。中国区候选验证启用 `SAGE_T9_MODE=candidate`，由同一身份入口调用 `POST /v1/ask/t9`。验收后用 `active` 在正式路径启用。维护者通过现有 `POST /v1/domains/{domainId}/preview` 查询 T8 已准备的产品候选。
 
 ## HTTP 与对话
 
@@ -30,7 +30,7 @@
 - 正式汇总通过 T7 的 Agent 工具，与指标页及 BI 使用同一访问层和权限。华东基线口径可验证 40 件及 1 种缺料。库存详情使用 T8 已批准 OWL/R2RML 路径，校验工厂、快照、时点及清单固定的库存结果摘要。测试快照中 A 的库存/需求为 80/120，B 有记录且缺口为零，Z 无明细。组合数量请求同时校验 Cube 汇总与 Ontop 明细加总。 [T7 契约](t7-contract.md)
 - 成品和供应资格使用 T8 配置的 `supplySourceId`，引用 T4 按工厂注册且可读的专用快照表。T8 准备和重新验证时使用固定只读 Ontop 适配器执行相同 SPARQL，核对源修订、配置、具体快照和结果摘要，并将其写入候选清单。既有 T8 库存本体和 T6 资质校验继续保持各自的证据和审核。 [T8 契约](t8-contract.md) · [T4 契约](t4-contract.md)
 - 供应快照只能从配置的表及对应版本读取。在生效快照日期，同一工厂、组件和供应商的有效资质以及有效版本报价必须同时存在，才能作为可供货选项。日期区间含开始和结束日。过期资质及报价可在证据中按适用性查看。执行还读取清单引用的精确 T4 SOP 修订并验证字节、条款摘要及 `4.2` 引用。实际 SOP 的业务适用性要求由准备和发布审核确认。
-- AgentCore 的 `plan` 和 `render` 阶段接收 Domains 验证的请求 ID 与工厂。服务校验意图、组件和日期，使用发布内的工具生成事实，再由宁夏 Runtime 本地确定性渲染。审计连接 AWS SDK 调用 ID、Domains 请求 ID 和实际工具修订。只有已明确授权的合成身份部署可以启用可选模型，且每轮还需调用方明确提供 `useModel: true`。发布时留空 `SAGE_T9_USE_MODEL`。 [AgentCore 契约](t9-agent.md)
+- AgentCore 的 `plan` 和 `render` 阶段接收 Domains 验证的请求 ID 与工厂。服务校验意图、组件和日期，使用发布内的工具生成事实，再由中国区 Runtime 本地确定性渲染。审计连接 AWS SDK 调用 ID、Domains 请求 ID 和实际工具修订。只有已明确授权的合成身份部署可以启用可选模型，且每轮还需调用方明确提供 `useModel: true`。发布时留空 `SAGE_T9_USE_MODEL`。 [AgentCore 契约](t9-agent.md)
 
 供应表的 Glue 列均为字符串，列名为 `plant_id,snapshot_id,snapshot_at_utc,record_kind,record_id,component_id,product_id,product_name,supplier_id,supplier_name,valid_from,valid_to,quote_version,unit_price_cny`。时点为 UTC ISO 8601 毫秒精度，业务日期为 `YYYY-MM-DD`。每个工厂快照内各类型及编号唯一。BOM 记录需要成品编号和名称，资质需要供应商编号、名称和日期，报价需要供应商编号、日期、版本和人民币单价。其他空值保留为空。T8 首次产品发布用 `availableBasis:"stock"` 可保留 40 件基准口径。省略此字段沿用计划到货口径。`availableBasis` 仅影响新候选，既有发布始终按自己的配置摘要重放。
 
@@ -41,4 +41,4 @@ npm --prefix runtime/domains test
 node --test runtime/agent/*.test.mjs
 ```
 
-Domains 本地用例通过真实 HTTP 路由验证跨身份和越权、对话选项、组合工具、零与空记录、后端故障、在途清单固定和回滚。准备适配器用例验证 Ontop 结果、已注册数据和 SOP 修订不匹配时拒绝输出。宁夏调用、Athena 查询和浏览器验收由部署记录提供。
+Domains 本地用例通过真实 HTTP 路由验证跨身份和越权、对话选项、组合工具、零与空记录、后端故障、在途清单固定和回滚。准备适配器用例验证 Ontop 结果、已注册数据和 SOP 修订不匹配时拒绝输出。中国区调用、Athena 查询和浏览器验收由部署记录提供。

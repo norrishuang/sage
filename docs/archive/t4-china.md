@@ -1,14 +1,14 @@
-# SAGE T4 宁夏数据源与 SOP
+# SAGE T4 中国区数据源与 SOP
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-`SageDomains` 在宁夏私网提供工作台和 T4 API。数据负责人 `data-owner-east` 可在补货域维护 EAST 的合成数据源和 SOP。编辑者可读取，计划员继续使用正式问答和指标。 [T4 API](t4-contract.md) · [工作台操作](t4-ui.md)
+`SageDomains` 在中国区私网提供工作台和 T4 API。数据负责人 `data-owner-east` 可在补货域维护 EAST 的合成数据源和 SOP。编辑者可读取，计划员继续使用正式问答和指标。 [T4 API](t4-contract.md) · [工作台操作](t4-ui.md)
 
 `SageT4Data` 管理独立的 `sage_t4_replenishment.inventory`、`sage-t4-probe` 工作组、Lake Formation 授权与私有版本化 S3 桶。探针角色的 Glue 和 Athena 权限限定到该表及工作组，底层数据由 Lake Formation 授权。两个合成样本只含 EAST 库存。结果前缀有生命周期，T4 状态与 SOP 制品保存在持久前缀。依赖索引使用 Ontop 库存映射中的列和 Cube 库存模型的两个缺口指标。 [Ontop 映射](../../runtime/ontop/replenishment.r2rml.ttl) · [Cube 模型](../../extensions/cube/model/cubes/inventory.yml)
 
 ## 发布和访问
 
-使用获准的宁夏 `cn` profile、已有 CDK bootstrap、Docker Buildx、Node.js 22 或更新版本、AWS CLI 和 Session Manager 插件。工作台继续沿用 `SageDomainsTestIdentity` 的合成身份及 `SageRuntime` 的 SSM 连接器。浏览器启动器只在回环地址监听。
+使用获准的中国区 `cn` profile、已有 CDK bootstrap、Docker Buildx、Node.js 22 或更新版本、AWS CLI 和 Session Manager 插件。工作台继续沿用 `SageDomainsTestIdentity` 的合成身份及 `SageRuntime` 的 SSM 连接器。浏览器启动器只在回环地址监听。
 
 ```bash
 export AWS_PROFILE=cn AWS_REGION=cn-northwest-1 DOCKER_BUILDKIT=1
@@ -17,10 +17,10 @@ npm --prefix runtime/domains ci
 npm run build
 npm --prefix runtime/domains test
 docker buildx version
-bash scripts/t4-ningxia.sh fixture-diff baseline
-bash scripts/t4-ningxia.sh fixture-deploy baseline
-bash scripts/t4-ningxia.sh diff
-bash scripts/t4-ningxia.sh deploy
+bash scripts/t4-china.sh fixture-diff baseline
+bash scripts/t4-china.sh fixture-deploy baseline
+bash scripts/t4-china.sh diff
+bash scripts/t4-china.sh deploy
 ```
 
 ```bash
@@ -39,16 +39,16 @@ mkdir -p .sage-local
 node scripts/t4-browser.mjs baseline | tee .sage-local/t4-browser-baseline.jsonl
 node scripts/t4-api.mjs baseline | tee .sage-local/t4-api-baseline.jsonl
 
-trap 'bash scripts/t4-ningxia.sh fixture-deploy baseline' EXIT
-bash scripts/t4-ningxia.sh fixture-deploy rename
+trap 'bash scripts/t4-china.sh fixture-deploy baseline' EXIT
+bash scripts/t4-china.sh fixture-deploy rename
 node scripts/t4-api.mjs rename | tee .sage-local/t4-api-rename.jsonl
 node scripts/t4-browser.mjs rename | tee .sage-local/t4-browser-rename.jsonl
 
-bash scripts/t4-ningxia.sh fixture-deploy revoke
+bash scripts/t4-china.sh fixture-deploy revoke
 node scripts/t4-api.mjs revoke | tee .sage-local/t4-api-revoke.jsonl
 node scripts/t4-browser.mjs revoke | tee .sage-local/t4-browser-revoke.jsonl
 
-bash scripts/t4-ningxia.sh fixture-deploy baseline
+bash scripts/t4-china.sh fixture-deploy baseline
 trap - EXIT
 node scripts/t4-api.mjs restored | tee .sage-local/t4-api-restored.jsonl
 node scripts/t4-browser.mjs restored | tee .sage-local/t4-browser-restored.jsonl
@@ -68,9 +68,9 @@ AWS_CONFIG_FILE=.sage-local/observe-aws-config SAGE_T2_OBSERVE_PROFILE=sage-obse
   .sage-local/t4-api-{baseline,rename,revoke,restored}.jsonl > .sage-local/t4-athena-audit.jsonl
 ```
 
-持续费用包括原工作台的一份 Fargate 任务，以及 S3 存储、版本保留和请求、Athena 扫描、ECR 镜像及 CloudWatch 日志和指标。工作组为每次探针设置 10 MB 扫描上限。Athena 按扫描量计费，成功查询按每条至少 10 MB 计费，失败查询免收扫描费用。验收结束保留服务、SOP 样本、目录表及授权，供后续复现。 [宁夏 AWS 定价](https://www.amazonaws.cn/pricing/) · [Athena 中国区定价](https://www.amazonaws.cn/athena/pricing/)
+持续费用包括原工作台的一份 Fargate 任务，以及 S3 存储、版本保留和请求、Athena 扫描、ECR 镜像及 CloudWatch 日志和指标。工作组为每次探针设置 10 MB 扫描上限。Athena 按扫描量计费，成功查询按每条至少 10 MB 计费，失败查询免收扫描费用。验收结束保留服务、SOP 样本、目录表及授权，供后续复现。 [中国区 AWS 定价](https://www.amazonaws.cn/pricing/) · [Athena 中国区定价](https://www.amazonaws.cn/athena/pricing/)
 
-## 2026-12-26 宁夏实测
+## 2026-12-26 中国区实测
 
 `SageT4Data` 创建于北京时间 22:19，私网 `SageDomains` 滚动更新于 22:22，任务 `2f81864f80374794b1c95e1a522f8112` 为 `RUNNING/HEALTHY`。任务定义为 `SageDomainsTask5662A8EF:3`，镜像摘要为 `sha256:b9a665a9e0fb8a2cc314df6ca4bc2083bc991f8fbbf95d374c73b57b4e530765`。服务维持单任务，公网 IP 分配为 `DISABLED`。S3 版本化为 `Enabled`，工作组为 `ENABLED` 并强制使用专用结果位置。
 

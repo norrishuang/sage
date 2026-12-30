@@ -2,7 +2,7 @@
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-T4 的维护接口位于 `/v1/domains/{domain}`。宁夏入口沿用 T2 身份验证及请求 ID。每个请求由服务端账号绑定确定业务域和工厂。合成身份 `data-owner-east` 在 `replenishment/EAST` 有读写权限，`editor-east` 可读，计划员延续既有权限。生产 OIDC 继续使用配置的 subject 绑定。
+T4 的维护接口位于 `/v1/domains/{domain}`。中国区入口沿用 T2 身份验证及请求 ID。每个请求由服务端账号绑定确定业务域和工厂。合成身份 `data-owner-east` 在 `replenishment/EAST` 有读写权限，`editor-east` 可读，计划员延续既有权限。生产 OIDC 继续使用配置的 subject 绑定。
 
 ## Glue 数据源
 
@@ -18,7 +18,7 @@ T4 的维护接口位于 `/v1/domains/{domain}`。宁夏入口沿用 T2 身份�
 - 运行时对候选表逐一执行 Glue `GetTable`。在专用 Athena 工作组中固定查询默认数据目录的准确限定表名，聚合至多一行中所有列的非空计数。Athena 对查询涉及的列执行授权。运行时查询执行状态，通过该状态判断可读性。
 - Athena 每次使用新的请求令牌并显式禁用结果复用。响应和审计均无业务行、计数结果和 Athena 错误原文。获得执行 ID 后，审计事件 `t4Probes` 包含 `queryExecutionId`、`state`、`reusedPreviousResult` 和 `dataScannedInBytes`。没有统计值时用 `null`。未观察到终态的执行会尽力取消。
 - 扫描失败时 `columns`、`impact` 为空，`changes` 为 `null`，`reason` 可为 `catalog_unavailable`、`query_failed`、`query_timeout` 或 `binding_revoked`。来源列表展示最后完成的扫描，已移除配置的表标为不可读。下次成功扫描仍与最近一次成功的结构基线比较。首次登记探测失败返回 503，候选列表会略过无法探测的表。
-- `changes.added` 和 `changes.removed` 是列对象，`changes.changed` 条目为 `{name,before,after}`（类型或分区键角色变化），`possibleRenames` 条目为 `{from,to,basis:"same_type_and_partition_role"}`。只有相同结构中的一对一新增与删除产生推测性改名。影响项 `{kind,id,columns}` 使用绑定配置中的映射和指标列依赖，与实际删除、修改的列求交集。宁夏夹具将 `net_demand_7d_units` 变更为 `planned_demand_7d_units`，定位 [Ontop 库存映射](../../runtime/ontop/replenishment.r2rml.ttl) 和 [Cube 两项缺料指标](../../extensions/cube/model/cubes/inventory.yml)。
+- `changes.added` 和 `changes.removed` 是列对象，`changes.changed` 条目为 `{name,before,after}`（类型或分区键角色变化），`possibleRenames` 条目为 `{from,to,basis:"same_type_and_partition_role"}`。只有相同结构中的一对一新增与删除产生推测性改名。影响项 `{kind,id,columns}` 使用绑定配置中的映射和指标列依赖，与实际删除、修改的列求交集。中国区夹具将 `net_demand_7d_units` 变更为 `planned_demand_7d_units`，定位 [Ontop 库存映射](../../runtime/ontop/replenishment.r2rml.ttl) 和 [Cube 两项缺料指标](../../extensions/cube/model/cubes/inventory.yml)。
 
 ## SOP 条款及历史
 

@@ -6,7 +6,7 @@
 
 ## 部署
 
-先完成 [SAGE 宁夏运行手册](ningxia.md)中的基础环境部署和样例数据装载。准备可构建 Linux AMD64 镜像的 Docker BuildKit，以及已完成引导的 AWS 中国区账号。以下命令适用于启用了 DeepSeek 和 AgentCore 的部署。沿用当前基础栈的部署参数，以免改变现有问答路径。
+先完成 [SAGE 中国区运行手册](china.md)中的基础环境部署和样例数据装载。准备可构建 Linux AMD64 镜像的 Docker BuildKit，以及已完成引导的亚马逊云科技中国区账号。以下命令适用于启用了 DeepSeek 和 AgentCore 的部署。沿用当前基础栈的部署参数，以免改变现有问答路径。
 
 ```bash
 export AWS_PROFILE=cn
@@ -29,7 +29,7 @@ bash scripts/grant-cube.sh
 
 ## 从本机打开云上页面
 
-每条命令在独立终端中运行，保持会话开启。命令从当前环境的 SSM 连接器转发到宁夏 Fargate，无需在本机运行服务容器。
+每条命令在独立终端中运行，保持会话开启。命令从当前环境的 SSM 连接器转发到中国区 Fargate，无需在本机运行服务容器。
 
 | 命令 | 浏览器入口 | 验收动作 |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ node extensions/rdf4j/smoke.mjs
 node extensions/cube/smoke.mjs
 ```
 
-RDF4J 脚本加载 OWL 和 SHACL，验证合规写入返回 HTTP 204，缺少结束日期和日期倒置返回 HTTP 409。SPARQL 应只查到合法的 `QF-001`。Cube 脚本按 2026-06-15 01:00 UTC（北京时间 09:00）的精确快照查询宁夏 Athena。预期 EAST 为 **40 件、1 个**，组件 A 为 40、B 为 0。固定华东范围时，查询 SOUTH 返回空结果。
+RDF4J 脚本加载 OWL 和 SHACL，验证合规写入返回 HTTP 204，缺少结束日期和日期倒置返回 HTTP 409。SPARQL 应只查到合法的 `QF-001`。Cube 脚本按 2026-06-15 01:00 UTC（北京时间 09:00）的精确快照查询中国区 Athena。预期 EAST 为 **40 件、1 个**，组件 A 为 40、B 为 0。固定华东范围时，查询 SOUTH 返回空结果。
 
 该验证环境只允许经 SSM 访问，Cube Playground 使用开发模式和固定工厂范围。生产环境启用应用认证、TLS、审计和由受信身份派生的工厂授权，再把指标查询接入 Agent 和 BI。RDF4J 的写入接口由治理人员使用。获得 SSM 转发权限的操作者可以访问这些扩展页面及其 API。
 

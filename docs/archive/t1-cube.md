@@ -1,6 +1,6 @@
 # T1 Cube 双修订验证
 
-基线为 `cb33c70`。验收在宁夏 `cn-northwest-1` 私网运行。临时栈 `SageT1Cube` 复用 `SageRuntime` 的私网子网、SSM 连接器和现有 Cube 1.8.47 镜像摘要。CDK 为临时网关加入一条连接器出站规则，销毁时回收该规则。现有 Cube 继续由 `SageExtensions` 提供服务。
+基线为 `cb33c70`。验收在中国区 `cn-northwest-1` 私网运行。临时栈 `SageT1Cube` 复用 `SageRuntime` 的私网子网、SSM 连接器和现有 Cube 1.8.47 镜像摘要。CDK 为临时网关加入一条连接器出站规则，销毁时回收该规则。现有 Cube 继续由 `SageExtensions` 提供服务。
 
 ## 模型与访问范围
 
@@ -30,7 +30,7 @@ bash extensions/cube/t1-cloud.sh smoke http://127.0.0.1:15461
 
 脚本以 A → B → A → B 顺序查工厂总计，再并发查询两个修订的组件明细。每次核对 HTTP 状态、响应头、响应体中的修订和业务值。随后核对冲突的请求头、无权工厂、未知修订、额外过滤条件和底层 Cube 路由。
 
-## 宁夏实测证据
+## 中国区实测证据
 
 2026-12-26 21:10–21:11（北京时间），Fargate 任务 `acb44144b8524551bd42bfdedf91f1e7` 为 `RUNNING/HEALTHY`，网关就绪检查返回 204。任务定义为 `SageT1CubeTask56CC3891:1`。三个容器均运行镜像 `sha256:ea09234776de8de42f0cfd0542738f0472477aacc6c6a1f422c8cd2d9869321b`。
 

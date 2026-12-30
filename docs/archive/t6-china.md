@@ -1,8 +1,8 @@
-# SAGE T6 宁夏部署与验收
+# SAGE T6 中国区部署与验收
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-基线 `cf9adf7`，环境为 AWS 宁夏 `cn-northwest-1`。补货域 EAST 的 T5 隔离工作区提供 `ontology` 候选，保留既有批准及导出历史。T6 不切换生效发布。
+基线 `cf9adf7`，环境为亚马逊云科技中国区 `cn-northwest-1`。补货域 EAST 的 T5 隔离工作区提供 `ontology` 候选，保留既有批准及导出历史。T6 不切换生效发布。
 
 ## 资源与范围
 
@@ -16,10 +16,10 @@
 在仓库根目录使用带 BuildKit 的 amd64 Docker 构建环境、Node.js 22+ 和 curl 7.84+。CloudFormation 差异应只涉及 T6 专用资源、任务定义和私网规则。
 
 ```bash
-bash scripts/t6-ningxia.sh fixture-diff --no-change-set
-bash scripts/t6-ningxia.sh fixture-deploy --require-approval never --parameters FixtureGeneration=baseline
-bash scripts/t6-ningxia.sh domains-diff --no-change-set
-DOCKER_BUILDKIT=1 bash scripts/t6-ningxia.sh domains-deploy --require-approval never
+bash scripts/t6-china.sh fixture-diff --no-change-set
+bash scripts/t6-china.sh fixture-deploy --require-approval never --parameters FixtureGeneration=baseline
+bash scripts/t6-china.sh domains-diff --no-change-set
+DOCKER_BUILDKIT=1 bash scripts/t6-china.sh domains-deploy --require-approval never
 ```
 
 Domains 部署等待三侧就绪文件。首次验收用 `missing` 检查缺报告门槛。以下脚本在每次调用结束时关闭自己创建的 SSM 隧道和浏览器标签。JSONL 只记录状态、请求和报告证据。发布者点击「请求发布」以验证同一个服务端门槛。
@@ -34,9 +34,9 @@ node scripts/t6-api.mjs regression
 
 同构数据变化验收在已通过的最新报告对应 `t6-repaired-4` 时执行。切换到 `drift` 后运行 `node scripts/t6-api.mjs stale`。随后部署同栈的 `FixtureGeneration=baseline` 参数，重查旧报告仍失效，最后用 `node scripts/t6-api.mjs repaired` 重新验证并检查 T8 边界。另可运行 `node scripts/t6-api.mjs invalidate` 推进专用来源修订，验证旧通过失效后运行 `prepare` 和 `repaired`。
 
-查询宁夏 CloudWatch、Athena 和 S3 证据使用 `node scripts/t6-audit.mjs ACCEPTANCE_JSONL [...]`。可通过 `SAGE_T6_OBSERVE_PROFILE` 选择具备只读权限的已有 AWS CLI profile。工作台入口也可单独通过 `AWS_PROFILE=cn AWS_REGION=cn-northwest-1 node scripts/open-t3.mjs quality-owner-east` 或 `publisher-east` 打开，分别访问 `/validation?domain=replenishment` 和 `/releases/ontology?domain=replenishment`。
+查询中国区 CloudWatch、Athena 和 S3 证据使用 `node scripts/t6-audit.mjs ACCEPTANCE_JSONL [...]`。可通过 `SAGE_T6_OBSERVE_PROFILE` 选择具备只读权限的已有 AWS CLI profile。工作台入口也可单独通过 `AWS_PROFILE=cn AWS_REGION=cn-northwest-1 node scripts/open-t3.mjs quality-owner-east` 或 `publisher-east` 打开，分别访问 `/validation?domain=replenishment` 和 `/releases/ontology?domain=replenishment`。
 
-## 宁夏真实 API 结果
+## 中国区真实 API 结果
 
 2026-12-27 CST，`SageT6Data` 和 `SageDomains` 完成部署。三方就绪后合成的镜像资产标记为 `1008b8cc8dea14362e8f56cfb4122629914578366323c76ccc74e7659d2b1a5f`，与 ECS 任务修订 6 的运行镜像一致，健康检查为 `HEALTHY`，运行镜像摘要为 `sha256:77db22f65f2109fcba136400b19a24a3a7fe3e3a3de8016fe218c646e7e646e5`。
 
@@ -56,7 +56,7 @@ node scripts/t6-api.mjs regression
 
 初轮五份报告均由第二个请求按摘要读回，并与原响应逐字段比较。私有桶的版本控制为 `Enabled`，每个报告键均只有一条现行 S3 版本且无删除标记。修复批次 `38bd395f0f6d5bbe84c1dd114a6f10803a9c88df6ba14365bb09a3017d4c61e4` 的报告对象为 1473 字节。CloudWatch 的两次门槛通过事件均记录 `gate=passed`，其所在 HTTP 发布请求返回 501。Athena 对应执行状态均为 `SUCCEEDED`，资格样本各扫描 196 字节，`ReusedPreviousResult=false`。
 
-## 宁夏浏览器和回归
+## 中国区浏览器和回归
 
 在真实 Orca 浏览器中，质量负责人从「校验」选择四个样本并点击「运行校验」或「重新校验」。发布者分别在候选详情点击「请求发布」。缺失和倒置批次显示具体对象、字段和规则，发布均被拦截。修复后选择缺日期的批次进行比较，再用批次地址重新打开修复后的报告。编辑者以只读身份打开缺日期的批次，通过链接到达 `valid_to` 字段和对应摘要的 OWL、R2RML 制品。
 
@@ -99,4 +99,4 @@ T5 适配器现可在接受一份有限的纯命名 IRI 新增补丁前，记录
 
 `SageT6Data` 恢复为 `baseline`，活动对象版本 `NjQncgjzjrNS_uHc48dY_7JS_Ko.KDuh`，确认 SSE-S3，样本前缀保留五个对象版本和零删除标记。RDF4J 前后清单中 `sage-t6-*` 均为零。一次性诊断和恢复任务已停止，三项临时 CloudFormation 栈及两组临时 Lambda 日志已删除。保留版本化样本、业务报告和 Domains 运行审计。验收前后 Domains 生效清单均为 `replenishment-2026-12-26.1`，Context 生效指针均为 `14bbf352-57ff-4693-96b3-72998613b45d`。
 
-验收浏览器标签和本机转发已关闭，宁夏活动 SSM 会话复核为 0。脱敏请求、Athena 执行和报告版本证据归档于 `.sage-local/t6-final-api-audit.jsonl`、`.sage-local/t6-final-drift-audit.jsonl` 和 `.sage-local/t6-drift-comparison.json`。
+验收浏览器标签和本机转发已关闭，中国区活动 SSM 会话复核为 0。脱敏请求、Athena 执行和报告版本证据归档于 `.sage-local/t6-final-api-audit.jsonl`、`.sage-local/t6-final-drift-audit.jsonl` 和 `.sage-local/t6-drift-comparison.json`。

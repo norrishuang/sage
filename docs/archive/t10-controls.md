@@ -1,4 +1,4 @@
-# T10 宁夏运行控制
+# T10 中国区运行控制
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
@@ -9,11 +9,11 @@
 通过升级窗口操作 `SageRuntime`。先查看 CDK 差异，只在更新结束且 AgentCore `WEB` 就绪、ECS 服务稳定后验收。运行参数由现有脚本读取部署元数据，ECS 沿用已配置的密钥引用。AgentCore 只持有私网转接地址。
 
 ```bash
-bash scripts/t9-ningxia.sh runtime-diff -c externalModel=disabled --no-change-set
-DOCKER_BUILDKIT=1 bash scripts/t9-ningxia.sh runtime-deploy -c externalModel=disabled --require-approval never
+bash scripts/t9-china.sh runtime-diff -c externalModel=disabled --no-change-set
+DOCKER_BUILDKIT=1 bash scripts/t9-china.sh runtime-deploy -c externalModel=disabled --require-approval never
 node scripts/t10-controls.mjs disabled
-bash scripts/t9-ningxia.sh runtime-diff --no-change-set
-DOCKER_BUILDKIT=1 bash scripts/t9-ningxia.sh runtime-deploy --require-approval never
+bash scripts/t9-china.sh runtime-diff --no-change-set
+DOCKER_BUILDKIT=1 bash scripts/t9-china.sh runtime-deploy --require-approval never
 node scripts/t10-controls.mjs enabled
 ```
 
@@ -25,11 +25,11 @@ node scripts/t10-controls.mjs enabled
 
 ```bash
 node scripts/t10-controls.mjs recovered
-bash scripts/t9-ningxia.sh data-diff -c t9SupplyRead=blocked --no-change-set
-bash scripts/t9-ningxia.sh data-deploy -c t9SupplyRead=blocked --require-approval never
+bash scripts/t9-china.sh data-diff -c t9SupplyRead=blocked --no-change-set
+bash scripts/t9-china.sh data-deploy -c t9SupplyRead=blocked --require-approval never
 node scripts/t10-controls.mjs outage
-bash scripts/t9-ningxia.sh data-diff --no-change-set
-bash scripts/t9-ningxia.sh data-deploy --require-approval never
+bash scripts/t9-china.sh data-diff --no-change-set
+bash scripts/t9-china.sh data-deploy --require-approval never
 node scripts/t10-controls.mjs recovered
 ```
 
@@ -55,9 +55,9 @@ node scripts/t10-controls.mjs matrix
 | 管理员 | 200 | 400 | 400 | 400 | 400 |
 | 匿名 | 401 | 401 | 401 | 401 | 401 |
 
-验收脚本使用既有宁夏 KMS 测试签名和 SSM 转发，令牌保持在进程内。CloudWatch 和 Athena 读权限不足时，设置 `SAGE_T10_OBSERVE_PROFILE`，以及可选的 `SAGE_T10_OBSERVE_CONFIG`，使用从 `cn` 承担的同账户只读角色。脚本输出各项状态、标识符、日志组、起止时间和扫描计数。日志扫描匹配合成问句、数据行、OWL/SOP 文本、合成 JWT 声明和本次签发的完整及编码令牌。样例业务响应和原始日志留在内存。
+验收脚本使用既有中国区 KMS 测试签名和 SSM 转发，令牌保持在进程内。CloudWatch 和 Athena 读权限不足时，设置 `SAGE_T10_OBSERVE_PROFILE`，以及可选的 `SAGE_T10_OBSERVE_CONFIG`，使用从 `cn` 承担的同账户只读角色。脚本输出各项状态、标识符、日志组、起止时间和扫描计数。日志扫描匹配合成问句、数据行、OWL/SOP 文本、合成 JWT 声明和本次签发的完整及编码令牌。样例业务响应和原始日志留在内存。
 
-`sage.model.request` 记录请求标识、入口、禁用标志和响应状态。`sage.model.egress` 记录同一请求标识、提供方状态、请求体字段名和消息角色。外发模块固定 HTTPS 目的地并拒绝重定向。出站序列化单元测试检查实际请求体；宁夏验收用同一请求标识关联 ECS、AgentCore 和 DeepSeek 返回状态。证据覆盖这条应用路径和列明的 CloudWatch 时段，不包含第三方留存或流量抓包。
+`sage.model.request` 记录请求标识、入口、禁用标志和响应状态。`sage.model.egress` 记录同一请求标识、提供方状态、请求体字段名和消息角色。外发模块固定 HTTPS 目的地并拒绝重定向。出站序列化单元测试检查实际请求体；中国区验收用同一请求标识关联 ECS、AgentCore 和 DeepSeek 返回状态。证据覆盖这条应用路径和列明的 CloudWatch 时段，不包含第三方留存或流量抓包。
 
 ## 2026-12-27 验收记录
 

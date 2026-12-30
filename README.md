@@ -1,6 +1,6 @@
 # SAGE · Semantic Agent Grounding Engine
 
-SAGE 是在 AWS 中国区运行的数据 Agent 上下文平台。它连接客户自己的 Glue Catalog 与 Athena，把表和业务文档整理成经人工审核的语义模型（Context），以 MCP Server 向数据 Agent 提供上下文和受控 SQL，并按用户组由 Lake Formation 强制行列权限。
+SAGE 是在亚马逊云科技中国区运行的数据 Agent 上下文平台。它连接客户自己的 Glue Catalog 与 Athena，把表和业务文档整理成经人工审核的语义模型（Context），以 MCP Server 向数据 Agent 提供上下文和受控 SQL，并按用户组由 Lake Formation 强制行列权限。
 
 ![SAGE 架构图](docs/architecture/sage-architecture.png)
 
@@ -16,7 +16,7 @@ SAGE 是在 AWS 中国区运行的数据 Agent 上下文平台。它连接客户
 
 ## 快速部署
 
-部署到 AWS 中国区宁夏（`cn-northwest-1`），部署 `Data`、`Runtime`、`Rdf4j`、`Workbench` 四个栈。按[配置样例](config/production.example.json)填写配置，并确认账号已完成 CDK Bootstrap。
+部署到亚马逊云科技中国区（默认 `cn-northwest-1`，也可在配置中用 `region` 指定 `cn-north-1`），部署 `Data`、`Runtime`、`Rdf4j`、`Workbench` 四个栈。按[配置样例](config/production.example.json)填写配置，并确认账号已完成 CDK Bootstrap。
 
 ```bash
 npm ci
@@ -34,7 +34,7 @@ npm run deploy -- .sage-local/production.json
 | --- | --- |
 | [使用指南](docs/guide/README.md) | 按角色和功能模块说明每个页面的作用与用法；工作台中各模块标题旁的 **?** 会打开对应章节（部署后位于 `/help`）。 |
 | [架构](docs/architecture.md) | 组件与 AWS 服务、Context 发布流程、问答链路、数据权限和安全边界，含架构图。 |
-| [生产部署手册](docs/production.md) | 部署前准备、配置项、接入自有数据、按用户组的权限、升级与回退、宁夏验收记录。 |
+| [生产部署手册](docs/production.md) | 部署前准备、配置项、接入自有数据、按用户组的权限、升级与回退、验收记录。 |
 | [Context 与 MCP 指南](docs/context.md) | MCP 工具、确定性指标查询、SQL 执行规则与错误码、Playground 问答。 |
 | [开发指南](docs/development.md) | 本地构建与测试、源码结构。 |
 | [产品与设计](PRODUCT.md) · [DESIGN.md](DESIGN.md) | 产品定位与用户，以及工作台的设计系统。 |

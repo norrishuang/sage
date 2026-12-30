@@ -1,16 +1,16 @@
-# SAGE T10 宁夏全新安装
+# SAGE T10 中国区全新安装
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-全新安装在 `cn-northwest-1` 创建由 `SAGE_FRESH_NAMESPACE` 标识的独立 VPC、私有 DNS、Fargate 服务、AgentCore HTTP Runtime 和 `WEB` 端点、测试签名密钥、工作台、存储、数据目录、Athena 工作组及 Lake Formation 授权。VocBench 使用专用加密 EFS 和新生成的应用身份，RDF4J 使用另一套加密 EFS。Cube Core 固定两份模型的 SQL 和摘要，使用新的 Glue 库。正式工作台的明细经同任务的受控 Ontop 查询执行，与通过 SSM 支持的原始 Ontop 页面分别验证。该环境只包含仓库内合成数据。工作台采用合成角色签名，正式企业身份应按现有 OIDC 契约配置。 [T9 宁夏接口与验收](t9-ningxia.md) · [操作角色](operator-iam.md)
+全新安装在 `cn-northwest-1` 创建由 `SAGE_FRESH_NAMESPACE` 标识的独立 VPC、私有 DNS、Fargate 服务、AgentCore HTTP Runtime 和 `WEB` 端点、测试签名密钥、工作台、存储、数据目录、Athena 工作组及 Lake Formation 授权。VocBench 使用专用加密 EFS 和新生成的应用身份，RDF4J 使用另一套加密 EFS。Cube Core 固定两份模型的 SQL 和摘要，使用新的 Glue 库。正式工作台的明细经同任务的受控 Ontop 查询执行，与通过 SSM 支持的原始 Ontop 页面分别验证。该环境只包含仓库内合成数据。工作台采用合成角色签名，正式企业身份应按现有 OIDC 契约配置。 [T9 中国区接口与验收](t9-china.md) · [操作角色](operator-iam.md)
 
 ## 安装前提
 
-- AWS 中国区账号和 `cn` profile。由账号管理员预先完成 Ningxia CDK Bootstrap，部署者可承担 bootstrap 的部署、文件发布、镜像发布和查找角色。若安装者使用 IAM role，设置 `SAGE_FRESH_OPERATOR_ARN` 为同账号 IAM role ARN。STS 的 assumed-role ARN 不能用作 KMS 密钥策略主体。
+- 亚马逊云科技中国区账号和 `cn` profile。由账号管理员预先完成 China region CDK Bootstrap，部署者可承担 bootstrap 的部署、文件发布、镜像发布和查找角色。若安装者使用 IAM role，设置 `SAGE_FRESH_OPERATOR_ARN` 为同账号 IAM role ARN。STS 的 assumed-role ARN 不能用作 KMS 密钥策略主体。
 - CloudFormation 执行角色需能建立该命名空间的服务，并在 Lake Formation 注册专用 S3 路径、创建 Glue 库表、为该环境角色赋予表访问权。洁净账号的执行角色还需允许建立 AWS 服务相关角色，包括 AgentCore 网络服务角色。已有账号的 Lake Formation 和 CDK 组织策略仍适用。SSM 操作者需具备连接器的转发权限和合成身份所需的 KMS 签名权限。引导任务的验收需要 `ecs:DescribeTasks`，可使用具有该只读动作的 `SAGE_FRESH_OBSERVE_PROFILE`，默认 `cn`。可另设 `SAGE_FRESH_OBSERVE_CONFIG` 指向只读 profile 的 AWS CLI 配置。
 - Node.js 22+、npm、AWS CLI v2、Session Manager 插件、curl、jq 和 Docker BuildKit/buildx。先确认 `docker buildx version` 可用。Docker 本身需要能构建 Linux AMD64 与 ARM64。浏览器验收还需要 Orca。需能从构建主机访问 npm、Docker Hub、Maven Central、GitHub、Bitbucket 和公开的 Athena JDBC 驱动下载地址。
-- 镜像由仓库 Dockerfile 构建并推送到本账号宁夏的 CDK bootstrap ECR。VocBench 15.2.0 的归档、RDF4J 5.3.2 的 WAR、Ontop 5.5.0 的镜像和 Simba Athena JDBC 2.3.0.1001 的 JAR 包在 Dockerfile 中绑定了版本与内容摘要。Cube Core 1.8.47 由 `extensions/cube/package-lock.json` 安装。工作台镜像还从 AWS 官方源码构建 Secrets Manager Agent，并以固定版本和校验和安装官方 `asm-exec`。洁净账号不需要现有 SAGE ECR 镜像、EFS、数据库、角色、导出、AgentCore、安装数据或运行时环境文件。
-- 新生成的 VocBench 口令按原 T5 方式通过任务本地 Secrets Manager Agent、官方 `asm-exec` 和 `{{resolve:secretsmanager:...:SecretString:password}}` 解析。全新验收使用 AgentCore 固定处理模式。DeepSeek 的批准范围和旧环境的启停操作见交付运行手册。 [T5 宁夏凭据流程](t5-ningxia.md) · [全新安装的 CDK 入口](../../bin/fresh.ts)
+- 镜像由仓库 Dockerfile 构建并推送到本账号中国区的 CDK bootstrap ECR。VocBench 15.2.0 的归档、RDF4J 5.3.2 的 WAR、Ontop 5.5.0 的镜像和 Simba Athena JDBC 2.3.0.1001 的 JAR 包在 Dockerfile 中绑定了版本与内容摘要。Cube Core 1.8.47 由 `extensions/cube/package-lock.json` 安装。工作台镜像还从 AWS 官方源码构建 Secrets Manager Agent，并以固定版本和校验和安装官方 `asm-exec`。洁净账号不需要现有 SAGE ECR 镜像、EFS、数据库、角色、导出、AgentCore、安装数据或运行时环境文件。
+- 新生成的 VocBench 口令按原 T5 方式通过任务本地 Secrets Manager Agent、官方 `asm-exec` 和 `{{resolve:secretsmanager:...:SecretString:password}}` 解析。全新验收使用 AgentCore 固定处理模式。DeepSeek 的批准范围和旧环境的启停操作见交付运行手册。 [T5 中国区凭据流程](t5-china.md) · [全新安装的 CDK 入口](../../bin/fresh.ts)
 
 ## 部署与验收
 
@@ -44,7 +44,7 @@ node scripts/t9-browser.mjs http://127.0.0.1:<实际输出端口>
 
 保存已脱敏的请求 ID、发布 ID、镜像摘要和栈终态，关闭验收浏览器和 SSM 会话，然后运行 `scripts/t10-fresh.sh destroy`。该命令核对 CDK 业务栈的命名空间前缀和 `SageFreshNamespace` 标签。新环境桶自动删除所有版本，专用 EFS 与 Glue、VPC 和 ECS 资源由 CloudFormation 清理。KMS 密钥删除遵循 AWS 等待期，CloudFormation 创建的 Secrets Manager 应用口令按服务删除规则处理。CDK bootstrap 及其共享的内容寻址资产继续由账号管理员管理。如需要清理保留的旧日志、Lambda 自动创建的日志和 AgentCore DEFAULT 端点日志，运行 `scripts/t10-fresh.sh purge-logs`。该命令在全部业务栈删除后列出本次命名空间的日志组，由短期 CDK 清理栈按确切名称删除。具备日志列表权限的只读 profile 可用于发现这些组。AgentCore 删除后，等待服务移除其网络接口再核对 VPC。用 CloudFormation 栈事件核对每个测试栈的 `DELETE_COMPLETE`，失败时仅核对该前缀或该栈资源记录所归属的残留资源。
 
-## 2026-12-27 宁夏实测
+## 2026-12-27 中国区实测
 
 - 基线提交 `6edb272`。用无 `.sage-local` 的源码副本执行 `npm ci`、TypeScript 编译和全部新栈的严格合成。将本次新安装所需 CDK 变更应用于基线后，对比了旧 `SageData`、`SageRuntime`、`SageExtensions`、`SageContext`、`SageDomains`、`SageT5Bootstrap`、`SageT5Credentials`、`SageT7Metrics` 和 `SageT8` 的资源、输出、参数和条件，结果相同。合成检查仅验证模板。
 - 目标命名空间为 `sage-t10f`。首次全新 Runtime 因 CDK 生成的 EC2 启动模板名称碰撞回滚至 `ROLLBACK_COMPLETE`，该次栈于 UTC 08:54 完成删除。修正后的模板名称为 `sage-t10f-session-connector`。一次试用旧装载者 IAM 策略得到 `glue:GetTables` 拒绝，故将新环境的基础示例装载交给 CDK。基础数据栈首次更新为 `UPDATE_ROLLBACK_COMPLETE`，原因是 Glue 库路径没有关联 Lake Formation 位置。将 Glue 库路径指向其专用桶的 `data/` 后，四张表和授权成功建立，基础数据栈于 UTC 08:57:10 为 `UPDATE_COMPLETE`。

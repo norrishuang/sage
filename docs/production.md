@@ -1,6 +1,6 @@
 # SAGE 生产部署
 
-一个 CDK App 在 AWS 中国区宁夏部署 SAGE。各组件、数据流和安全边界见[架构](architecture.md)。部署完成后，SAGE 以 MCP Server 为数据 Agent 提供业务上下文与受控 SQL，Playground 经 AgentCore 用同一组工具问答。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。部署自带一套补货演示数据与已批准的演示语义模型，安装后即可体验；接入客户自有 Glue Catalog 见[接入自有 Glue Catalog](#接入自有-glue-catalog)。
+一个 CDK App 在亚马逊云科技中国区部署 SAGE。各组件、数据流和安全边界见[架构](architecture.md)。部署完成后，SAGE 以 MCP Server 为数据 Agent 提供业务上下文与受控 SQL，Playground 经 AgentCore 用同一组工具问答。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。部署自带一套补货演示数据与已批准的演示语义模型，安装后即可体验；接入客户自有 Glue Catalog 见[接入自有 Glue Catalog](#接入自有-glue-catalog)。
 
 ## 部署拓扑
 
@@ -10,9 +10,9 @@
 
 ## 部署前准备
 
-- 使用目标 AWS 中国区账号的 AWS CLI v2 profile。账号管理员需预先完成宁夏 CDK Bootstrap，并按组织策略授权 CDK 部署角色、CloudFormation 执行角色及 Lake Formation 管理操作。[CDK Bootstrap](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
+- 使用目标中国区账号的 AWS CLI v2 profile。账号管理员需预先在部署区域完成 CDK Bootstrap，并按组织策略授权 CDK 部署角色、CloudFormation 执行角色及 Lake Formation 管理操作。[CDK Bootstrap](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
 - 本地需要 Node.js 22+、npm、`jq`、Bash 和 Docker BuildKit。构建机应能构建 Linux AMD64 和 ARM64 镜像，并可访问各 Dockerfile 使用的镜像及制品源。镜像由 CDK 发布至目标账号的 Bootstrap ECR。
-- 由网络团队分配独立 VPC CIDR，建立企业入口到工作台私有 ALB 的路由和 DNS。准备一张与工作台内网域名匹配、位于同账号和宁夏的 ACM 证书。ALB 的 443 入站面向配置中的入口 CIDR、运维 SSM 连接器和 AgentCore 安全组。工作台域名必须在企业网络及部署 VPC 内解析到该私有 ALB。
+- 由网络团队分配独立 VPC CIDR，建立企业入口到工作台私有 ALB 的路由和 DNS。准备一张与工作台内网域名匹配、位于同账号、同区域的 ACM 证书。ALB 的 443 入站面向配置中的入口 CIDR、运维 SSM 连接器和 AgentCore 安全组。工作台域名必须在企业网络及部署 VPC 内解析到该私有 ALB。
 - 浏览器使用已有企业登录代理。代理应通过 TLS 连接工作台并校验证书，用服务端会话始终覆盖客户端的 `Authorization`，向后端转发企业 IdP 签发的当前用户 access token。API 支持直接发送相同 audience 的 bearer。工作台自行验证 RS256、issuer、audience、有效期和 subject，任务需要能通过 HTTPS 访问 JWKS。转发浏览器写请求时，代理应执行同源校验并保留 ALB 的会话 Cookie。
 
 ## 配置与部署
@@ -29,6 +29,7 @@ npm run deploy -- .sage-local/production.json
 | 配置项 | 填写要求 |
 | --- | --- |
 | `account`、`namespace` | AWS 账号和该环境的固定前缀，例如 `sage-prod`。更换前缀会创建另一套环境。 |
+| `region` | 可选。部署的亚马逊云科技中国区区域，`cn-northwest-1`（默认）或 `cn-north-1`。所选区域须提供 SAGE 使用的服务，尤其是 Amazon Bedrock AgentCore；配置中的证书、密钥和告警主题 ARN 须与之同区域。 |
 | `vpcCidr`、`ingress` | VPC CIDR 与可访问私有 ALB 的企业入口网段、ACM 证书 ARN。 |
 | `contextMcp` | `url` 为工作台域名下的 HTTPS `/mcp`，例如 `https://workbench.example.com/mcp`。已有环境升级时补齐该字段。私有 CA 可用 `caPem` 配置 AgentCore 到工作台的单独信任证书。 |
 | `deepSeek` | 可选。填写 `model` 和同账号、同区域的完整 `secretArn`。JSON 格式的凭据填写 `secretJsonKey`，已有纯文本 SecretString 可省略该字段。凭据若由客户管理 KMS 密钥加密，还需在密钥策略中授权 Workbench 任务角色对该凭据解密。 |
@@ -40,7 +41,7 @@ npm run deploy -- .sage-local/production.json
 | `oidc.roles` 授权对象 | 角色名字符串授予演示域 `replenishment / EAST`。授予自有 Context 时写成 `{ "role": "editor", "domainId": "sales", "scopes": ["NORTH"] }`。 |
 | `demo` | `{ "enabled": true }` 为默认值：部署写入补货演示数据，工作台启动时把演示语义模型安装为首个已批准修订。设为 `false` 则不写入演示数据。 |
 | `rateLimits` | 可选。每个用户每分钟的 Playground 提问数 `askPerMinute`（默认 20）与 MCP `execute_sql` 次数 `sqlPerMinute`（默认 60）。超出时返回 `429 RATE_LIMITED`。 |
-| `alarmTopicArn` | 可选。同账号宁夏的 SNS 主题，接收工作台 5XX、响应时间、CPU 与内存、会话表限流、健康目标数、Context SQL 失败及每日质量检查失败告警。 |
+| `alarmTopicArn` | 可选。同账号、同区域的 SNS 主题，接收工作台 5XX、响应时间、CPU 与内存、会话表限流、健康目标数、Context SQL 失败及每日质量检查失败告警。 |
 | `qualityChecks` | 可选。每日质量检查：`enabled`（默认 `true`）与 `timeUtc`（`HH:MM`，UTC，默认 `"18:00"`，即北京时间 02:00）。工作台每天在该时间后以服务身份对每个 Context 的生效修订运行全部启用规则；多个任务通过状态桶 `semantic/_schedule/quality/<日期>.json` 的条件写租约保证每天只运行一次。结果出现在“质量”页与概览页；有 error 级规则未通过时写入结构化日志 `sage.semantic.quality.schedule`，并向 CloudWatch 命名空间 `SAGE` 发布 `QualityRuleFailures`（按 `ContextId` 维度和不带维度各一份），触发告警 `<namespace>-quality-rule-failures`。任务角色只获得限定在 `SAGE` 命名空间的 `cloudwatch:PutMetricData`。标准问题需要提问人的身份，不做定时运行。设为 `{ "enabled": false }` 关闭。 |
 | `accessGroups`、`oidc.groupsClaim` | 可选，推荐。把企业 IdP 组映射为 SAGE 访问组，例如 `{ "id": "east-planners", "idpGroups": ["sage-east-planners"], "grants": [{ "role": "planner", "domainId": "replenishment", "scopes": ["EAST"] }] }`。`groupsClaim` 为 JWT 中组列表的声明名，默认 `groups`。每个访问组部署一个数据角色和一个专属 Athena 工作组，见下文“按用户组的数据权限”。 |
 | `semantic` | 可选。`domains[]` 为每个 Context 列出要扫描的 Glue 数据库（`databases`）和行级权限列（`scopes`，例如 `{ "id": "region", "label": "区域", "column": "region_code" }`）。未在 Lake Formation 注册的表数据位置写入 `dataLocations`（S3 桶或前缀 ARN）。`model` 可指定兼容 OpenAI 接口的模型和 `baseUrl`，省略时沿用 `deepSeek`。`answerWithModel` 为 `true` 时允许 Playground 把查询结果行发送给模型组织回答，默认关闭。省略整个 `semantic` 时扫描演示数据库。 |
@@ -120,16 +121,16 @@ npx cdk deploy --app "$previous_assembly" --all --require-approval broadening
 
 S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号的 AWS Backup 保留策略，按组织要求配置独立恢复点并定期验证恢复。Workbench 两个任务跨可用区运行，ALB 为浏览器保持会话关联。Playground 多轮会话保存在 DynamoDB 会话表中，任务替换不影响进行中的对话。
 
-## 2026 年 12 月 27 日宁夏部署与验收
+## 2026 年 12 月 27 日部署与验收
 
 > 本次验收使用当时的 `advanced` 部署模式（VocBench、SHACL、Ontop 与 Cube 发布清单流水线），该模式现已移除，记录仅作历史参考。
 
-在 `cn-northwest-1` 的 `sage-prodval` 命名空间验证了生产 CDK 入口。使用合成业务快照、私网 HTTPS JWKS、临时测试 OIDC 签发者和短期 ACM 证书。验收结束后保留该环境运行。测试证书有效至 2027 年 1 月 3 日。
+在 `sage-prodval` 命名空间验证了生产 CDK 入口。使用合成业务快照、私网 HTTPS JWKS、临时测试 OIDC 签发者和短期 ACM 证书。验收结束后保留该环境运行。测试证书有效至 2027 年 1 月 3 日。
 
 | 检查项 | 实测结果 |
 | --- | --- |
 | 镜像与部署 | 构建 7 个 Linux AMD64 镜像和 1 个 Linux ARM64 镜像，并核对最终程序集对应的 8 个 ECR 摘要。12 个业务栈均达到 `CREATE_COMPLETE` 或 `UPDATE_COMPLETE`。 |
-| 运行状态 | Workbench 在 `cn-northwest-1a` 和 `cn-northwest-1b` 各运行一个健康任务，两个 ALB 目标均健康。AgentCore `WEB` 端点为 `READY`，VocBench 初始化任务以退出码 0 结束。 |
+| 运行状态 | Workbench 在两个可用区各运行一个健康任务，两个 ALB 目标均健康。AgentCore `WEB` 端点为 `READY`，VocBench 初始化任务以退出码 0 结束。 |
 | 首个业务发布 | 验证了空发布状态的数据源登记、OWL 与 R2RML 导入、独立审核、VocBench 封存、RDF4J SHACL 校验，以及 Ontop 与 Cube 对账。独立审核者批准候选后，发布指针切换至修订 1。 |
 | 正式查询 | AgentCore、Cube BI 和 Orca 浏览器对同一发布、同一快照得出华东缺料 **40 件、1 种组件**。组件 A 的供货明细包含供应商甲、报价 `QT-001`、350 元及 SOP 4.2。组件 B 有记录且缺口为零，组件 Z 无记录。 |
 | 接入与权限 | 通过 SSM 验证私网 HTTPS、证书主机名和远程 JWKS 读取。匿名请求与错误 issuer 返回 401，跨工厂查询返回 403。 |
@@ -140,13 +141,13 @@ S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号�
 
 回收旧调试环境时，先解除旧 Cube 与 VocBench 对已退役工作台安全组的引用，再清理两个非空的旧 Athena 工作组。14 个旧 CloudFormation 栈均达到 `DELETE_COMPLETE`。原保留策略留下了 8 个 S3 桶、2 个 EFS 文件系统、1 个 Glue 数据库、12 个 CloudWatch 日志组、4 项 Secrets Manager 凭据和 2 个 KMS 密钥。旧环境下线后，新环境的问答、BI 和权限复测通过，问答请求 ID 为 `c4b63c0e-e45b-45e7-9f6a-4ac7409464a6`。
 
-本次操作的 ECR 摘要、栈终态、验收日志和浏览器截图保存在执行机的 `.sage-local/ningxia-production-validation/`。
+本次操作的 ECR 摘要、栈终态、验收日志和浏览器截图保存在执行机的 `.sage-local/` 目录。
 
-## 2026 年 12 月 27 日宁夏 DeepSeek 与 MCP 复验
+## 2026 年 12 月 27 日 DeepSeek 与 MCP 复验
 
 > 本次验收使用当时的 `advanced` 部署模式（VocBench、SHACL、Ontop 与 Cube 发布清单流水线），该模式现已移除，记录仅作历史参考。
 
-在 `sage-prodval` 使用原合成快照 `replenishment-east-2026-06-15t0100z` 和已生效发布复验。宁夏私网 MCP 端点为 `https://workbench.sage-prodval.sage.invalid/mcp`。
+在 `sage-prodval` 使用原合成快照 `replenishment-east-2026-06-15t0100z` 和已生效发布复验。私网 MCP 端点为 `https://workbench.sage-prodval.sage.invalid/mcp`。
 
 | 检查项 | 实测结果 |
 | --- | --- |
@@ -155,9 +156,9 @@ S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号�
 | 独立 MCP 客户端 | 完成 `initialize`、`tools/list`、`get_context` 与库存、供应两类 `query_sql`。核对了发布版本、缺口、报价和 SOP。 |
 | 访问控制 | 匿名 MCP 请求返回 401，只有 BI 权限的身份及外部浏览器 Origin 返回 403。工具拒绝跨工厂、过期发布和清单之外的 SQL。标准 HTTPS 监听器访问模型转发路径返回 404。 |
 
-补货汇总的请求 ID 为 `33c80784-40c8-4c6b-a4d7-bf4dc0f34e06`，Athena 执行 ID 为 `46b6a320-1de6-4f5e-a99a-768a3feec046`。独立 MCP 客户端的库存和供应执行 ID 分别为 `68343e7a-9f06-44f5-94ec-c6ed13976834` 和 `cd637969-1daf-4c7e-b360-ef02e0467ff6`。ECR 摘要、测试日志和截图保存在执行机的 `.sage-local/ningxia-production-validation/`。
+补货汇总的请求 ID 为 `33c80784-40c8-4c6b-a4d7-bf4dc0f34e06`，Athena 执行 ID 为 `46b6a320-1de6-4f5e-a99a-768a3feec046`。独立 MCP 客户端的库存和供应执行 ID 分别为 `68343e7a-9f06-44f5-94ec-c6ed13976834` 和 `cd637969-1daf-4c7e-b360-ef02e0467ff6`。ECR 摘要、测试日志和截图保存在执行机的 `.sage-local/` 目录。
 
-## 2026 年 12 月 29 日宁夏 Context 全流程验收
+## 2026 年 12 月 29 日 Context 全流程验收
 
 > 当时 `sage-prodval` 仍运行已移除的 `advanced` 部署模式；本次验收只涉及 Context 流程，这部分在现行的单一拓扑中保留不变。
 
@@ -175,7 +176,7 @@ S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号�
 
 首次验收时 LLM 归纳超过 120 秒，扫描整体失败。现在单次等待 240 秒，超时重试一次，模型仍失败时保留扫描结果并在报告中显示错误码。
 
-## 2026 年 12 月 29 日宁夏确定性指标、质量门禁与本体编辑验收
+## 2026 年 12 月 29 日确定性指标、质量门禁与本体编辑验收
 
 > 当时 `sage-prodval` 仍运行已移除的 `advanced` 部署模式；本次验收只涉及 Context 流程，这部分在现行的单一拓扑中保留不变。
 

@@ -2,7 +2,7 @@
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-基线 `dfc23d0`。服务入口为 `runtime/domains/server.mjs`，容器以非 root 用户监听 8080。宁夏部署通过私网和受控入口访问。HTTP 请求和响应均使用 UTF-8 JSON；只有 `GET /health` 可以匿名调用。
+基线 `dfc23d0`。服务入口为 `runtime/domains/server.mjs`，容器以非 root 用户监听 8080。中国区部署通过私网和受控入口访问。HTTP 请求和响应均使用 UTF-8 JSON；只有 `GET /health` 可以匿名调用。
 
 ## 身份与授权
 
@@ -12,7 +12,7 @@
 | `SAGE_OIDC_AUDIENCE` | 专用于此 API 的 audience |
 | `SAGE_OIDC_JWKS_URL` | 企业模式的固定 HTTPS 公钥集 URL |
 | `SAGE_OIDC_BINDINGS_JSON` | 企业模式的服务器端 subject 授权配置，缺省无授权。示例 `{"enterprise-subject":[{"role":"planner","domainId":"replenishment","plants":["EAST"]}]}` |
-| `SAGE_OIDC_JWKS_JSON` | 合成验收模式的公钥集，使用与企业模式独立的 HTTPS issuer、audience 和签名密钥。宁夏验收 issuer 默认是 `https://t2-fixture.sage.invalid` |
+| `SAGE_OIDC_JWKS_JSON` | 合成验收模式的公钥集，使用与企业模式独立的 HTTPS issuer、audience 和签名密钥。中国区验收 issuer 默认是 `https://t2-fixture.sage.invalid` |
 
 两个 JWKS 配置只能选一个。TLS 保护企业 JWKS 获取；服务使用 JOSE 校验 RS256 签名、`iss`、`aud`、`exp`，以及存在时的 `nbf`。JWT 的 `sub` 与配置的 issuer 共同决定授权。仅从 `Authorization: Bearer …` 读取会话；身份和权限由服务端绑定。请求头、正文和 JWT 中的额外角色、组、业务域、工厂声明均无法扩大授权。合法身份未登记时，`me` 和域列表返回空授权，业务操作返回 403。企业绑定读取于启动时，修改绑定后重新部署；授权撤销与 IdP 的令牌有效期须纳入生产运行流程。
 

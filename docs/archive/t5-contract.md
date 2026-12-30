@@ -46,7 +46,7 @@ R2RML 写入接受 64 KiB 以内的 Turtle。受支持的映射使用 `rr:tableN
 
 ## 存储、恢复和错误
 
-`SAGE_T5_BUCKET` 指向私有版本化 S3 存储桶，运行角色需要 `t5/*` 的 GetObject 和 PutObject。存储沿用 T4 的 ETag 条件写入、不可变对象条件创建和检查。OWL 按固定项目和版本通过条件创建保存为 `.owl`，历史记录持久化原始字节的 SHA-256，支持摘要反查和读取时复核。制品写入后若修订提交中断，重试直接重用已经保存的字节。映射按原始 Turtle 字节的摘要存为 `.ttl`。项目私网配置与 `SAGE_T5_WORKSPACES_JSON` 的 `[{domainId,plant,project,candidateId?}]` 配对，默认候选键为 `ontology`。每个范围使用独立、预置且仅经受控后端写入的持久 VocBench 项目。身份、启动和区域配置见宁夏部署记录。
+`SAGE_T5_BUCKET` 指向私有版本化 S3 存储桶，运行角色需要 `t5/*` 的 GetObject 和 PutObject。存储沿用 T4 的 ETag 条件写入、不可变对象条件创建和检查。OWL 按固定项目和版本通过条件创建保存为 `.owl`，历史记录持久化原始字节的 SHA-256，支持摘要反查和读取时复核。制品写入后若修订提交中断，重试直接重用已经保存的字节。映射按原始 Turtle 字节的摘要存为 `.ttl`。项目私网配置与 `SAGE_T5_WORKSPACES_JSON` 的 `[{domainId,plant,project,candidateId?}]` 配对，默认候选键为 `ontology`。每个范围使用独立、预置且仅经受控后端写入的持久 VocBench 项目。身份、启动和区域配置见中国区部署记录。
 
 常规 T2 错误格式适用。修订过期返回 `REVISION_CONFLICT`，重复编号搭配不同请求返回 `OPERATION_CONFLICT`。不符合状态转换或待审核差异发生变化返回 `WORKFLOW_CONFLICT`。映射来源不可读、来源修订过期或列不匹配返回 `INVALID_MAPPING_BINDING`。未完成的上游变更返回 `WORKFLOW_BUSY`。服务先用条件写入持久化操作意图，再调用上游。遇到超时后重试同一请求，经等待窗口结束，用已观察到的待审新增提交完成导入或编辑，批准则使用相同的审批标识恢复并复用封存版本。若上游状态无法确认，系统保留操作意图，暂停该工作区的其他写入。管理员须通过隔离 VocBench 项目的审核记录与运行状态确认该操作，确认前不要变更项目、重置意图或另起同一请求。工作台审计含请求 ID、业务范围、操作、修订、结果和适用的摘要，省略本体文件、映射正文、审核理由及上游会话。
 

@@ -1,6 +1,6 @@
 # SAGE 架构
 
-SAGE 部署在客户自己的 AWS 中国区账号（宁夏 `cn-northwest-1`）中。它把客户 Glue Catalog 里的表和业务文档整理成经审核的语义模型（Context），以 MCP Server 向数据 Agent 提供上下文和受控 SQL，并由 Lake Formation 按用户组强制行列权限。数据始终留在客户的 Glue / S3 中，SAGE 只保存模型、文档、审核记录和会话。
+SAGE 部署在客户自己的亚马逊云科技中国区账号中。它把客户 Glue Catalog 里的表和业务文档整理成经审核的语义模型（Context），以 MCP Server 向数据 Agent 提供上下文和受控 SQL，并由 Lake Formation 按用户组强制行列权限。数据始终留在客户的 Glue / S3 中，SAGE 只保存模型、文档、审核记录和会话。
 
 ![SAGE 架构图](architecture/sage-architecture.png)
 

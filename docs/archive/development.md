@@ -6,7 +6,7 @@
 
 SAGE 是给 Agent 做语义 grounding 的引擎。Sage 也有“智者”之意。SAGE 使用业务本体定位事实，用可追溯的数据记录和规程条款支撑回答。
 
-本仓库是 AWS 本体论白皮书路线 C 的参考实现，默认部署到 AWS 中国区宁夏（`cn-northwest-1`）。SAGE 用补货合成数据验证两种能力。Agent 从业务表检索事实并引用 SOP，运维人员可以独立验证本体治理和共享指标。固定问答无需模型，自然语言问答可以用外部 DeepSeek API 识别组件。
+本仓库是 AWS 本体论白皮书路线 C 的参考实现，默认部署到亚马逊云科技中国区（`cn-northwest-1`）。SAGE 用补货合成数据验证两种能力。Agent 从业务表检索事实并引用 SOP，运维人员可以独立验证本体治理和共享指标。固定问答无需模型，自然语言问答可以用外部 DeepSeek API 识别组件。
 
 ## 整体架构
 
@@ -15,7 +15,7 @@ flowchart TB
     Operator["浏览器和运维终端"]
     DeepSeek["外部 DeepSeek API<br/>组件识别"]
 
-    subgraph Ningxia["AWS 中国区宁夏"]
+    subgraph China region["亚马逊云科技中国区"]
         subgraph Runtime["SageRuntime · 问答与虚拟知识图"]
             Connector["Session Manager<br/>私网 EC2 连接器"]
             ALB["内部 Application Load Balancer"]
@@ -87,8 +87,8 @@ flowchart TB
 ```
 
 - **正式问答**。计划员通过 SSM 隧道进入网页。AgentCore 检查工厂范围，调用固定 SPARQL 模板，计算补货缺口，按业务日期核对供应商资质，并引用 SOP。Ontop 用 OWL 和 R2RML 将 SPARQL 重写为 Athena SQL，查询 S3 源表。勾选模型选项后，私网转接服务才将问题文本发给 DeepSeek，接收组件识别结果。
-- **本体治理**。VocBench 支持本体协作编辑、审核和导出。从 VocBench 指向 OWL 的虚线表示由维护者将获批版本发布到 Ontop。RDF4J 提供独立的 RDF 存储和 SHACL 校验，宁夏验证覆盖合规记录写入及两类反例拒绝。VocBench 的多角色审批流程需要初始化管理员后验收。
-- **共享指标**。Cube 已用独立任务角色和 `sage-metrics` 工作组查询库存快照。宁夏实测得到华东缺口 40 件、缺料组件 1 个。Agent 与 BI 共用 Cube 指标接口属于下一阶段集成。现有 SAGE 问答经 Ontop 查询事实，并在 AgentCore 内计算补货缺口。
+- **本体治理**。VocBench 支持本体协作编辑、审核和导出。从 VocBench 指向 OWL 的虚线表示由维护者将获批版本发布到 Ontop。RDF4J 提供独立的 RDF 存储和 SHACL 校验，中国区验证覆盖合规记录写入及两类反例拒绝。VocBench 的多角色审批流程需要初始化管理员后验收。
+- **共享指标**。Cube 已用独立任务角色和 `sage-metrics` 工作组查询库存快照。中国区实测得到华东缺口 40 件、缺料组件 1 个。Agent 与 BI 共用 Cube 指标接口属于下一阶段集成。现有 SAGE 问答经 Ontop 查询事实，并在 AgentCore 内计算补货缺口。
 
 启用 Context 工作台时，Playground 和正式问答入口共用 AgentCore 的 WEB 端点。每次提问解析一次已发布版本，也可在工作台显式试问草稿。回答附带实际使用的版本，查询使用该版本的映射和工作组。
 
@@ -101,7 +101,7 @@ flowchart TB
 | `SageExtensions` | 用 `productionExtensions=true` 启用。复用 VPC 和 SSM 连接器，部署三个私网 Fargate 服务、加密 EFS 和指标工作组。部署后由表所有者授权 Cube 读取库存表。 |
 | `SageContext` | 用 `contextWorkbench=true` 启用。经 SSM 访问独立工作台，绑定 Glue 表，上传本体和映射，在 Playground 验证后发布版本。 [操作手册](context-workbench.md) |
 
-先按[宁夏运行手册](ningxia.md)完成基础部署和问答验收，再按[云上扩展运行手册](extensions.md)部署及验收扩展。浏览器入口均由 SSM 转发。运行下表命令后，保持相应终端会话开启。
+先按[中国区运行手册](china.md)完成基础部署和问答验收，再按[云上扩展运行手册](extensions.md)部署及验收扩展。浏览器入口均由 SSM 转发。运行下表命令后，保持相应终端会话开启。
 
 CDK 将容器镜像发布到 ECR，服务日志进入 CloudWatch。Fargate、Ontop Portal 和扩展服务使用私网入口。部署时给 Ontop 与 Cube 配置独立的任务角色和 Lake Formation 授权，分别使用各自的 Athena 工作组。
 
@@ -118,7 +118,7 @@ CDK 将容器镜像发布到 ECR，服务日志进入 CloudWatch。Fargate、Ont
 
 | 位置 | 内容 |
 | --- | --- |
-| [宁夏运行手册](ningxia.md) | CDK 部署、数据装载、浏览器访问、验收和资源回收。 |
+| [中国区运行手册](china.md) | CDK 部署、数据装载、浏览器访问、验收和资源回收。 |
 | [基础 CDK 栈](../../deploy/stacks.ts) | 数据湖与问答运行环境。 |
 | [扩展 CDK 栈](../../deploy/extensions.ts) | VocBench、RDF4J 和 Cube 的私网部署。 |
 | [Ontop](../../runtime/ontop/) | OWL、R2RML、镜像及 Athena JDBC 启动。 |
@@ -137,7 +137,7 @@ npm run build
 npx cdk --app 'npx tsx bin/sage.ts' synth SageData SageRuntime -c sessionAccess=true
 ```
 
-测试使用合成查询结果。CDK synth 不会部署 AWS 资源。宁夏实测需要 AWS 中国区权限、可用的 Docker BuildKit 和 AWS CLI。第三方 Ontop 镜像及 Athena JDBC 驱动在构建时获取，其适用条款见各自上游。 [Ontop](https://ontop-vkg.org/) · [Athena JDBC](https://docs.aws.amazon.com/athena/latest/ug/jdbc-v2.html)
+测试使用合成查询结果。CDK synth 不会部署 AWS 资源。中国区实测需要亚马逊云科技中国区权限、可用的 Docker BuildKit 和 AWS CLI。第三方 Ontop 镜像及 Athena JDBC 驱动在构建时获取，其适用条款见各自上游。 [Ontop](https://ontop-vkg.org/) · [Athena JDBC](https://docs.aws.amazon.com/athena/latest/ug/jdbc-v2.html)
 
 
 ## 阶段与验收记录
@@ -145,12 +145,12 @@ npx cdk --app 'npx tsx bin/sage.ts' synth SageData SageRuntime -c sessionAccess=
 | 阶段 | 记录 |
 | --- | --- |
 | T1 扩展验证 | [VocBench](t1-vocbench.md) · [RDF4J](t1-rdf4j.md) · [Cube](t1-cube.md) |
-| T2 企业身份与 API | [部署](t2-ningxia.md) · [契约](t2-contract.md) |
-| T3 工作台 | [部署](t3-ningxia.md) · [界面](t3-ui.md) |
-| T4 Glue 与 SOP | [部署](t4-ningxia.md) · [契约](t4-contract.md) |
-| T5 本体治理 | [部署](t5-ningxia.md) · [契约](t5-contract.md) |
-| T6 质量校验 | [部署](t6-ningxia.md) · [契约](t6-contract.md) |
-| T7 共享指标 | [部署](t7-ningxia.md) · [契约](t7-contract.md) |
-| T8 审计与发布 | [部署](t8-ningxia.md) · [契约](t8-contract.md) |
-| T9 受控问答 | [部署](t9-ningxia.md) · [契约](t9-contract.md) |
-| T10 交付演练 | [全新安装](t10-fresh.md) · [原地升级](t10-ningxia.md) · [恢复](t10-restore.md) · [运行控制](t10-controls.md) |
+| T2 企业身份与 API | [部署](t2-china.md) · [契约](t2-contract.md) |
+| T3 工作台 | [部署](t3-china.md) · [界面](t3-ui.md) |
+| T4 Glue 与 SOP | [部署](t4-china.md) · [契约](t4-contract.md) |
+| T5 本体治理 | [部署](t5-china.md) · [契约](t5-contract.md) |
+| T6 质量校验 | [部署](t6-china.md) · [契约](t6-contract.md) |
+| T7 共享指标 | [部署](t7-china.md) · [契约](t7-contract.md) |
+| T8 审计与发布 | [部署](t8-china.md) · [契约](t8-contract.md) |
+| T9 受控问答 | [部署](t9-china.md) · [契约](t9-contract.md) |
+| T10 交付演练 | [全新安装](t10-fresh.md) · [原地升级](t10-china.md) · [恢复](t10-restore.md) · [运行控制](t10-controls.md) |

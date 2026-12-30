@@ -1,6 +1,6 @@
 # T1 · RDF4J SHACL HTTP 验证
 
-2026-12-26 在 AWS 宁夏 `cn-northwest-1` 的 `SageExtensions` 验证。请求经 `SageRuntime` 的 SSM 连接器到达 `rdf4j.extensions.sage.internal:8080`。云端 `GET /rdf4j-server/protocol` 返回 HTTP 200 和协议版本 `12`。[基线 `cb33c70` 的 Dockerfile](../../extensions/rdf4j/Dockerfile)固定 RDF4J Server/Workbench 5.3.2。
+2026-12-26 在亚马逊云科技中国区 `cn-northwest-1` 的 `SageExtensions` 验证。请求经 `SageRuntime` 的 SSM 连接器到达 `rdf4j.extensions.sage.internal:8080`。云端 `GET /rdf4j-server/protocol` 返回 HTTP 200 和协议版本 `12`。[基线 `cb33c70` 的 Dockerfile](../../extensions/rdf4j/Dockerfile)固定 RDF4J Server/Workbench 5.3.2。
 
 ## 复现
 
@@ -40,4 +40,4 @@ node extensions/rdf4j/t1-shacl.mjs http://127.0.0.1:28082/rdf4j-server/
 
 `MemoryStore` 证据仓库于 13:08:26 UTC 删除成功，`DELETE` 返回 204，随后 `/size` 返回 404。四个 `NativeStore` 仓库中有三个在 HTTP 重试后返回删除 204。13:09:45 UTC 复查时，剩下的证据仓库 `sage-t1-shacl-8816c3fb-a64d-4920-ac0e-c68ac2b44567` 的 `/size` 返回 404，仓库列表中无本次仓库，但该仓库的删除仍因 EFS `.nfs` 文件返回 500，文件级清理待确认。最后，本机 `28082` 已停止监听，SSM 历史状态为 `Terminated`。
 
-13:11:17 UTC，经新的宁夏 SSM 隧道，仅对上述完整仓库 ID 重试了一次 HTTP `DELETE`。返回 HTTP 500，响应仍指出该目录下的 EFS `.nfs` 文件无法删除，随后 `/size` 返回 404。截至此次复核，API 中的仓库已移除，文件级清理仍被阻塞。复核后本机 `28082` 已关闭，此次 SSM 会话状态为 `Terminated`。
+13:11:17 UTC，经新的中国区 SSM 隧道，仅对上述完整仓库 ID 重试了一次 HTTP `DELETE`。返回 HTTP 500，响应仍指出该目录下的 EFS `.nfs` 文件无法删除，随后 `/size` 返回 404。截至此次复核，API 中的仓库已移除，文件级清理仍被阻塞。复核后本机 `28082` 已关闭，此次 SSM 会话状态为 `Terminated`。
