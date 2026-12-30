@@ -10,7 +10,7 @@ SAGE 是在亚马逊云科技中国区运行的数据 Agent 上下文平台。�
 - **自动生成，人工把关**：扫描 Glue 表结构并用 Athena 抽样画像，由 LLM 归纳概念、关系、指标、已验证查询和候选业务规则；所有输出逐项校验，人工确认的内容不会被再次扫描覆盖。
 - **确定性指标**：指标有结构化定义（度量、允许的维度、必带过滤、时间粒度），由编译器按声明的多对一关系生成 SQL，拒绝歧义路径和重复计数。Agent 优先用 `query_metric`，无法绑定指标时才由模型写 SQL。
 - **质量与发布门禁**：业务规则（SQL 断言）与标准问题（预期结果）在提交时自动运行，不通过不能批准；另有每日规则检查和告警。
-- **本体编辑**：可视化编辑、撤销重做、AI 修改建议（人工确认后应用）、能力问题覆盖检查，支持 Turtle 导入导出。
+- **本体编辑**：可视化编辑、撤销重做、AI 修改建议和能力问题覆盖检查。支持用 W3C Turtle 交换本体，以 OWL、RDFS 和 SKOS 表达概念与关系。 [标准支持范围与导入示例](docs/guide/ontology.md#导入本体)
 - **权限**：企业 OIDC 用户组映射为访问组；每次查询先经 `EXPLAIN` 校验，再以该组的 IAM 角色执行，由 Lake Formation 数据单元过滤器强制行列权限，审计可追溯到具体用户。
 - **接入**：Playground 经 Bedrock AgentCore 问答；外部 Agent 通过 MCP 使用 `list_contexts`、`search_context`、`describe_table`、`query_metric`、`execute_sql`。
 
