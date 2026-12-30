@@ -15,9 +15,9 @@
 
 计划员可查询获准工厂的指标。具备草稿权限的指标负责人、编辑者或管理员可打开「指标负责人操作」，点击「对照草稿口径」。默认快照上，当前口径用现有库存计算可用量，草稿口径计入计划到货，显示 **40 件／1 种**与 **0 件／0 种**。对照使用同一工厂和快照，通过独立的草稿接口读取。T7 的草稿操作范围是预览及对照，发布编排进入 T8。[指标接口契约](t7-contract.md)
 
-## 宁夏工作台
+## 中国区工作台
 
-在仓库根目录启动现有同源代理。此入口依赖已部署的 T7 Domains 配置及已登记的 `inventory-t7-east` 数据源。[宁夏部署与验收](t7-ningxia.md)
+在仓库根目录启动现有同源代理。此入口依赖已部署的 T7 Domains 配置及已登记的 `inventory-t7-east` 数据源。[中国区部署与验收](t7-china.md)
 
 ```bash
 AWS_PROFILE=cn node scripts/open-t3.mjs planner-east
@@ -26,7 +26,7 @@ AWS_PROFILE=cn node scripts/open-t3.mjs metric-owner-east
 
 ## 受控 BI 查询
 
-示例使用现有宁夏 SSM 通道和 KMS 短期合成身份 `bi-east`，向工作台使用的 `POST /v1/domains/replenishment/metrics/query` 发起请求。该身份仅有华东补货指标读取权限。脚本输出一条 JSON，可读入 BI 工具并展开 `rows`。保留 `snapshotId`、`dataAsOf` 和 `provenance` 可与浏览器结果对照。
+示例使用现有中国区 SSM 通道和 KMS 短期合成身份 `bi-east`，向工作台使用的 `POST /v1/domains/replenishment/metrics/query` 发起请求。该身份仅有华东补货指标读取权限。脚本输出一条 JSON，可读入 BI 工具并展开 `rows`。保留 `snapshotId`、`dataAsOf` 和 `provenance` 可与浏览器结果对照。
 
 ```bash
 AWS_PROFILE=cn node scripts/t7-bi.mjs --snapshot replenishment-east-2026-06-15t0100z
@@ -43,4 +43,4 @@ npm run build
 npm --prefix runtime/domains test
 ```
 
-本机 Orca 浏览器运行工作台、同源代理、Domains 路由及角色鉴权，使用内存存储和固定 Cube 响应进行验证。宁夏执行结果由部署验收记录提供。
+本机 Orca 浏览器运行工作台、同源代理、Domains 路由及角色鉴权，使用内存存储和固定 Cube 响应进行验证。中国区执行结果由部署验收记录提供。

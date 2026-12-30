@@ -17,11 +17,11 @@ Data agents also consume Contexts over MCP; they do not use the UI, but the UI m
 
 ## Product Purpose
 
-SAGE is an AWS China (Ningxia) alternative to the Context Ontology Accelerator. It connects to a customer's own Athena and Glue, turns tables and documents into a reviewed semantic model (concepts, relationships, metrics, verified queries, SOP sections, business rules, standard questions), and serves that context to data agents over MCP with SQL executed under Lake Formation permissions per user group. Success: an organisation can onboard a business domain as a Context without redeploying, and every answer is correct, governed and explainable.
+SAGE is an Amazon Web Services China alternative to the Context Ontology Accelerator. It connects to a customer's own Athena and Glue, turns tables and documents into a reviewed semantic model (concepts, relationships, metrics, verified queries, SOP sections, business rules, standard questions), and serves that context to data agents over MCP with SQL executed under Lake Formation permissions per user group. Success: an organisation can onboard a business domain as a Context without redeploying, and every answer is correct, governed and explainable.
 
 ## Positioning
 
-Ontology-centric context built automatically (scan plus LLM) and governed lightly: drafts, independent review, a release gate of business rules and standard questions, deterministic metric compilation, and Lake Formation row-level permissions per user. It runs entirely in AWS China regions on the customer's own data.
+Ontology-centric context built automatically (scan plus LLM) and governed lightly: drafts, independent review, a release gate of business rules and standard questions, deterministic metric compilation, and Lake Formation row-level permissions per user. It runs entirely in Amazon Web Services China regions on the customer's own data.
 
 ## Operating Context
 

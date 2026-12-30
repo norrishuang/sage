@@ -25,6 +25,7 @@ function run(config, script = 'bin/production.ts') {
     SAGE_DEPLOY_CONFIG: file, CDK_OUTDIR: directory, CDK_CONTEXT_JSON: JSON.stringify({
       ['availability-zones:account=' + config.account + ':region=cn-northwest-1']:
         ['cn-northwest-1a', 'cn-northwest-1b', 'cn-northwest-1c'],
+      ['availability-zones:account=' + config.account + ':region=cn-north-1']: ['cn-north-1a', 'cn-north-1b', 'cn-north-1d'],
     }),
   } });
   return { ...result, directory };
@@ -256,4 +257,21 @@ test('the model relay listener forwards every relay action the semantic agent ca
     assert.ok(paths.length, 'the relay listener has rules');
     for (const action of actions) assert.ok(paths.includes('/internal/model/semantic-' + action), action + ' in ' + JSON.stringify(paths));
   }
+});
+
+test('the deployment goes to cn-northwest-1 unless the configuration names another China region', () => {
+  const regions = manifest => [...new Set(Object.values(manifest.artifacts).filter(item => item.type === 'aws:cloudformation:stack')
+    .map(item => item.environment.split('/').at(-1)))];
+  assert.deepEqual(regions(light.manifest), ['cn-northwest-1']);
+  // Every ARN of the configuration must be in the deployment region.
+  const inNorth = JSON.parse(JSON.stringify(lightweight).replaceAll('cn-northwest-1', 'cn-north-1'));
+  assert.deepEqual(regions(synth({ ...inNorth, region: 'cn-north-1' }).manifest), ['cn-north-1']);
+  for (const region of ['us-east-1', 'cn-north-2', 7]) {
+    const { status, stderr } = run({ ...lightweight, region });
+    assert.notEqual(status, 0);
+    assert.match(stderr, /region must be one of cn-northwest-1, cn-north-1/);
+  }
+  const { status, stderr } = run({ ...lightweight, region: 'cn-north-1' });
+  assert.notEqual(status, 0);
+  assert.match(stderr, /Invalid ingress\.certificateArn/);
 });

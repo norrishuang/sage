@@ -1,4 +1,4 @@
-# SAGE T10 宁夏交付手册
+# SAGE T10 中国区交付手册
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
@@ -8,7 +8,7 @@
 
 ## 用户入口
 
-在本机保持下列进程运行，在浏览器打开输出的地址。程序通过 Session Manager 选择宁夏私网工作台，并用 `SageDomainsTestIdentity` 的 KMS 密钥为授权的验收身份签发短期会话。华东计划员使用 `planner-east`，编辑、审核及发布分别使用 `editor-east`、`reviewer-east`、`publisher-east`。退出时用 `Ctrl+C` 回收转发。
+在本机保持下列进程运行，在浏览器打开输出的地址。程序通过 Session Manager 选择中国区私网工作台，并用 `SageDomainsTestIdentity` 的 KMS 密钥为授权的验收身份签发短期会话。华东计划员使用 `planner-east`，编辑、审核及发布分别使用 `editor-east`、`reviewer-east`、`publisher-east`。退出时用 `Ctrl+C` 回收转发。
 
 ```bash
 AWS_PROFILE=cn node scripts/open-t3.mjs planner-east
@@ -24,7 +24,7 @@ node scripts/t9-browser.mjs "$workbench_url"
 
 ## 升级预检
 
-在干净的源码目录使用 AWS CLI v2、Node.js 22+、npm、jq、shasum、Session Manager 插件及 Docker Buildx。Docker 需要支持 AgentCore 的 Linux ARM64 与 Fargate 的 Linux AMD64。`cn` 具备宁夏 CDK bootstrap 角色、既有 KMS 合成身份签名和 SSM 转发权限。ECS、ECR、AgentCore、CloudWatch 与 Athena 的验收查询使用账号中已有的只读角色，见[权限说明](operator-iam.md)。若默认 AWS 配置未注册该角色，按账户的角色授权将 `SAGE_T10_OBSERVE_CONFIG` 指向包含 `cn` 与该角色的 AWS 配置文件。现有批准的 DeepSeek 模型和 ECS 引用由运行栈元数据取得，VocBench 继续在任务内用官方 `asm-exec` 解析其引用。
+在干净的源码目录使用 AWS CLI v2、Node.js 22+、npm、jq、shasum、Session Manager 插件及 Docker Buildx。Docker 需要支持 AgentCore 的 Linux ARM64 与 Fargate 的 Linux AMD64。`cn` 具备中国区 CDK bootstrap 角色、既有 KMS 合成身份签名和 SSM 转发权限。ECS、ECR、AgentCore、CloudWatch 与 Athena 的验收查询使用账号中已有的只读角色，见[权限说明](operator-iam.md)。若默认 AWS 配置未注册该角色，按账户的角色授权将 `SAGE_T10_OBSERVE_CONFIG` 指向包含 `cn` 与该角色的 AWS 配置文件。现有批准的 DeepSeek 模型和 ECS 引用由运行栈元数据取得，VocBench 继续在任务内用官方 `asm-exec` 解析其引用。
 
 ```bash
 npm ci
@@ -52,15 +52,15 @@ git archive 6edb272 | tar -x -C "$old_source"
   npm ci
   npm ci --prefix runtime/agent
   export SAGE_T9_RUNTIME_CDK_OUT="$assemblies/baseline"
-  bash scripts/t9-ningxia.sh runtime-synth --strict --quiet
+  bash scripts/t9-china.sh runtime-synth --strict --quiet
 )
-bash scripts/t10-ningxia.sh verify-live runtime "$assemblies/baseline"
-bash scripts/t10-ningxia.sh synth runtime "$assemblies/normal"
-bash scripts/t10-ningxia.sh synth domains "$assemblies/domains"
-bash scripts/t10-ningxia.sh synth data "$assemblies/data-normal"
-bash scripts/t10-ningxia.sh verify-live domains "$assemblies/domains"
-bash scripts/t10-ningxia.sh verify-live data "$assemblies/data-normal"
-bash scripts/t10-ningxia.sh diff runtime "$assemblies/normal"
+bash scripts/t10-china.sh verify-live runtime "$assemblies/baseline"
+bash scripts/t10-china.sh synth runtime "$assemblies/normal"
+bash scripts/t10-china.sh synth domains "$assemblies/domains"
+bash scripts/t10-china.sh synth data "$assemblies/data-normal"
+bash scripts/t10-china.sh verify-live domains "$assemblies/domains"
+bash scripts/t10-china.sh verify-live data "$assemblies/data-normal"
+bash scripts/t10-china.sh diff runtime "$assemblies/normal"
 ```
 
 从旧程序集的 `SageRuntime.assets.json` 查出 Agent 及 AgentCore 镜像标签，再用只读角色核对旧标签的摘要。若使用独立 AWS 配置，保留它对 `cn` 源身份的引用。
@@ -77,8 +77,8 @@ AWS_CONFIG_FILE="${SAGE_T10_OBSERVE_CONFIG:-$HOME/.aws/config}" \
 首次升级的变更应仅为 Agent 的 ECS 任务定义及 AgentCore 镜像。停止并检查任何未计划的权限修改或持久资源替换，随后由同一操作者应用已审查的程序集。每次切换后核对 `WEB` 为 `READY`、ECS 部署完成且实际摘要正确，再做应用探测。CDK 会显示涉及权限扩大的变更以供操作者确认。
 
 ```bash
-DOCKER_BUILDKIT=1 bash scripts/t10-ningxia.sh deploy runtime "$assemblies/normal"
-bash scripts/t10-ningxia.sh verify-live runtime "$assemblies/normal"
+DOCKER_BUILDKIT=1 bash scripts/t10-china.sh deploy runtime "$assemblies/normal"
+bash scripts/t10-china.sh verify-live runtime "$assemblies/normal"
 node scripts/t10-health.mjs
 node scripts/t9-api.mjs checks
 ```
@@ -98,16 +98,16 @@ node scripts/t9-api.mjs checks
 
 ```bash
 node scripts/t10-release.mjs switch rollback-20261227 "$new_pointer" "$old_release"
-bash scripts/t10-ningxia.sh diff runtime "$assemblies/baseline"
-bash scripts/t10-ningxia.sh deploy runtime "$assemblies/baseline"
-bash scripts/t10-ningxia.sh verify-live runtime "$assemblies/baseline"
+bash scripts/t10-china.sh diff runtime "$assemblies/baseline"
+bash scripts/t10-china.sh deploy runtime "$assemblies/baseline"
+bash scripts/t10-china.sh verify-live runtime "$assemblies/baseline"
 node scripts/t10-health.mjs
 node scripts/t9-api.mjs checks
 node scripts/t7-core.mjs
 
-bash scripts/t10-ningxia.sh diff runtime "$assemblies/normal"
-bash scripts/t10-ningxia.sh deploy runtime "$assemblies/normal"
-bash scripts/t10-ningxia.sh verify-live runtime "$assemblies/normal"
+bash scripts/t10-china.sh diff runtime "$assemblies/normal"
+bash scripts/t10-china.sh deploy runtime "$assemblies/normal"
+bash scripts/t10-china.sh verify-live runtime "$assemblies/normal"
 node scripts/t10-health.mjs
 node scripts/t10-release.mjs switch forward-20261227 "$rollback_pointer" "$new_release"
 node scripts/t9-api.mjs checks
@@ -121,22 +121,22 @@ node scripts/t7-core.mjs
 按[运行控制手册](t10-controls.md)测试外部模型禁用、撤销供应读取、恢复权限及角色矩阵。使用下列程序集通过同一个操作者切换，两次写入间保留实际云端探测时间。
 
 ```bash
-bash scripts/t10-ningxia.sh synth runtime "$assemblies/model-disabled" model-disabled
-bash scripts/t10-ningxia.sh diff runtime "$assemblies/model-disabled"
-bash scripts/t10-ningxia.sh deploy runtime "$assemblies/model-disabled"
+bash scripts/t10-china.sh synth runtime "$assemblies/model-disabled" model-disabled
+bash scripts/t10-china.sh diff runtime "$assemblies/model-disabled"
+bash scripts/t10-china.sh deploy runtime "$assemblies/model-disabled"
 node scripts/t10-health.mjs
 node scripts/t10-controls.mjs disabled
-bash scripts/t10-ningxia.sh diff runtime "$assemblies/normal"
-bash scripts/t10-ningxia.sh deploy runtime "$assemblies/normal"
+bash scripts/t10-china.sh diff runtime "$assemblies/normal"
+bash scripts/t10-china.sh deploy runtime "$assemblies/normal"
 node scripts/t10-health.mjs
 node scripts/t10-controls.mjs enabled
 
-bash scripts/t10-ningxia.sh synth data "$assemblies/supply-blocked" supply-blocked
-bash scripts/t10-ningxia.sh diff data "$assemblies/supply-blocked"
-bash scripts/t10-ningxia.sh deploy data "$assemblies/supply-blocked"
+bash scripts/t10-china.sh synth data "$assemblies/supply-blocked" supply-blocked
+bash scripts/t10-china.sh diff data "$assemblies/supply-blocked"
+bash scripts/t10-china.sh deploy data "$assemblies/supply-blocked"
 node scripts/t10-controls.mjs outage
-bash scripts/t10-ningxia.sh diff data "$assemblies/data-normal"
-bash scripts/t10-ningxia.sh deploy data "$assemblies/data-normal"
+bash scripts/t10-china.sh diff data "$assemblies/data-normal"
+bash scripts/t10-china.sh deploy data "$assemblies/data-normal"
 node scripts/t10-controls.mjs recovered
 node scripts/t10-controls.mjs matrix
 ```
@@ -150,8 +150,8 @@ for target in runtime domains data; do
     domains) assembly=domains ;;
     data) assembly=data-normal ;;
   esac
-  bash scripts/t10-ningxia.sh verify-live "$target" "$assemblies/$assembly"
-  bash scripts/t10-ningxia.sh diff "$target" "$assemblies/$assembly"
+  bash scripts/t10-china.sh verify-live "$target" "$assemblies/$assembly"
+  bash scripts/t10-china.sh diff "$target" "$assemblies/$assembly"
 done
 node scripts/t10-health.mjs
 node scripts/t10-release.mjs read
@@ -165,7 +165,7 @@ AWS_CONFIG_FILE="${SAGE_T10_OBSERVE_CONFIG:-$HOME/.aws/config}" SAGE_T9_OBSERVE_
 | 组件 | 版本 |
 | --- | --- |
 | CDK CLI / CDK library / constructs | `2.1022.0` / `2.204.0` / `10.4.2` |
-| 宁夏 CDK bootstrap | `28` |
+| 中国区 CDK bootstrap | `28` |
 | Node.js 容器基镜像 | `22-bookworm-slim`，部署后以镜像摘要核对 |
 | AWS SDK for JavaScript Bedrock AgentCore 客户端 | `3.1197.0` |
 | 既有获准的外部模型 | `deepseek-v4-flash` |
@@ -175,7 +175,7 @@ AWS_CONFIG_FILE="${SAGE_T10_OBSERVE_CONFIG:-$HOME/.aws/config}" SAGE_T9_OBSERVE_
 | Ontop / Athena JDBC | `5.5.0` / `2.3.0.1001` |
 | 官方 `asm-exec` / Secrets Manager Agent 构建 | `554ab0a7` / `e374c491` |
 
-## 2026-12-27 宁夏演练记录
+## 2026-12-27 中国区演练记录
 
 时间为 UTC。基线源版本为 `6edb272`，本机使用 Node.js `26.11.1`、npm `11.20.0`、AWS CLI `2.43.2` 和 Docker Buildx `0.39.1`。独立源码目录无 `.sage-local`。其 TypeScript 构建及三份严格 CDK 合成通过，生成的规范化模板与用于演练的程序集逐一一致。另一次本地运行通过 69 项运行时及界面测试。
 

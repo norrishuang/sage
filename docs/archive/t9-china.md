@@ -1,12 +1,12 @@
-# SAGE T9 宁夏问答验收
+# SAGE T9 中国区问答验收
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-T9 通过已认证的工作台 `POST /v1/ask` 使用宁夏 AgentCore Runtime 的 HTTP `WEB` 端点。Domains 根据现有 OIDC 身份选定业务域和工厂，在一轮中固定一份发布清单。AgentCore 编排问法和结论，Cube 读取指标，Ontop 读取业务明细，BI 使用同一 Cube 模型。部署使用 `cn` profile 和 `cn-northwest-1`。[服务接口](t9-contract.md) · [操作说明](t9-ui.md)
+T9 通过已认证的工作台 `POST /v1/ask` 使用中国区 AgentCore Runtime 的 HTTP `WEB` 端点。Domains 根据现有 OIDC 身份选定业务域和工厂，在一轮中固定一份发布清单。AgentCore 编排问法和结论，Cube 读取指标，Ontop 读取业务明细，BI 使用同一 Cube 模型。部署使用 `cn` profile 和 `cn-northwest-1`。[服务接口](t9-contract.md) · [操作说明](t9-ui.md)
 
 ## 部署与切换
 
-在干净目录安装 Node.js 22+、AWS CLI v2、Session Manager 插件、jq 及同时支持 ARM64 和 AMD64 的 Docker Buildx。部署沿用现有 T4–T8 产品栈、签名身份、私网连接器、AgentCore `WEB` 及模型的 ECS 引用。T9 的固定意图模式在宁夏处理。原 Agent 已有的外发选项按原审批范围运行。
+在干净目录安装 Node.js 22+、AWS CLI v2、Session Manager 插件、jq 及同时支持 ARM64 和 AMD64 的 Docker Buildx。部署沿用现有 T4–T8 产品栈、签名身份、私网连接器、AgentCore `WEB` 及模型的 ECS 引用。T9 的固定意图模式在中国区处理。原 Agent 已有的外发选项按原审批范围运行。
 
 ```bash
 npm ci
@@ -14,19 +14,19 @@ npm ci --prefix runtime/domains
 npm ci --prefix runtime/agent
 npm ci --prefix runtime/context
 npm run build
-bash scripts/t9-ningxia.sh data-diff --no-change-set
-bash scripts/t9-ningxia.sh data-deploy --require-approval never
-bash scripts/t9-ningxia.sh runtime-diff --no-change-set
-DOCKER_BUILDKIT=1 bash scripts/t9-ningxia.sh runtime-deploy --require-approval never
-bash scripts/t9-ningxia.sh domains-diff candidate --no-change-set
-DOCKER_BUILDKIT=1 bash scripts/t9-ningxia.sh domains-deploy candidate --require-approval never
+bash scripts/t9-china.sh data-diff --no-change-set
+bash scripts/t9-china.sh data-deploy --require-approval never
+bash scripts/t9-china.sh runtime-diff --no-change-set
+DOCKER_BUILDKIT=1 bash scripts/t9-china.sh runtime-deploy --require-approval never
+bash scripts/t9-china.sh domains-diff candidate --no-change-set
+DOCKER_BUILDKIT=1 bash scripts/t9-china.sh domains-deploy candidate --require-approval never
 node scripts/t9-api.mjs register
 node scripts/t9-api.mjs prepare
 node scripts/t9-api.mjs publish
 node scripts/t9-api.mjs checks /v1/ask/t9
 node scripts/t9-api.mjs dual /v1/ask/t9
-bash scripts/t9-ningxia.sh domains-diff active --no-change-set
-DOCKER_BUILDKIT=1 bash scripts/t9-ningxia.sh domains-deploy active --require-approval never
+bash scripts/t9-china.sh domains-diff active --no-change-set
+DOCKER_BUILDKIT=1 bash scripts/t9-china.sh domains-deploy active --require-approval never
 node scripts/t9-api.mjs checks
 node scripts/t9-api.mjs race-prepare
 node scripts/t9-api.mjs race
@@ -36,7 +36,7 @@ node scripts/t9-api.mjs race
 
 候选阶段在 `/v1/ask/t9` 运行 T9，原 `/v1/ask` 可用于同环境对比。激活后 `/v1/ask` 服务正式客户端，候选路由关闭。原应用的 `/api/ask` 可用对应 SSM 入口做兼容回归。
 
-部署回退时先通过 T8 发布记录回滚到已核准版本。随后用 `bash scripts/t9-ningxia.sh domains-deploy rollback --require-approval never` 恢复原正式处理器。若需要回退 AgentCore 代码，使用前一次已验证源目录和同一 Runtime 部署参数部署其镜像。三种操作均应明确记录 CloudFormation 或 T8 审计事件。
+部署回退时先通过 T8 发布记录回滚到已核准版本。随后用 `bash scripts/t9-china.sh domains-deploy rollback --require-approval never` 恢复原正式处理器。若需要回退 AgentCore 代码，使用前一次已验证源目录和同一 Runtime 部署参数部署其镜像。三种操作均应明确记录 CloudFormation 或 T8 审计事件。
 
 ## 使用工作台
 
@@ -53,10 +53,10 @@ node scripts/t9-api.mjs race
 浏览器检查可使用现有启动器的 `--no-open` 输出，再以本机 URL 运行 `node scripts/t9-browser.mjs <base-url>`。浏览器脚本中的前端故障注入属于界面断言。需要确认实际服务失败时，在候选阶段仅阻断 T9 专用合成数据的读取，运行 `node scripts/t9-api.mjs outage /v1/ask/t9`，随后恢复读取并重新验收。
 
 ```bash
-bash scripts/t9-ningxia.sh data-diff -c t9SupplyRead=blocked --no-change-set
-bash scripts/t9-ningxia.sh data-deploy -c t9SupplyRead=blocked --require-approval never
+bash scripts/t9-china.sh data-diff -c t9SupplyRead=blocked --no-change-set
+bash scripts/t9-china.sh data-deploy -c t9SupplyRead=blocked --require-approval never
 node scripts/t9-api.mjs outage /v1/ask/t9
-bash scripts/t9-ningxia.sh data-deploy --require-approval never
+bash scripts/t9-china.sh data-deploy --require-approval never
 ```
 
 ## 云端证据
@@ -67,7 +67,7 @@ bash scripts/t9-ningxia.sh data-deploy --require-approval never
 
 - `SageT9Data` 部署了 Glue 供应表和 Lake Formation 表授权。正式盘点前补齐原样例 BOM 和资格记录编号，并添加同快照报价适用期。T4 数据负责人提交 SOP 第 1 版的请求为 `7185f69d-49ec-44a1-9ed7-7e2bfb463a4d`。
 - `SageRuntime` 为 `UPDATE_COMPLETE`，AgentCore `WEB` 已报告 `READY`，生效版本为 3。旧问答通过 `/api/ask` 的固定及获准 DeepSeek 测试均返回组件 A、缺口 40 和成品编号 P-01/P-02。
-- 第一次候选 Domains 启动失败。宁夏实际构建文件 `deploy/t5-runtime/Dockerfile` 漏装 T9 模块，ECS 保持旧任务提供服务。修正后在本机构建 Linux AMD64 镜像并验证模块导入。该次失败发布已通过 CloudFormation 回滚至 `UPDATE_ROLLBACK_COMPLETE`。
+- 第一次候选 Domains 启动失败。中国区实际构建文件 `deploy/t5-runtime/Dockerfile` 漏装 T9 模块，ECS 保持旧任务提供服务。修正后在本机构建 Linux AMD64 镜像并验证模块导入。该次失败发布已通过 CloudFormation 回滚至 `UPDATE_ROLLBACK_COMPLETE`。
 - 切换前 T2 完成 42 项 HTTP 验证，T3 完成 13 组浏览器检查。既有 Agent、Context 指针、Cube 扩展和 T6 报告也通过烟测。
 - 修正后的 Domains 候选部署为 `UPDATE_COMPLETE`，任务定义 `SageDomainsTask5662A8EF:15` 的 Domains 和 Ontop 均为 `HEALTHY`。数据负责人请求 `60fd9469-ae89-4ff7-8c02-aa55509bb31a` 实际探测并登记 14 列的供应表修订 1。
 - 候选计划员请求 `f2be6a79-9f89-4e28-b0ee-028e7516bed0` 调用 `InvokeAgentRuntime` 计划阶段 `eefaa767-669a-4506-8146-688a7e6977f8` 和呈现阶段 `2c7779e4-794e-4b05-9879-4d51261aba13`。两个 AgentCore 应用事件均与同一 Domains 请求关联。BI 请求 `610a4830-6996-4643-83d9-aa7f2d112743` 匹配同一华东发布、Cube 修订和快照，结果均为 40 件、1 种。
@@ -88,4 +88,4 @@ bash scripts/t9-ningxia.sh data-deploy --require-approval never
 
 `SageRuntime`、`SageT9Data`、`SageDomains` 均为 `UPDATE_COMPLETE`，最终标准部署参数的三个 CDK 差异检查均为零。正式工作台以 T9 现货口径服务，AgentCore `WEB` 生效版本为 3。旧 Agent、Context 指针、Cube 扩展和 T6 历史报告在切换后再次通过烟测。脱敏证据位于 `.sage-local/t9-final-audit.jsonl` 和对应 API、浏览器、部署日志。
 
-最终审计关联 57 个请求并核对 41 条成功、2 条失败的实际 Athena 执行。失败记录来自供应权限演练和恢复过渡期间。验收浏览器标签、SSM 转发、临时 Docker 配置和源码副本已清理。宁夏连接器的活动 SSM 会话数为 0，构建虚拟机已停止。
+最终审计关联 57 个请求并核对 41 条成功、2 条失败的实际 Athena 执行。失败记录来自供应权限演练和恢复过渡期间。验收浏览器标签、SSM 转发、临时 Docker 配置和源码副本已清理。中国区连接器的活动 SSM 会话数为 0，构建虚拟机已停止。

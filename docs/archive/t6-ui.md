@@ -8,7 +8,7 @@
 
 在「发布」打开专用候选，可查看当前门槛记录和最近报告。发布者或管理员点击「请求发布」会调用实际发布路由。服务端缺少报告、发现违规、无法校验或发现输入变化时阻止请求，页面显示对应原因。通过后页面会显示「发布校验门槛已通过，等待发布流程接入」。此步骤止于 T8 的发布编排边界。
 
-## 宁夏浏览器入口
+## 中国区浏览器入口
 
 在仓库根目录启动现有同源代理。
 
@@ -17,7 +17,7 @@ AWS_PROFILE=cn AWS_REGION=cn-northwest-1 node scripts/open-t3.mjs quality-owner-
 AWS_PROFILE=cn AWS_REGION=cn-northwest-1 node scripts/open-t3.mjs publisher-east
 ```
 
-质量负责人可在 `/validation?domain=replenishment` 选择样本、触发校验及比较历史。发布者可在 `/releases/ontology?domain=replenishment` 验证发布门槛。浏览器请求仍受启动器的固定域、角色、同源 JSON 限制与服务器角色及工厂检查。正式候选、样本和部署步骤见宁夏 T6 验收记录。
+质量负责人可在 `/validation?domain=replenishment` 选择样本、触发校验及比较历史。发布者可在 `/releases/ontology?domain=replenishment` 验证发布门槛。浏览器请求仍受启动器的固定域、角色、同源 JSON 限制与服务器角色及工厂检查。正式候选、样本和部署步骤见中国区 T6 验收记录。
 
 ```bash
 npm --prefix runtime/domains test
@@ -27,6 +27,6 @@ UI 测试覆盖批次路由、角色可见性、校验与发布写入转发、�
 
 在本机 Orca 浏览器用 HTTP 测试替身验证了失败报告、修复重验、历史比较、刷新、后退、发布门槛阻断和 T8 边界提示。计划员直接访问时收到拒绝，导航没有校验入口。390 × 844 视口的批次详情无横向溢出。
 
-## 宁夏实测
+## 中国区实测
 
 2026-12-27 北京时间，使用部署后的页面运行有效、缺失结束日期、日期倒置和已修复四个合成快照。两次违规显示对应对象、字段与 SHACL 规则，发布请求均收到 409。有效和已修复两次发布请求均收到 501，页面显示已通过校验门槛并等待发布流程。浏览器比较缺日期与修复批次后，通过直接链接重开已修复批次。编辑者在只读失败批次内沿链接打开 `valid_to` 来源字段和绑定摘要的归档映射。浏览器验收脚本见 [scripts/t6-browser.mjs](../../scripts/t6-browser.mjs)。

@@ -8,7 +8,7 @@
 
 - 需要部署 T5 工作台、后端和隔离 Semantic Turkey 服务，配置 `replenishment/EAST` 项目与独立编辑者、审核者身份。取得项目 Base IRI，用于准备合成本体文件。
 - 需要一张已登记并通过 T4 扫描的 EAST 来源表。用数据负责人在「数据源」确认实际库、表、列名和最新修订。可用此前的库存夹具，也可使用 T5 专用的授权来源。
-- 在宁夏隔离验收环境为 `editor-east`、`reviewer-east`、`planner-east` 各启动一个入口。启动器使用固定合成身份，分别在不同的本机地址打开，适用于部署验收。
+- 在中国区隔离验收环境为 `editor-east`、`reviewer-east`、`planner-east` 各启动一个入口。启动器使用固定合成身份，分别在不同的本机地址打开，适用于部署验收。
 
 ```sh
 AWS_PROFILE=cn node scripts/open-t3.mjs editor-east --no-open

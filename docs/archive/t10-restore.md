@@ -1,4 +1,4 @@
-# T10 宁夏备份恢复
+# T10 中国区备份恢复
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
@@ -22,7 +22,7 @@
 
 ## 部署和 S3 复原
 
-需要 Node.js 22+、AWS CLI v2、jq、Session Manager 插件、可用的 `cn` 及现有 CDK bootstrap。源栈名从 [T9 宁夏部署记录](t9-ningxia.md) 获取。两份核心恢复栈的 CDK 代码与 T10 新装和升级栈独立。
+需要 Node.js 22+、AWS CLI v2、jq、Session Manager 插件、可用的 `cn` 及现有 CDK bootstrap。源栈名从 [T9 中国区部署记录](t9-china.md) 获取。两份核心恢复栈的 CDK 代码与 T10 新装和升级栈独立。
 
 ```bash
 npm ci
@@ -65,11 +65,11 @@ node scripts/t10-restore-source.mjs ask > .sage-local/recovery/source-ask.json
 5. 用 `bash scripts/t10-restore.sh probe-invoke <source> <包含 {} 的请求 JSON 文件>` 查看脱敏证据。任务退出码必须为 0 且 `evidence` 非空。重复源 RDF4J 读操作核对源图在观测期间未变化。
 6. 若验证任务失败，保留该任务的退出码和阶段。确认旧任务退出后，修正问题并在同一探针栈的部署参数中增加 `-c probeAttempt=2` 重新运行。该操作保留已恢复的 EFS。
 
-## 宁夏演练记录
+## 中国区演练记录
 
 ### S3 与问答
 
-- `SageT10Restore` 的栈 ID 后缀为 `8211c7f0-01d2-11f2-ae7a-0607d5d6c021`。使用 CDK CLI 2.1022.0、aws-cdk-lib 2.204.0、Node 26.11.1、AWS CLI 2.43.2、Lambda Python 3.12。初次直接调用 Lambda 受操作员权限拒绝，栈更新后仅向该宁夏操作员授予此函数调用权限。源对象读取保留在仅限清单前缀和版本的函数角色。
+- `SageT10Restore` 的栈 ID 后缀为 `8211c7f0-01d2-11f2-ae7a-0607d5d6c021`。使用 CDK CLI 2.1022.0、aws-cdk-lib 2.204.0、Node 26.11.1、AWS CLI 2.43.2、Lambda Python 3.12。初次直接调用 Lambda 受操作员权限拒绝，栈更新后仅向该中国区操作员授予此函数调用权限。源对象读取保留在仅限清单前缀和版本的函数角色。
 - 两次演练均归档 339 条版本记录，选择并核对 148 个还原对象。最终演练 `t10-20261227-b` 的索引 VersionId 为 `1441u9mfE_U0_ntxTIHPyOdhyvgIF9Mc`，索引 SHA-256 为 `e2ed117a5d1c7ce8d6475f10623833130508c59aa4647f473d7f000432a6c651`。
 - 固定点 `08:37:44Z`，源指针 `ll9C0mfAd3FkUI..0NQ9byZ7Hryipl4X`、修订 9。恢复读取 `release-0ca43a9df6a469acfbd768256d2b1fbf1d19248be0863469d2162525b33e6fc9`，内容摘要 `33be6cf8ff39b49ccb832e9f290fb6da44a237aeed28a9f77d3b7b2f13445e3e`。恢复的末次治理事件为 `08:37:43.412Z` 回退，前一发布为 `release-c42fabab7cb0d301a50e59dc9cef561e25ec6e7915ee71c79150a91453c09e7b`。恢复的 Context 版本为 `14bbf352-57ff-4693-96b3-72998613b45d`。
 - 封存 OWL SHA-256 为 `bc8672d8e60684ce6de31261cb96cd71f03a3b9fa9e9655f8ce56ec42929e96d`，映射为 `148f35291cef23564879c495b7ac97638914835d4b6ac50a93d3c66e5959ab4a`，SOP 为 `4cfbb73ebc19e84142aa29d6ba02e6c3399020097e6779cd203497898ac64448`，验证报告为 `16eac700c2e98c83722db6af33bae77c3075ce2df7becf5050a02c59eb7f0f8c`，回归证据为 `2ae24dd97f9d5bff0efaaa4080a5aa85ba53307a69c52a4ebe5e5308d5847f44`。恢复器从原发布记录解析这些依赖。
@@ -92,8 +92,8 @@ node scripts/t10-restore-source.mjs ask > .sage-local/recovery/source-ask.json
 
 演练资源包含同区版本桶、短期 AWS Backup 恢复点、EFS 存储、短时 Lambda/Fargate 和日志费用。归档桶、恢复桶和恢复点设置 7 天生命周期作为未清理时的上限目标，S3 生命周期执行有异步延迟，版本化桶的当前对象过期后其非当前版本另行计时。验证任务退出后删除两个 `SageT10RestoreProbe-*` 栈并等挂载目标删除。用 `delete-restored` 清理经过同一作业验证的恢复 EFS，再用 `delete-backup` 删除两个本演练恢复点。两者使用上述作业 ID 和尝试编号。用 `restore-cleanup-status` 和 `backup-cleanup-status` 等待 `filesystemAbsent:true` 和 `recoveryPointAbsent:true`。最后删除 `SageT10RestoreEfs` 和 `SageT10Restore` 并等到 `stack-delete-complete`。共享 CDK bootstrap 的内容寻址构建制品沿用原治理策略。
 
-本次范围为宁夏同账号的一个业务域和工厂、用于该发布的物化输入及其测试和治理记录。结果缓存、旧查询结果、会话、日志和审计系统、外部身份源、秘密值、外部模型账户以及区域级故障切换均由其他流程管理。S3 单对象上限 8 MiB，范围内最多 2,000 个版本记录。历史点遇到同一 S3 时间戳的冲突写入与删除时中止，规划中的正式恢复应暂停写入或提供经确认的精确版本。EFS 物理验证不覆盖 VocBench 的交互身份验证、相邻环境的样例项目或 SAGE 各计算服务的整栈切换。
+本次范围为中国区同账号的一个业务域和工厂、用于该发布的物化输入及其测试和治理记录。结果缓存、旧查询结果、会话、日志和审计系统、外部身份源、秘密值、外部模型账户以及区域级故障切换均由其他流程管理。S3 单对象上限 8 MiB，范围内最多 2,000 个版本记录。历史点遇到同一 S3 时间戳的冲突写入与删除时中止，规划中的正式恢复应暂停写入或提供经确认的精确版本。EFS 物理验证不覆盖 VocBench 的交互身份验证、相邻环境的样例项目或 SAGE 各计算服务的整栈切换。
 
-源码验证从 `6edb272` 的干净副本安装依赖，仅加入本演练文件并通过 TypeScript 构建和 S3、EFS、RDF4J、VocBench 四份严格 CDK 合成。该副本没有 `.sage-local`。脱敏的宁夏验证记录位于工作目录中 `.sage-local/t10-restore-*.json`，现场数据备份按演练收尾删除。
+源码验证从 `6edb272` 的干净副本安装依赖，仅加入本演练文件并通过 TypeScript 构建和 S3、EFS、RDF4J、VocBench 四份严格 CDK 合成。该副本没有 `.sage-local`。脱敏的中国区验证记录位于工作目录中 `.sage-local/t10-restore-*.json`，现场数据备份按演练收尾删除。
 
 [需求 R9](workbench-requirements.md) · [实施 T10](workbench-delivery.md) · [AWS Backup 恢复 Amazon EFS](https://docs.aws.amazon.com/aws-backup/latest/devguide/restoring-efs.html) · [AWS Backup 定价](https://aws.amazon.com/backup/pricing/)

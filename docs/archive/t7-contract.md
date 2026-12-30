@@ -25,7 +25,7 @@
 {"plant":"EAST","groupBy":"component","component":"A"}
 ```
 
-宁夏当前时点为 `replenishment-east-2026-06-15t0100z`。EAST 汇总为 40 件、1 个组件。A 库存与可用量均为 80 件、需求 120 件、缺口 40 件。B 有库存记录，缺口为 0。Z 返回 `no_records`。可用 `replenishment-east-2026-06-14t0100z` 单独查询历史数据，基准缺口为 500 件。隔离草稿把已计划到货计入可用量，当前时点 A 库存仍为 80 件，可用量为 120 件，缺口为 0。
+中国区当前时点为 `replenishment-east-2026-06-15t0100z`。EAST 汇总为 40 件、1 个组件。A 库存与可用量均为 80 件、需求 120 件、缺口 40 件。B 有库存记录，缺口为 0。Z 返回 `no_records`。可用 `replenishment-east-2026-06-14t0100z` 单独查询历史数据，基准缺口为 500 件。隔离草稿把已计划到货计入可用量，当前时点 A 库存仍为 80 件，可用量为 120 件，缺口为 0。
 
 ## 角色与依据
 
@@ -47,7 +47,7 @@
 
 `SAGE_T7_CUBE_URL` 配置 Domains 可访问的固定私网网关 origin。私网安全组是 Domains 到网关的服务边界。网关按 `POST /v1/revisions/{modelRevision}/load` 寻址固定模型。Domains 发送已授权工厂、快照 ID、精确的 UTC 时点、分组、可选组件和服务请求 ID。网关必须返回匹配的模型修订请求头与 JSON 摘要，以及精确的查询范围、源库表和 Cube 原始行。Cube 再注入工厂过滤，执行确切的快照 ID 和时点等值查询。不存在替代源或修订回退。
 
-`SAGE_T7_BINDINGS_JSON` 配置 `[{domainId,plant,database,table,sourceId?,modelRevision,definitionDigest,draftModelRevision?,draftDefinitionDigest?,defaultSnapshotId,snapshots:[{id,dataAsOf}]}]`。定义摘要与服务端固定的有效或候选清单 `cubeModel.sha256` 匹配。工厂、默认快照和状态也须匹配。每个草稿模型均需配套草稿定义摘要。若省略 `sourceId`，只接受指定工厂库表唯一对应的 T4 登记项。宁夏通过 T4 数据负责人将专用表 `sage_t7_replenishment.inventory_snapshot` 注册为 `inventory-t7-east`。源数据重放依赖部署的数据保留策略。
+`SAGE_T7_BINDINGS_JSON` 配置 `[{domainId,plant,database,table,sourceId?,modelRevision,definitionDigest,draftModelRevision?,draftDefinitionDigest?,defaultSnapshotId,snapshots:[{id,dataAsOf}]}]`。定义摘要与服务端固定的有效或候选清单 `cubeModel.sha256` 匹配。工厂、默认快照和状态也须匹配。每个草稿模型均需配套草稿定义摘要。若省略 `sourceId`，只接受指定工厂库表唯一对应的 T4 登记项。中国区通过 T4 数据负责人将专用表 `sage_t7_replenishment.inventory_snapshot` 注册为 `inventory-t7-east`。源数据重放依赖部署的数据保留策略。
 
 域服务加载已提交 T4 状态与原始扫描制品，验证制品摘要、可读标记和必需列。Cube 的数据平面权限继续由 Athena 和 Lake Formation 强制执行。审计以请求 ID 关联域、工厂、快照、口径、模型与源修订、结果状态。请求参数中的组件、原始业务行、令牌、Cube 响应正文和底层异常不写入域服务日志。
 
@@ -55,4 +55,4 @@
 
 `configureT7(...).runAgentTool(context,input)` 是服务端只读工具。可信 `context` 含已验证的 `grants`、`domainId`、`plant`、`snapshotId` 和可选 `requestId`。`input` 只含 `groupBy?` 与 `component?`。工具验证同一工厂的问答和指标读权限，使用与工作台及 BI 相同的正式口径解析、查询和结果校验。现有 `POST /v1/ask` 的工具切换由 T9 接管。
 
-本地执行 `npm --prefix runtime/domains test` 验证实际 HTTP 路由、T4 登记、权限、结果分类和固定修订。私网部署与真实 Cube/Athena 证据见 [宁夏验收](t7-ningxia.md)。
+本地执行 `npm --prefix runtime/domains test` 验证实际 HTTP 路由、T4 登记、权限、结果分类和固定修订。私网部署与真实 Cube/Athena 证据见 [中国区验收](t7-china.md)。

@@ -8,7 +8,7 @@ export function configureAgentCore(env, client) {
   const { SAGE_AGENTCORE_ARN: arn, SAGE_AGENTCORE_QUALIFIER: qualifier, AWS_REGION: region } = env;
   if (!/^cn-(?:north|northwest)-1$/.test(region ?? '') || !/^WEB$/.test(qualifier ?? '')
     || !new RegExp('^arn:aws-cn:bedrock-agentcore:' + region + ':[0-9]{12}:runtime/[A-Za-z0-9_-]+$').test(arn ?? '')) {
-    throw new Error('Invalid Ningxia AgentCore runtime configuration');
+    throw new Error('Invalid AgentCore runtime configuration');
   }
   client ??= new BedrockAgentCoreClient({ region, maxAttempts: 2, requestHandler: { connectionTimeout: 5000 } });
   return async function invoke(payload, authorization) {

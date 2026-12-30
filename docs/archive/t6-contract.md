@@ -22,9 +22,9 @@
 
 `quality_owner` 和 `admin` 可在获授权工厂发起校验。质量负责人可读取校验及其来源和本体，来源维护、本体变更和发布另按既有角色权限授权。已有的 `editor`、`reviewer` 和 `publisher` 继续在已授权工厂读取校验。只有 `release.write` 可请求发布。域和工厂由 OIDC subject 绑定及服务端候选配置共同限定。
 
-## 绑定宁夏合成候选
+## 绑定中国区合成候选
 
-宁夏的候选 `replenishment/EAST/ontology` 绑定 `qualification-t6-east`，表为 `sage_t6_replenishment.supplier_qualification`。使用现有隔离 T5 EAST 项目的新审批周期，历史导出和生效发布各自继续可读。按 [T4 合约](t4-contract.md)用数据负责人登记表并读取其修订。按 [T5 合约](t5-contract.md)用编辑者为当前工作区导入以下 Turtle，并用独立审核者批准，再由编辑者导出固定分片。写入和送审时使用最新工作区修订。
+中国区的候选 `replenishment/EAST/ontology` 绑定 `qualification-t6-east`，表为 `sage_t6_replenishment.supplier_qualification`。使用现有隔离 T5 EAST 项目的新审批周期，历史导出和生效发布各自继续可读。按 [T4 合约](t4-contract.md)用数据负责人登记表并读取其修订。按 [T5 合约](t5-contract.md)用编辑者为当前工作区导入以下 Turtle，并用独立审核者批准，再由编辑者导出固定分片。写入和送审时使用最新工作区修订。
 
 ```turtle
 @prefix sc: <https://example.org/ontology/replenishment#> .
@@ -78,4 +78,4 @@ sc:validTo a owl:DatatypeProperty ;
 
 发布检查最新已提交批次。缺报告返回 `409 VALIDATION_REQUIRED`，失败或技术错误返回 `409 VALIDATION_FAILED`。已通过报告须匹配当时与当前的 T4 来源、T5 封存、规则及样本绑定。服务重新查询同一范围并比较快照和实际数据摘要，之后再次确认材料及候选状态版本。失效返回 `409 VALIDATION_STALE` 并条件标记该报告失效。历史批次仍可读。在启用校验的域，未接入校验的已有候选也返回 `VALIDATION_REQUIRED`。通过后审计标记 `gate:"passed"`，HTTP 返回 `501 NOT_IMPLEMENTED`，供 T8 接入真实发布编排。
 
-回归测试运行 `npm --prefix runtime/domains test`。宁夏复现命令和请求证据见[部署及验收记录](t6-ningxia.md)。
+回归测试运行 `npm --prefix runtime/domains test`。中国区复现命令和请求证据见[部署及验收记录](t6-china.md)。

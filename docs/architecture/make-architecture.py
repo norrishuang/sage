@@ -69,7 +69,7 @@ def note(text, x, y, w, h, size=11, color='#4F6779', align='left'):
 
 
 # Title
-note('<b style="font-size:20px;color:#24384A">SAGE 架构（AWS 中国区宁夏 cn-northwest-1）</b>', 20, 10, 900, 30, 20, '#24384A')
+note('<b style="font-size:20px;color:#24384A">SAGE 架构（亚马逊云科技中国区）</b>', 20, 10, 900, 30, 20, '#24384A')
 note('业务用户与数据 Agent 通过企业内网访问；数据保留在客户自己的 Glue / S3 中，按用户组由 Lake Formation 强制行列权限。', 20, 42, 1100, 20)
 
 # Enterprise network
@@ -85,8 +85,8 @@ group('group_on_premise', '互联网', 1240, 70, 260, 150, '#5E7889', '#FFFFFF',
 deepseek = plain_icon('generic_application', 'DeepSeek API<br>（扫描归纳、生成 SQL、组织回答）', 1346, 105)
 
 # AWS cloud and region
-group('group_aws_cloud_alt', 'AWS 云（中国区）', 300, 240, 1500, 800, '#232F3E', '#FFFFFF')
-group('group_region', '宁夏区域 cn-northwest-1', 320, 275, 1460, 750, '#00A4A6', '#FFFFFF', dashed=True)
+group('group_aws_cloud_alt', '亚马逊云科技中国区', 300, 240, 1500, 800, '#232F3E', '#FFFFFF')
+group('group_region', '中国区区域（默认 cn-northwest-1）', 320, 275, 1460, 750, '#00A4A6', '#FFFFFF', dashed=True)
 group('group_vpc', 'VPC（2 个可用区 · 私有子网 · NAT 出口）', 345, 315, 820, 690, '#8C4FFF', '#F8F6FF')
 
 agentcore = icon('bedrock', '⑤ Bedrock AgentCore Runtime<br>SAGE Agent（MCP 客户端）<br>Playground 问答在这里编排', 712, 370, 'ml')

@@ -1,12 +1,12 @@
-# 在宁夏部署 SAGE Context 工作台
+# 在中国区部署 SAGE Context 工作台
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
-可选 CDK 栈 `SageContext` 在宁夏私有子网部署工作台。它复用 `SageRuntime` 的 VPC 和 SSM 连接器，使用加密且启用版本控制的 S3 桶保存上传制品，并用独立的 Athena 工作组 `sage-context` 查询数据。工作台内部的 Ontop 进程按所选版本加载 OWL 和映射。已发布版本由 S3 上的条件更新指针标识。
+可选 CDK 栈 `SageContext` 在中国区私有子网部署工作台。它复用 `SageRuntime` 的 VPC 和 SSM 连接器，使用加密且启用版本控制的 S3 桶保存上传制品，并用独立的 Athena 工作组 `sage-context` 查询数据。工作台内部的 Ontop 进程按所选版本加载 OWL 和映射。已发布版本由 S3 上的条件更新指针标识。
 
 ## 部署与授权
 
-先按[宁夏运行手册](ningxia.md)完成 CDK 引导、基础栈部署和样例装载。工作台要求启用 SSM 与 AgentCore。使用 `agentCoreMode=active` 可使正式网页与 Playground 都走已发布的 Context。使用当前基础栈的部署配置。以下为已启用 DeepSeek、AgentCore、Ontop Portal 和扩展服务的例子。
+先按[中国区运行手册](china.md)完成 CDK 引导、基础栈部署和样例装载。工作台要求启用 SSM 与 AgentCore。使用 `agentCoreMode=active` 可使正式网页与 Playground 都走已发布的 Context。使用当前基础栈的部署配置。以下为已启用 DeepSeek、AgentCore、Ontop Portal 和扩展服务的例子。
 
 ```bash
 export AWS_PROFILE=cn AWS_REGION=cn-northwest-1
@@ -43,7 +43,7 @@ AWS_PROFILE=cn AWS_REGION=cn-northwest-1 bash scripts/open-context.sh
 node scripts/smoke-context.mjs http://127.0.0.1:8082
 ```
 
-## 宁夏实测
+## 中国区实测
 
 2026 年 12 月 26 日，工作台浏览器和正式问答入口均通过 AgentCore WEB 端点读取了同一已发布版本。工作台问「华东工厂组件 A 未来七天缺多少件？哪家供应商符合补货要求？」，页面在已加载的版本上用时 7.6 秒，返回缺口 40 件、成品甲和成品乙、供应商甲的 350 元报价 QT-001。展开依据可见库存快照 I-001 和《加急补货 SOP》3.1、4.2、5.1。正式问答入口启用 DeepSeek 后，用「第一种组件」提问得到了相同结果。
 

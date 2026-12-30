@@ -12,7 +12,7 @@
 
 ## 回放
 
-本地运行 `node --test runtime/domains/ui/*.test.mjs`。宁夏回放使用 [T3 同源启动器](t3-ningxia.md)，以现有计划员合成身份打开已部署的 Playground。将启动器打印的本机地址传给下面的脚本。脚本只打开和清理它自己的 Orca 标签。
+本地运行 `node --test runtime/domains/ui/*.test.mjs`。中国区回放使用 [T3 同源启动器](t3-china.md)，以现有计划员合成身份打开已部署的 Playground。将启动器打印的本机地址传给下面的脚本。脚本只打开和清理它自己的 Orca 标签。
 
 ```sh
 node scripts/t9-browser.mjs http://127.0.0.1:8130

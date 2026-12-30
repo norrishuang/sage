@@ -185,7 +185,7 @@ export function proxy(upstreamPort, identity, subject) {
     upstream.setTimeout(timeout, () => upstream.destroy());
     upstream.on('error', () => {
       if (res.headersSent) res.destroy();
-      else errorResponse(res, 503, 'UPSTREAM_UNAVAILABLE', '宁夏工作台暂时无法连接，请重试。');
+      else errorResponse(res, 503, 'UPSTREAM_UNAVAILABLE', '工作台暂时无法连接，请重试。');
     });
     req.on('error', () => upstream.destroy());
     res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });

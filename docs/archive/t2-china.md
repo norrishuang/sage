@@ -1,4 +1,4 @@
-# SAGE T2 宁夏部署和验收
+# SAGE T2 中国区部署和验收
 
 > 开发归档。当前部署和运行方式见[生产部署手册](../production.md)。
 
@@ -8,11 +8,11 @@
 
 `SageDomains` 将领域 API 作为 Fargate 服务部署到 `SageRuntime` 的 ECS 集群和私有子网。AWS Cloud Map 提供私有地址 `api.domains.sage.internal:8080`。服务使用私有 IP，入站仅允许已有的 SSM 连接器安全组访问 8080。T2 栈向该连接器增设一条对应出站规则。可复用的 `DomainService` 构造接收集群、子网、私有命名空间及 OIDC 配置，提供服务、安全组、地址和日志组，供后续工作台栈引用。任务角色没有业务资源权限，ECS 执行角色负责镜像拉取和日志写入。CloudWatch 日志保留 30 天。
 
-宁夏验收使用独立 issuer `https://t2-fixture.sage.invalid`、audience `sage-t2-ningxia` 和 `SageDomainsTestIdentity` 栈中的 KMS RSA-2048 `SIGN_VERIFY` 密钥。指定的同账户签名操作者在该密钥上获得 `kms:Sign` 和 `kms:GetPublicKey`，容器只获取固定的公钥集。验收程序使用 KMS 签发最长五分钟的 RS256 测试会话。会话只在验收进程内存中使用，私钥始终留在 KMS。测试报告只包含状态、请求 ID 和选定的响应与审计字段。本轮验证使用合成身份和合成业务结果。企业模式另用企业 HTTPS issuer、公钥集和服务器端 subject 绑定，部署到接入层时还需配置 API HTTPS。
+中国区验收使用独立 issuer `https://t2-fixture.sage.invalid`、audience `sage-t2-china` 和 `SageDomainsTestIdentity` 栈中的 KMS RSA-2048 `SIGN_VERIFY` 密钥。指定的同账户签名操作者在该密钥上获得 `kms:Sign` 和 `kms:GetPublicKey`，容器只获取固定的公钥集。验收程序使用 KMS 签发最长五分钟的 RS256 测试会话。会话只在验收进程内存中使用，私钥始终留在 KMS。测试报告只包含状态、请求 ID 和选定的响应与审计字段。本轮验证使用合成身份和合成业务结果。企业模式另用企业 HTTPS issuer、公钥集和服务器端 subject 绑定，部署到接入层时还需配置 API HTTPS。
 
 ## 复现
 
-在仓库根目录执行。需要 Node.js 22、启用 BuildKit 的 Docker、AWS CLI、`jq`、Session Manager 插件、现有 `SageRuntime` 私网和连接器，以及宁夏 CDK 部署身份。`cn` 通过已有 `hnb659fds` bootstrap 的镜像发布角色推送镜像，由 CloudFormation 执行角色创建栈资源。读取 `SageRuntime` 资源和私有子网分别使用 `cloudformation:ListStackResources` 和 `ec2:DescribeSubnets`。 [宁夏账号引导和授权](operator-iam.md)
+在仓库根目录执行。需要 Node.js 22、启用 BuildKit 的 Docker、AWS CLI、`jq`、Session Manager 插件、现有 `SageRuntime` 私网和连接器，以及中国区 CDK 部署身份。`cn` 通过已有 `hnb659fds` bootstrap 的镜像发布角色推送镜像，由 CloudFormation 执行角色创建栈资源。读取 `SageRuntime` 资源和私有子网分别使用 `cloudformation:ListStackResources` 和 `ec2:DescribeSubnets`。 [中国区账号引导和授权](operator-iam.md)
 
 ```bash
 export AWS_PROFILE=cn AWS_REGION=cn-northwest-1
@@ -23,18 +23,18 @@ npm run build
 npm --prefix runtime/domains test
 
 export SAGE_T2_SIGNER_ARN=$(aws sts get-caller-identity --query Arn --output text)
-bash scripts/t2-ningxia.sh signer-diff
-bash scripts/t2-ningxia.sh signer-deploy
+bash scripts/t2-china.sh signer-diff
+bash scripts/t2-china.sh signer-deploy
 export SAGE_T2_SIGNING_KEY_ARN=$(aws cloudformation describe-stacks \
   --stack-name SageDomainsTestIdentity \
   --query "Stacks[0].Outputs[?OutputKey=='SigningKeyArn'].OutputValue | [0]" --output text)
 export SAGE_T2_OIDC_MODE=test
-bash scripts/t2-ningxia.sh diff
-bash scripts/t2-ningxia.sh deploy
-bash scripts/t2-ningxia.sh tunnel 8084
+bash scripts/t2-china.sh diff
+bash scripts/t2-china.sh deploy
+bash scripts/t2-china.sh tunnel 8084
 ```
 
-密钥栈长期供宁夏验收复跑使用。将 `signer-deploy` 用于初次部署或更新获准签名主体，已部署时直接从栈输出取得密钥 ARN。若签名操作者与部署操作者使用不同 profile，额外设置 `SAGE_T2_SIGNING_PROFILE` 并将 `SAGE_T2_SIGNER_ARN` 指向签名操作者的 IAM ARN。
+密钥栈长期供中国区验收复跑使用。将 `signer-deploy` 用于初次部署或更新获准签名主体，已部署时直接从栈输出取得密钥 ARN。若签名操作者与部署操作者使用不同 profile，额外设置 `SAGE_T2_SIGNING_PROFILE` 并将 `SAGE_T2_SIGNER_ARN` 指向签名操作者的 IAM ARN。
 
 保持隧道开启，在另一个终端设置同一地区及密钥 ARN，运行下列命令。审计操作者需要 T2 日志组的 `logs:FilterLogEvents`。可通过 `SAGE_T2_OBSERVE_PROFILE` 指定已有只读 profile。完成后关闭 SSM 隧道。
 
@@ -48,9 +48,9 @@ node scripts/trace-t2.mjs .sage-local/t2-smoke.jsonl "$sage_t2_log_group" > .sag
 
 已获准使用企业 IdP 后，在部署终端选择 `SAGE_T2_OIDC_MODE=enterprise`，设置 `SAGE_OIDC_ISSUER`、`SAGE_OIDC_AUDIENCE`、`SAGE_OIDC_JWKS_URL` 和 `SAGE_OIDC_BINDINGS_JSON`。先运行 `diff`，再运行 `deploy`。独立验收环境继续使用测试栈与测试信任配置。
 
-## 宁夏实测
+## 中国区实测
 
-2026-12-26 21:32:02 至 21:32:27（北京时间），通过现有 SSM 连接器访问宁夏服务，42 个 HTTP 请求全部符合断言。18 个返回 200，6 个返回 401，15 个返回 403，1 个返回 409，2 个返回 501。响应正文与 `X-Request-Id` 一一对应。
+2026-12-26 21:32:02 至 21:32:27（北京时间），通过现有 SSM 连接器访问中国区服务，42 个 HTTP 请求全部符合断言。18 个返回 200，6 个返回 401，15 个返回 403，1 个返回 409，2 个返回 501。响应正文与 `X-Request-Id` 一一对应。
 
 ECS 任务 `e50e713690c74e2a8f4ea717aa5cc9cc` 为 `RUNNING/HEALTHY`，任务定义 `SageDomainsTask5662A8EF:1`，镜像摘要 `sha256:623046703e96870401c43acb54d6d5d8fa5df6ac12ec0f11f806bef65febbecb`。ECS 部署状态为 `COMPLETED`，运行 1 个实例。任务使用私网子网，公有 IP 分配为 `DISABLED`。CloudFormation 于 21:32:59 到达 `CREATE_COMPLETE`。
 

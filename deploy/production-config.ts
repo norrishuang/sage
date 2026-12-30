@@ -2,7 +2,10 @@ import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
 
-export const productionRegion = 'cn-northwest-1';
+// Amazon Web Services China regions. A region is usable when the services SAGE needs (Amazon Bedrock AgentCore
+// among them) are available there.
+export const chinaRegions = ['cn-northwest-1', 'cn-north-1'] as const;
+export const defaultRegion = 'cn-northwest-1';
 
 function record(value: unknown, field: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(field + ' must be an object.');
@@ -183,6 +186,10 @@ export function readProductionConfig(filename: string | undefined) {
   }
   if (value.mode !== undefined && value.mode !== 'lightweight') throw new Error('mode must be lightweight or omitted.');
   const account = string(value.account, 'account', /^\d{12}$/);
+  const region = value.region === undefined ? defaultRegion : value.region;
+  if (typeof region !== 'string' || !(chinaRegions as readonly string[]).includes(region)) {
+    throw new Error('region must be one of ' + chinaRegions.join(', ') + '.');
+  }
   const namespace = string(value.namespace, 'namespace', /^sage-[a-z][a-z0-9]{2,9}$/);
   const scanLimit = value.athenaScanLimitBytes;
   if (typeof scanLimit !== 'number' || !Number.isSafeInteger(scanLimit) || scanLimit < 10_000_000) {
@@ -200,7 +207,7 @@ export function readProductionConfig(filename: string | undefined) {
     throw new Error('ingress.cidr must be a restricted IPv4 CIDR.');
   }
   const certificateArn = string(ingress.certificateArn, 'ingress.certificateArn',
-    new RegExp('^arn:aws-cn:acm:' + productionRegion + ':' + account + ':certificate/[a-f0-9-]{36}$'));
+    new RegExp('^arn:aws-cn:acm:' + region + ':' + account + ':certificate/[a-f0-9-]{36}$'));
 
   const identity = record(value.oidc, 'oidc');
   const issuer = https(identity.issuer, 'oidc.issuer');
@@ -242,7 +249,7 @@ export function readProductionConfig(filename: string | undefined) {
   const model = deepSeek && {
     model: string(deepSeek.model, 'deepSeek.model', /^deepseek-[a-z0-9-]{1,40}$/),
     secretArn: string(deepSeek.secretArn, 'deepSeek.secretArn', new RegExp(
-      '^arn:aws-cn:secretsmanager:' + productionRegion + ':' + account + ':secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$')),
+      '^arn:aws-cn:secretsmanager:' + region + ':' + account + ':secret:[A-Za-z0-9/_+=.@-]+-[A-Za-z0-9]{6}$')),
     secretJsonKey: deepSeek.secretJsonKey === undefined ? undefined
       : string(deepSeek.secretJsonKey, 'deepSeek.secretJsonKey', /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/),
   };
@@ -259,12 +266,13 @@ export function readProductionConfig(filename: string | undefined) {
     : string(checks.timeUtc, 'qualityChecks.timeUtc', /^(?:[01]\d|2[0-3]):[0-5]\d$/) } : undefined;
 
   return {
+    region,
     account, namespace, vpcCidr, scanLimit,
     demo: flag(demo.enabled, 'demo.enabled', true),
     rateLimits: rateLimitConfig(value.rateLimits),
     qualityChecks,
     alarmTopicArn: value.alarmTopicArn === undefined ? undefined : string(value.alarmTopicArn, 'alarmTopicArn',
-      new RegExp('^arn:aws-cn:sns:' + productionRegion + ':' + account + ':[A-Za-z0-9_-]{1,256}$')),
+      new RegExp('^arn:aws-cn:sns:' + region + ':' + account + ':[A-Za-z0-9_-]{1,256}$')),
     semanticBaseIri: https(value.ontologyBaseIri, 'ontologyBaseIri'),
     accessGroups, groupsClaim,
     domains: extraDomains.length || scopeValues.length
