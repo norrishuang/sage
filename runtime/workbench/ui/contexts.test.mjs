@@ -219,6 +219,9 @@ test('the detail page shows permitted tabs only and refuses the others', async t
   assert.match(admin.page.textContent, /线上订单与 GMV/);
   assert.match(admin.page.textContent, /cccccccccccc/);
   assert.equal(admin.page.all('h1')[0].textContent, '电商');
+  const cells = Object.fromEntries(admin.page.all(node => node.attributes['data-cell']).map(node => [node.attributes['data-cell'], node.textContent]));
+  assert.equal(cells.live, '生效cccccccc');
+  assert.match(cells.scope, /^行级权限维度/);
 
   const planner = await openTab(t, 'overview', { subject: 'planner-east', admin: false, contexts: [member('planner')] });
   assert.deepEqual(tabs(planner.page), ['概览', '试问']);
