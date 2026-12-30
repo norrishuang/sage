@@ -33,6 +33,7 @@ npm run deploy -- .sage-local/production.json
 | 文档 | 内容 |
 | --- | --- |
 | [使用指南](docs/guide/README.md) | 按角色和功能模块说明每个页面的作用与用法；工作台中各模块标题旁的 **?** 会打开对应章节（部署后位于 `/help`）。 |
+| [安全设计与企业身份集成](docs/security.md) | 认证方式与令牌校验规则、授权与数据权限、网络与密钥保护、审计，以及对接企业 IdP 的步骤，含身份认证集成结构图。 |
 | [架构](docs/architecture.md) | 组件与 AWS 服务、Context 发布流程、问答链路、数据权限和安全边界，含架构图。 |
 | [生产部署手册](docs/production.md) | 部署前准备、配置项、接入自有数据、按用户组的权限、升级与回退、验收记录。 |
 | [Context 与 MCP 指南](docs/context.md) | MCP 工具、确定性指标查询、SQL 执行规则与错误码、Playground 问答。 |

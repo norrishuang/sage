@@ -22,7 +22,7 @@ npm run check   # tsc、镜像布局检查、Agent 与 Workbench 单元测试
 | [Semantic Agent](../runtime/agent/semantic-agent.mjs) | Playground 问答在 AgentCore 中的编排：`search_context`、指标绑定与 `query_metric`、模型 SQL 与 `execute_sql`、答案组织。 |
 | [工作台前端](../runtime/workbench/ui/) | 原生 ES 模块与单一样式表，无构建步骤。Context 列表与详情（概览、数据源、文档、语义模型、本体、质量、发布、访问控制、试问、设置）、Playground 与系统设置。设计系统见 [DESIGN.md](../DESIGN.md)，概览页的治理流程与覆盖图在 `context-sheet.mjs`。 |
 | [使用指南](guide/) | 面向用户的产品使用文档。Workbench 镜像把它复制到 `help/`，由 `ui/help.mjs` 在 `/help/<页面>` 渲染；`ui/help-links.mjs` 把模块标题和页签对应到章节，`ui/help.test.mjs` 校验所有链接与章节都存在。新增页面或改动章节标题后同步更新这两处。 |
-| [架构图](architecture/) | `make-architecture.py` 生成 draw.io 源文件，导出 PNG 用于[架构文档](architecture.md)。改动部署拓扑后同步更新。 |
+| [架构图](architecture/) | `make-architecture.py`、`make-security.py` 分别生成架构图与身份认证集成图的 draw.io 源文件，导出 PNG 用于[架构文档](architecture.md)。改动部署拓扑后同步更新。 |
 
 ## 模块对照
 
