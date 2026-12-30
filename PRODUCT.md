@@ -37,7 +37,7 @@ Ontology-centric context built automatically (scan plus LLM) and governed lightl
 - User-facing copy is Simplified Chinese. Terminology: Context, 行级权限维度, 维度取值, 权限列, 草稿, 修订, 发布门禁, 标准问题, 业务规则, 确定性指标.
 - Roles gate what each person sees and can do (planner, editor, reviewer, admin, platform admin); read-only views must stay clear and calm.
 - Errors surface as a Chinese explanation plus an error code; codes must stay visible for support.
-- Lightweight and advanced deployment modes exist; the advanced "高级治理（补货示例）" pages are legacy and secondary.
+- There is one deployment topology; the earlier advanced mode and its "高级治理（补货示例）" pages were removed.
 
 ## Brand Commitments
 

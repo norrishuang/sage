@@ -105,4 +105,4 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 - 数据源未配置权限列且草稿也未绑定时，只有具备全部维度取值的编辑者可以读取该表。
 - 访问组成员以组角色执行。新表在修订获批并同步 Lake Formation 之前，对组角色仍不可读。
 
-尚无批准语义模型的 Context 沿用早期的发布清单问答，工具为 `get_context` 与 `query_sql`，两者同样以 `contextId` 指定 Context，见[早期 SageContext 工作台记录](archive/context-workbench.md)及 [2026 年 12 月宁夏复验](production.md#2026-年-12-月-27-日宁夏-deepseek-与-mcp-复验)。
+尚无批准语义模型的 Context 不能问答：Playground 返回 `409 NO_ACTIVE_RELEASE`，先在工作台扫描并批准一个修订。早期发布清单问答的 `get_context` 与 `query_sql` 工具已随高级部署模式移除，历史记录见[开发归档](archive/context-workbench.md)。

@@ -16,7 +16,7 @@ SAGE 是在 AWS 中国区运行的数据 Agent 上下文平台。它连接客户
 
 ## 快速部署
 
-部署到 AWS 中国区宁夏（`cn-northwest-1`），新安装使用轻量模式（`Data`、`Runtime`、`Rdf4j`、`Workbench` 四个栈）。按[轻量模式配置样例](config/production.example.json)填写配置，并确认账号已完成 CDK Bootstrap。
+部署到 AWS 中国区宁夏（`cn-northwest-1`），部署 `Data`、`Runtime`、`Rdf4j`、`Workbench` 四个栈。按[配置样例](config/production.example.json)填写配置，并确认账号已完成 CDK Bootstrap。
 
 ```bash
 npm ci
