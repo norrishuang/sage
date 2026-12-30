@@ -31,6 +31,7 @@ export class Element {
       this.childNodes.push(child);
     }
   }
+  prepend(...nodes) { this.replaceChildren(...nodes, ...this.childNodes); }
   replaceChildren(...nodes) {
     for (const node of this.childNodes) node.parent = undefined;
     this.childNodes = [];

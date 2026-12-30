@@ -3,7 +3,7 @@
 // redoes, and the history lists the changes of the draft. Every change goes through the typed operations API, which
 // writes it to the draft at once; the page then redraws with the new draft.
 import { el, timestamp } from './views.mjs';
-import { actor, button, code, muted } from './parts.mjs';
+import { actor, button, code, muted, withErrorCodes } from './parts.mjs';
 import { writer } from './writer.mjs';
 import { graph } from './context-ontology-graph.mjs';
 import { conceptInspector, deleteForm, mergeForm, newConceptForm, newRelationshipForm, relationshipInspector }
@@ -27,7 +27,7 @@ export function describeDetail(detail) {
 
 // The writers of the editor show the error code next to the message, and the operation of each detail in Chinese.
 function editorActions(actions) {
-  return { ...actions,
+  return { ...withErrorCodes(actions),
     async write(...args) {
       try {
         return await actions.write(...args);
@@ -35,11 +35,6 @@ function editorActions(actions) {
         if (error.code === 'ONTOLOGY_OPS_INVALID' && Array.isArray(error.details)) error.details = error.details.map(describeDetail);
         throw error;
       }
-    },
-    error(error, retry) {
-      const node = actions.error(error, retry);
-      if (error.code) node.append(el('small', { class: 'muted', 'data-code': error.code }, ' 错误码 ', code(error.code)));
-      return node;
     } };
 }
 

@@ -701,15 +701,18 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
         reject('TOOL_UNAVAILABLE');
       }
       const { sqlProvider, attempts, errorCode, metricFallback } = response.context;
+      // Only known code families leave the server; the agent's own text never does.
+      const knownCode = /^(?:SQL|METRIC)_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode);
       trace.agent = { backend: 'agentcore', invocationRequestId: response.invocationRequestId, protocol: 'mcp', revision,
         sqlProvider, attempts, queryExecutionId: result.queryExecutionId,
-        ...(/^(?:SQL|METRIC)_[A-Z_]{1,40}$/.test(errorCode) || accessErrors.includes(errorCode) ? { errorCode } : {}),
+        ...(knownCode ? { errorCode } : {}),
         // Why a turn that tried a metric query went on to model SQL.
         ...(typeof metricFallback === 'string' && /^[A-Z_]{1,40}$/.test(metricFallback) ? { metricFallback } : {}) };
       trace.resolution = result.status;
       return { body: { ...result, mode: 'semantic', contextId: domain.id, plant,
         ...(draft ? { draftUpdatedAt: draft.updatedAt, restrictedTables: draft.blocked } : { approvedAt }),
-        context: { protocol: 'mcp', revision, sqlProvider, attempts }, view: draft ? 'draft' : 'published' } };
+        context: { protocol: 'mcp', revision, sqlProvider, attempts, ...(result.status === 'failed' && knownCode ? { errorCode } : {}) },
+        view: draft ? 'draft' : 'published' } };
     }
   });
   if (qualitySchedule) {

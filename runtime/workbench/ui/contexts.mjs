@@ -211,6 +211,15 @@ export async function contextPage({ id, tab }, identity, admin, actionsFor, { re
   // The title block and 概览 share one read of the semantic state; stats collects 概览's counts for the block.
   const loading = readSemantic(member, actions);
   const stats = {};
+  let block;
+  // An edit made in place moves the draft on, so the title block follows.
+  const onDraft = async ({ version, draft, review }) => {
+    const loaded = await loading;
+    if (!block || !loaded || loaded.error) return;
+    const next = titleBlock(context, { ...loaded, version, draft, review }, stats);
+    block.replaceWith(next);
+    block = next;
+  };
   const content = {
     overview: () => overviewTab(context, { catalog, capabilities, actions, readable: canReadModel(member), semantic: loading, stats }),
     sources: () => sourcesTab(catalog, record, admin, { platformAdmin: capabilities?.platformAdmin === true }),
@@ -218,14 +227,15 @@ export async function contextPage({ id, tab }, identity, admin, actionsFor, { re
     model: () => modelTab(member, actions, revision, { pollMs }),
     ontology: () => ontologyTab(member, actions),
     releases: () => releasesTab(member, identity, actions),
-    quality: () => qualityTab(member, actions, { pollMs }),
+    quality: () => qualityTab(member, actions, { pollMs, onDraft }),
     access: () => accessTab(catalog, record, admin),
     ask: () => ask(member),
     settings: () => settingsTab(catalog, record, admin)
   };
   const head = async () => {
     const state_ = await loading;
-    return [titleBlock(context, state_?.error ? undefined : state_, stats), tabBar(id, tab, member, capabilities)];
+    block = titleBlock(context, state_?.error ? undefined : state_, stats);
+    return [block, tabBar(id, tab, member, capabilities)];
   };
   try {
     if (contextTabs[tab].admin && !record) throw invalid('NOT_FOUND');

@@ -848,6 +848,8 @@ test('IdP groups run agent SQL with the group data role through MCP and the Play
     assert.deepEqual([data.status, data.revision, data.queryExecutionId, data.rows], ['failed', revision, null, []]);
     assert.match(data.answer, text);
     assert.equal(traces.find(trace => trace.requestId === data.requestId).agent.errorCode, code);
+    // The Playground shows the code of a failed turn.
+    assert.equal(data.context.errorCode, code);
   }
   tamper = turn => { turn.context.revision = turn.result.revision = null; };
   error(await request('/v1/ask', { bearer: member, body: { question: '华东可用库存是多少？' } }), 503, 'TOOL_UNAVAILABLE');
