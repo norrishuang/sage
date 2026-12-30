@@ -79,19 +79,20 @@ const silent = (actions, promise, fallback) => promise.catch(error => {
   return fallback;
 });
 
-// options.pollMs: how often a running run is read again.
-export async function evaluationsSection(context, actions, { pollMs = 3000 } = {}) {
+// options.pollMs: how often a running run is read again. options.data: the semantic state when the tab has read it, and
+// options.draft: tells this section when another one has moved the draft on (see context-quality.mjs).
+export async function evaluationsSection(context, actions, { pollMs = 3000, data, draft } = {}) {
   const edit = context.member?.grants?.some(grant => ['editor', 'admin'].includes(grant.role)) === true;
   let state;
   try {
-    state = await actions.read('semantic');
+    state = data ?? await actions.read('semantic');
   } catch (error) {
     if (actions.signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
     return error.code === 'NOT_IMPLEMENTED' ? null : panel('标准问题', actions.error(error));
   }
   const pointer = state.draft ? ['草稿', state.draft.revision] : state.approved ? ['生效修订', state.approved.revision] : null;
   if (!pointer) return panel('标准问题', muted('尚无草稿或生效修订。'));
-  const [label, revision] = pointer;
+  let [label, revision] = pointer;
   let model;
   try {
     ({ model } = await actions.read('semantic/revisions/' + revision));
@@ -106,6 +107,14 @@ export async function evaluationsSection(context, actions, { pollMs = 3000 } = {
   const latest = latestRun ? (await silent(actions, actions.read('semantic/evaluations/runs/' + latestRun.id), { run: null })).run : null;
   const latestOf = id => latest?.results?.find(result => result.evaluationId === id);
   const output = el('div', { 'aria-live': 'polite', 'data-run-output': true });
+  // Runs and saves use the revision and the model shown here, so they follow every edit of the draft.
+  const pointerText = el('span', {}, label, ' ', hash(revision));
+  const origins = [];
+  draft?.watch(next => {
+    [label, revision, model] = ['草稿', state.draft.revision, next];
+    pointerText.replaceChildren(label, ' ', hash(revision));
+    origins.forEach(node => { node.textContent = '（其他修订）'; });
+  });
   const status = el('span', { role: 'status', class: 'query-status' });
 
   async function follow(run) {
@@ -143,7 +152,8 @@ export async function evaluationsSection(context, actions, { pollMs = 3000 } = {
 
   const item = question => {
     const result = latestOf(question.id);
-    const current = result && latest.revision === revision;
+    const origin = el('span', {}, result && latest.revision === revision ? '' : '（其他修订）');
+    origins.push(origin);
     const runOne = edit && button('运行此题', () => start('semantic/evaluations/' + question.id + '/run', { revision }, runOne), 'run-evaluation');
     return el('div', { class: 'semantic-item', id: 'evaluation-' + question.id, 'data-evaluation': question.id },
       el('div', {}, el('strong', {}, question.question), ' ', tone(statuses[question.status] ?? [question.status]),
@@ -151,7 +161,7 @@ export async function evaluationsSection(context, actions, { pollMs = 3000 } = {
       facts([['标识', code(question.id)], ['预期结果', expectedText(question)], ['维度取值', joined(question.scopeValues)],
         ['来自已验证查询', code(question.verifiedQuery)]]),
       question.status === 'pending' && muted('预期结果取自生成时的查询结果，请核对后确认。'),
-      result && el('details', { class: 'expandable' }, el('summary', {}, '最近一次结果', current ? '' : '（其他修订）'), resultView(result)),
+      result && el('details', { class: 'expandable' }, el('summary', {}, '最近一次结果', origin), resultView(result)),
       edit && el('div', { class: 'semantic-actions' }, runOne,
         question.status === 'pending' && state.draft && confirming.button('确认预期结果', () => confirm(question.id), 'confirm-evaluation')));
   };
@@ -183,7 +193,7 @@ export async function evaluationsSection(context, actions, { pollMs = 3000 } = {
   });
 
   return panel('标准问题', muted('按与 Playground 相同的链路以运行人的身份提问，只比较返回的行与数值。启用且有预期结果的问题参与“运行全部”。'),
-    facts([['修订', [label, ' ', hash(revision)]], ['问题数', String(questions.length)]]),
+    facts([['修订', pointerText], ['问题数', String(questions.length)]]),
     questions.length ? questions.map(item) : muted('暂无标准问题。可以在模型 JSON 的 evaluations 中编写，或从已验证查询生成。'),
     confirming.feedback, generator,
     edit && questions.length > 0 && el('div', { class: 'form-actions' }, status, runAll), output,

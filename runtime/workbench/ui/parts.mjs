@@ -39,6 +39,27 @@ export function confirmation(message, label, hook, run) {
   return { area, open: () => { area.hidden = false; area.querySelector('button')?.focus(); } };
 }
 
+// The same actions, with the error code shown below each message.
+export const withErrorCodes = actions => ({ ...actions, error(error, retry) {
+  const node = actions.error(error, retry);
+  if (error.code) node.append(el('small', { class: 'muted', 'data-code': error.code }, ' 错误码 ', code(error.code)));
+  return node;
+} });
+
+// Holds the enabled buttons while a request runs; the pressed one says so. Returns the function that releases them.
+export function hold(buttons, pressed, text = '处理中…') {
+  const held = buttons.filter(item => !item.disabled);
+  const label = pressed.textContent;
+  held.forEach(item => { item.disabled = true; });
+  pressed.setAttribute('aria-busy', 'true');
+  pressed.textContent = text;
+  return () => {
+    held.forEach(item => { item.disabled = false; });
+    pressed.removeAttribute('aria-busy');
+    pressed.textContent = label;
+  };
+}
+
 // A code block with a copy button. hook names the button for tests and styles.
 export function copyBlock(text, hook) {
   const copied = el('span', { role: 'status', class: 'query-status' });

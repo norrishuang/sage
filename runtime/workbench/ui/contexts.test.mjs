@@ -238,6 +238,23 @@ test('the detail page shows permitted tabs only and refuses the others', async t
   assert.match(failing.page.textContent, /暂时无法读取业务数据/);
 });
 
+test('a rule edited in place moves the draft version in the title block', async t => {
+  const model = { sources: [], rules: [{ id: 'amountSet', label: '金额非空', kind: 'not_null', source: 'orders', columns: ['amount'],
+    severity: 'error', status: 'pending', origin: 'llm' }] };
+  const data = semantic({ version: 3, draft: { revision: 'a'.repeat(64), version: 3 } });
+  const { page, events } = await openTab(t, 'quality', { id: 'replenishment', subject: 'editor-east', admin: false,
+    contexts: [member('editor', 'replenishment', '补货')], respond: call =>
+    ({ 'contexts/replenishment/semantic': [200, data], ['contexts/replenishment/semantic/revisions/' + 'a'.repeat(64)]: [200, { model }],
+      'contexts/replenishment/semantic/rules/runs': [200, { runs: [] }],
+      'contexts/replenishment/semantic/ontology/ops': [200, { version: 4, draft: { revision: 'b'.repeat(64), version: 4 } }] })[call.path] });
+  const version = () => page.all(node => node.attributes['data-cell'] === 'version').map(node => node.textContent);
+  assert.deepEqual(version(), ['版次第 3 版']);
+  click(action(page, 'enable-rule')[0]);
+  await until(() => version()[0] === '版次第 4 版');
+  assert.equal(version().length, 1);
+  assert.deepEqual(events, []);
+});
+
 test('ontology and releases tabs read the current model and link onwards with inert text', async t => {
   const model = { sources: [{ id: 'orders', database: 'sales_mart', table: 'orders', columns: [] }],
     concepts: [{ id: 'Order', label: attack, source: 'orders', key: ['order_id'], origin: 'human' },
