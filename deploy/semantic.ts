@@ -125,7 +125,7 @@ export function semanticServiceConfig(scope: Construct, props: SemanticServicePr
       SAGE_SEMANTIC_BUCKET: bucketName,
       SAGE_WORKBENCH_ROLE_ARN: taskRole.roleArn,
       SAGE_AWS_ACCOUNT_ID: stack.account,
-      SAGE_DEPLOYMENT_MODE: stack.node.tryGetContext('sageLightweightDeployment') === true ? 'lightweight' : 'advanced',
+      SAGE_DEPLOYMENT_MODE: 'lightweight',
       SAGE_SEMANTIC_WORKGROUP: workgroupName,
       SAGE_CONTEXT_SQL_WORKGROUP: sqlWorkgroupName,
       SAGE_SEMANTIC_BASE_IRI: baseIri.replace(/\/?$/, '/'),

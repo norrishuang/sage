@@ -1,7 +1,7 @@
 // Semantic model lifecycle for one domain: scan the configured Glue databases, induce a candidate,
 // let editors revise it, and let an independent reviewer approve the revision that releases pin.
 import { createHash, randomUUID } from 'node:crypto';
-import { createS3Store } from '../sources/aws.mjs';
+import { createS3Store } from './s3-store.mjs';
 import { fail, SageError } from '../errors.mjs';
 import { checkSemanticModel, confirmed, dropDangling } from './model.mjs';
 import { importOntology } from './ontology-import.mjs';

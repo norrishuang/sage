@@ -80,9 +80,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 #navigation a svg { width: 16px; height: 16px; }
 #navigation a:hover { color: #fff; }
 #navigation a[aria-current] { color: #fff; border-bottom-color: var(--lemon); }
-#navigation .nav-group { display: flex; align-items: stretch; gap: 2px; margin-left: 12px; padding-left: 12px; border-left: 1px solid var(--bar-seam); }
-.nav-group-title { align-self: center; margin: 0 6px 0 0; color: var(--bar-faint); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.nav-group small { display: none; }
 .topbar-end { margin-left: auto; display: flex; align-items: center; gap: 16px; font-size: 13px; color: var(--bar-muted); }
 .account { position: relative; }
 .account details { position: relative; }
@@ -256,12 +253,8 @@ main { min-width: 0; padding: 20px 28px 56px; }
 .records a:hover { color: var(--deep); text-decoration: underline; }
 .records a svg { color: var(--grey); }
 .records small { display: block; color: var(--muted); margin-top: 2px; }
-.records a.ontology-history { flex: none; color: var(--deep); font-size: 13px; }
-.source-list, .sop-clauses { padding-left: 20px; margin: 0; overflow-wrap: anywhere; }
+.source-list { padding-left: 20px; margin: 0; overflow-wrap: anywhere; }
 .source-list li { padding: 5px 0; font-size: 14px; }
-.sop-clauses { list-style: none; padding-left: 0; }
-.sop-clauses li { padding-top: 10px; border-top: 1px solid var(--frost); }
-.sop-clauses h3 { margin: 0 0 4px; font-size: 14px; }
 .sop-text, .citation-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
 .expandable { border-top: 1px solid var(--frost); margin-top: 10px; padding-top: 8px; }
 .expandable + .expandable { margin-top: 0; }
@@ -284,7 +277,7 @@ main { min-width: 0; padding: 20px 28px 56px; }
 .field-problems:empty { display: none; }
 
 /* Forms: paper inputs, grey-blue rules, ink focus. */
-:is(.source-fields, .semantic-form, .admin-form, .semantic-table, .composer, .release-reason, .ontology-form) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
+:is(.source-fields, .semantic-form, .admin-form, .semantic-table, .composer) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
   width: 100%; min-width: 0; min-height: 34px; padding: 6px 9px; font-weight: 400; color: var(--ink); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); }
 :is(input, select, textarea):hover { border-color: var(--grey); }
 :is(input, select, textarea):focus-visible { border-color: var(--deep); }
@@ -301,24 +294,19 @@ textarea { resize: vertical; line-height: 1.6; }
 .semantic-options { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0; padding: 0; border: 0; }
 .semantic-options legend { margin-bottom: 6px; font-size: 13px; font-weight: 650; }
 .semantic-options label { display: flex; align-items: center; gap: 6px; font-size: 14px; overflow-wrap: anywhere; }
-.source-group { margin-bottom: 20px; }
 .source-form .form-actions { flex-wrap: wrap; }
-.release-form fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-.release-form legend { margin-bottom: 8px; }
-.release-reason { display: grid; gap: 6px; max-width: 40rem; margin-bottom: 10px; font-size: 13px; }
-.scan-form { margin-bottom: 12px; }
 .admin-toolbar { margin: 0 0 12px; display: flex; justify-content: flex-end; }
 .admin-form { margin-bottom: 12px; }
 .admin-form h2 { margin: 0; font-size: 15px; }
 .admin-rows { display: grid; gap: 10px; }
 .admin-instructions { margin-top: 8px; }
-.admin-instructions pre, .ontology-code, .release-evidence { margin: 0; padding: 10px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--ice); border: 1px solid var(--frost); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; }
+.admin-instructions pre, .ontology-code { margin: 0; padding: 10px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.55; background: var(--ice); border: 1px solid var(--frost); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; }
 .metric-filter-set { margin: 10px 0 0; padding: 10px; border: 1px solid var(--rule); border-radius: var(--radius); }
 .metric-filter-set legend { font-size: 13px; font-weight: 650; padding: 0 4px; }
 .metric-filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 10px; align-items: end; padding-bottom: 8px; border-bottom: 1px solid var(--frost); }
 
 /* Tables: two sizes only; rank by weight. */
-.semantic-scroll, .metric-table-scroll, .release-table { overflow-x: auto; }
+.semantic-scroll, .metric-table-scroll { overflow-x: auto; }
 :is(.semantic-table, .metric-table, .panel table) { width: 100%; border-collapse: collapse; font-size: 14px; }
 :is(.semantic-table, .metric-table, .panel table) :is(th, td) { padding: 8px 10px; border-bottom: 1px solid var(--frost); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 :is(.semantic-table, .metric-table, .panel table) thead th { background: var(--ice); color: var(--muted); font-size: 12px; font-weight: 650; border-bottom: 1px solid var(--rule); }
@@ -333,9 +321,6 @@ textarea { resize: vertical; line-height: 1.6; }
 .metric-table :is(th, td) { text-align: right; white-space: nowrap; }
 .metric-table :is(th, td):first-child { text-align: left; }
 .metric-table th small { display: block; color: var(--muted); font-weight: 400; }
-.release-table small { display: block; }
-.release-table .metric-table td { min-width: 12rem; text-align: left; white-space: normal; }
-.release-table .metric-table th { text-align: left; }
 .semantic-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .semantic-actions .secondary { min-height: 28px; padding: 2px 9px; font-size: 13px; }
 .semantic-item { padding: 10px 0; border-top: 1px solid var(--frost); overflow-wrap: anywhere; }
@@ -368,42 +353,8 @@ textarea { resize: vertical; line-height: 1.6; }
 .answer-evidence li + li { margin-top: 10px; }
 .answer-evidence h3, .answer-evidence h4 { margin: 0 0 4px; font-size: 13px; overflow-wrap: anywhere; }
 .answer-evidence section { margin-top: 10px; }
-.comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 12px; }
-.comparison > div:empty { display: none; }
-.comparison h2 { font-size: 14px; margin: 12px 0 6px; }
-
-/* Metrics and validation pages. */
-.metric-catalog a { gap: 12px; }
-.metric-catalog a > span:first-child { flex: 1; }
-.metric-unit { color: var(--muted); font-size: 13px; }
-.metric-result-scope { margin: 0 0 6px; }
-.metric-value { margin: 0 0 12px; font-size: 32px; font-weight: 750; line-height: 1.15; }
-.metric-value span { margin-inline-start: 8px; color: var(--muted); font-size: 15px; font-weight: 500; }
-.metric-empty { margin: 8px 0 12px; }
-.metric-component { color: var(--deep); background: transparent; border: 0; padding: 2px 0; text-decoration: underline; }
-.metric-reconciliation { margin-block: 12px; }
-.metric-reconciliation h3 { margin-bottom: 8px; font-size: 14px; }
-.metric-draft-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 0 16px; }
-.metric-draft-comparison h3 { margin: 12px 0 6px; font-size: 14px; }
-.validation-issues { padding-inline-start: 20px; }
-.validation-issues > li + li { margin-top: 14px; }
-.validation-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-block: 8px; }
-.validation-compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 12px 20px; }
-.validation-id { overflow-wrap: anywhere; }
-.validation-legacy > summary { margin-bottom: 8px; }
 
 /* Ontology: the graph drawn in the sheet's own ink. */
-.ontology-form { margin-top: 12px; }
-.ontology-form .source-fields + .source-fields { margin-top: 12px; }
-.ontology-form input[type='file'] { min-width: 0; }
-.ontology-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 6px 14px; }
-.ontology-columns label { display: flex; align-items: flex-start; gap: 6px; margin: 0; overflow-wrap: anywhere; font-weight: 400; }
-.ontology-columns input { flex: none; }
-.ontology-list { list-style: none; padding: 0; margin: 8px 0 12px; }
-.ontology-list li { border-top: 1px solid var(--frost); padding: 8px 0; overflow-wrap: anywhere; font-size: 14px; }
-.ontology-list .facts > div { border: 0; padding: 0; }
-.ontology-commit + .ontology-commit { margin-top: 12px; }
-.ontology-commit h3 { margin: 6px 0; font-size: 14px; }
 .ontology-graph { overflow: auto; max-height: 640px; border: 1px solid var(--rule); border-radius: var(--radius); background-color: var(--paper);
   background-image: linear-gradient(var(--frost) 1px, transparent 1px), linear-gradient(90deg, var(--frost) 1px, transparent 1px); background-size: 32px 32px; }
 .ontology-graph svg { width: auto; height: auto; max-width: none; display: block; }

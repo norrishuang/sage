@@ -1,14 +1,11 @@
 import {
-  CfnResource, Duration, IgnoreMode, RemovalPolicy,
+  CfnResource, Duration, RemovalPolicy,
   aws_cloudwatch as cloudwatch, aws_elasticloadbalancingv2 as elb,
-  aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets,
+  aws_ec2 as ec2, aws_ecs as ecs,
   aws_iam as iam, aws_logs as logs, aws_servicediscovery as discovery,
 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
-import { fileURLToPath } from 'node:url';
-import { readdirSync } from 'node:fs';
 import { workbenchImage } from './workbench-image.js';
-import { cubePort } from './metrics.js';
 
 export interface OidcConfiguration {
   issuer: string;
@@ -26,13 +23,8 @@ interface DomainServiceProps {
   connectorSecurityGroupId?: string;
   workbenchSecurity: ec2.ISecurityGroup;
   https: { certificateArn: string; ingressCidr: string };
-  // Task role of a deployment without the Sources stack.
-  taskRole?: iam.IRole;
-  sources?: { taskEnvironment: Record<string, string>; taskRole: iam.IRole };
-  ontology?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
-  quality?: { taskEnvironment: Record<string, string>; rdf4jSecurityGroupId: string };
-  metrics?: { taskEnvironment: Record<string, string>; cubeSecurityGroupId: string };
-  release?: { taskEnvironment: Record<string, string>; ontopEnvironment: Record<string, string>; policy: iam.CfnPolicy };
+  // Task role of the Workbench. See deploy/lightweight.ts.
+  taskRole: iam.IRole;
   contextMcp: {
     origin: string;
     agentSecurityGroupId: string;
@@ -45,7 +37,7 @@ interface DomainServiceProps {
   catalogDomains?: string;
   // Access groups: per-group data roles and Lake Formation management. See deploy/access.ts.
   access?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
-  // Graph store for approved semantic revisions in a deployment without the Quality stack.
+  // Graph store for approved semantic revisions.
   graphSecurityGroupId?: string;
   // Conversation table and rate limits. See deploy/conversations.ts.
   conversations?: { taskEnvironment: Record<string, string>; policy: iam.CfnPolicy };
@@ -70,26 +62,18 @@ export class WorkbenchService extends Construct {
     const { cluster, oidc, namespace, connectorSecurityGroupId } = props;
     const { contextMcp } = props;
     const deepSeek = contextMcp.deepSeek;
-    const taskRole = props.sources?.taskRole ?? props.taskRole;
-    // Context SQL runs in the governed release workgroup, or in the semantic one without the Release stack.
-    const contextWorkgroup = props.release?.ontopEnvironment.SAGE_T8_ONTOP_WORKGROUP
-      ?? props.semantic?.taskEnvironment.SAGE_CONTEXT_SQL_WORKGROUP;
+    const taskRole = props.taskRole;
+    // Context SQL runs in the semantic SQL workgroup.
+    const contextWorkgroup = props.semantic?.taskEnvironment.SAGE_CONTEXT_SQL_WORKGROUP;
     if (!contextWorkgroup || !taskRole) {
       throw new Error('The Context MCP endpoint requires governed data access.');
     }
     const environment: Record<string, string> = {
       SAGE_PRODUCTION: 'true',
-      ...props.sources?.taskEnvironment,
-      ...props.ontology?.taskEnvironment,
-      ...props.quality?.taskEnvironment,
-      ...props.metrics?.taskEnvironment,
-      ...props.release?.taskEnvironment,
       ...props.ask?.taskEnvironment,
       ...props.semantic?.taskEnvironment,
       ...(props.catalogDomains ? { SAGE_DOMAINS_JSON: props.catalogDomains } : {}),
       ...props.access?.taskEnvironment,
-      ...(props.semantic && props.quality?.taskEnvironment.SAGE_T6_RDF4J_URL
-        ? { SAGE_SEMANTIC_GRAPH_URL: props.quality.taskEnvironment.SAGE_T6_RDF4J_URL } : {}),
       SAGE_CONTEXT_MCP_ORIGIN: contextMcp.origin,
       SAGE_CONTEXT_ATHENA_WORKGROUP: contextWorkgroup,
       ...(deepSeek ? { SAGE_CONTEXT_DEEPSEEK_MODEL: deepSeek.model, SAGE_CONTEXT_DEEPSEEK_SECRET_ARN: deepSeek.secretArn,
@@ -108,28 +92,18 @@ export class WorkbenchService extends Construct {
       vpc: cluster.vpc, allowAllOutbound: false,
     });
     this.securityGroup.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
-    if (props.release) this.securityGroup.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(444));
-    if (props.quality) {
-      const rdf4j = ec2.SecurityGroup.fromSecurityGroupId(this, 'T6Rdf4j', props.quality.rdf4jSecurityGroupId, {
-        allowAllOutbound: false,
-      });
-      this.securityGroup.connections.allowTo(rdf4j, ec2.Port.tcp(8080));
-    }
     if (props.graphSecurityGroupId) {
       const graph = ec2.SecurityGroup.fromSecurityGroupId(this, 'GraphStore', props.graphSecurityGroupId, {
         allowAllOutbound: false,
       });
       this.securityGroup.connections.allowTo(graph, ec2.Port.tcp(8080));
     }
-    if (props.metrics) {
-      this.securityGroup.addEgressRule(ec2.Peer.securityGroupId(props.metrics.cubeSecurityGroupId), ec2.Port.tcp(cubePort));
-    }
 
     this.logGroup = new logs.LogGroup(this, 'Logs', {
       retention: logs.RetentionDays.ONE_YEAR, removalPolicy: RemovalPolicy.RETAIN,
     });
     const task = new ecs.FargateTaskDefinition(this, 'Task', {
-      cpu: 1024, memoryLimitMiB: props.release ? 4096 : 2048, taskRole,
+      cpu: 1024, memoryLimitMiB: 2048, taskRole,
     });
     const deepSeekPolicy = deepSeek && new iam.CfnPolicy(this, 'DeepSeekCredentialAccess', {
       roles: [task.taskRole.roleName], policyName: 'sage-deepseek-credential',
@@ -148,31 +122,6 @@ export class WorkbenchService extends Construct {
       },
     });
     container.addPortMappings({ containerPort: WorkbenchService.port });
-    if (props.release) {
-      const root = fileURLToPath(new URL('../', import.meta.url));
-      task.addContainer('Ontop', {
-        image: ecs.ContainerImage.fromAsset(root, {
-          file: 'runtime/workbench/ontop/Dockerfile',
-          platform: assets.Platform.LINUX_AMD64,
-          ignoreMode: IgnoreMode.DOCKER,
-          exclude: [
-            ...readdirSync(root).filter(entry => entry !== 'runtime'),
-            'runtime/*', '!runtime/workbench',
-            'runtime/workbench/*', '!runtime/workbench/package.json', '!runtime/workbench/package-lock.json',
-            '!runtime/workbench/ontop', '!runtime/workbench/release',
-            '!runtime/workbench/validation', '!runtime/workbench/errors.mjs', 'runtime/workbench/**/*.test.mjs',
-          ],
-        }),
-        environment: props.release.ontopEnvironment,
-        memoryLimitMiB: 3072,
-        logging: ecs.LogDrivers.awsLogs({ streamPrefix: 't8-ontop', logGroup: this.logGroup }),
-        healthCheck: {
-          command: ['CMD', 'node', '-e',
-            "fetch('http://127.0.0.1:18082/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"],
-          startPeriod: Duration.seconds(30),
-        },
-      });
-    }
     const networkSecurity = ec2.SecurityGroup.fromSecurityGroupId(this, 'WorkbenchNetwork',
       props.workbenchSecurity.securityGroupId, { mutable: false });
     this.service = new ecs.FargateService(this, 'Service', {
@@ -236,8 +185,6 @@ export class WorkbenchService extends Construct {
       comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
       treatMissingData: cloudwatch.TreatMissingData.BREACHING,
     });
-    if (props.ontology) this.service.node.addDependency(props.ontology.policy);
-    if (props.release) this.service.node.addDependency(props.release.policy);
     if (props.ask) this.service.node.addDependency(props.ask.policy);
     if (props.semantic) this.service.node.addDependency(props.semantic.policy, ...props.semantic.permissions);
     if (props.access) this.service.node.addDependency(props.access.policy);

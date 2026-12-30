@@ -39,25 +39,6 @@ function certificate(value: unknown, field: string) {
 const roles = new Set(['planner', 'bi_reader', 'metric_owner', 'data_owner', 'editor',
   'reviewer', 'quality_owner', 'publisher', 'admin']);
 
-function snapshots(entries: unknown, field: string, limit: number) {
-  if (!Array.isArray(entries) || !entries.length || entries.length > limit) {
-    throw new Error(field + ' must contain 1 to ' + limit + ' snapshots.');
-  }
-  const list = entries.map(entry => {
-    const snapshot = record(entry, field);
-    const id = string(snapshot.id, field + '.id', /^[a-z0-9][a-z0-9.-]{0,127}$/);
-    const timestamp = string(snapshot.at, field + '.at', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
-    const date = new Date(timestamp);
-    if (!Number.isFinite(+date) || date.toISOString() !== timestamp) throw new Error('Invalid ' + field + '.at.');
-    return { id, timestamp };
-  });
-  if (new Set(list.map(({ id }) => id)).size !== list.length
-    || new Set(list.map(({ timestamp }) => timestamp)).size !== list.length) {
-    throw new Error('Duplicate ' + field + ' snapshot ID or timestamp.');
-  }
-  return list;
-}
-
 const slug = /^[a-z][a-z0-9-]{0,63}$/;
 const scopeId = /^[A-Z][A-Z0-9-]{0,31}$/;
 const glueName = /^[a-z_][a-z0-9_]{0,127}$/;
@@ -193,9 +174,14 @@ function rateLimitConfig(value: unknown) {
 export function readProductionConfig(filename: string | undefined) {
   if (!filename) throw new Error('Set SAGE_DEPLOY_CONFIG to your deployment JSON file.');
   const value = record(JSON.parse(readFileSync(filename, 'utf8')), 'Deployment config');
-  // Configurations written before the lightweight topology existed have no mode.
-  const mode = value.mode === undefined ? 'advanced' : value.mode;
-  if (mode !== 'lightweight' && mode !== 'advanced') throw new Error('mode must be lightweight or advanced.');
+  // SAGE has one topology. mode may still name it; the advanced mode and its settings were removed.
+  const removed = ['vocbenchBaseIri', 'inventorySnapshots', 'qualificationSnapshots'].filter(key => key in value);
+  if (value.mode === 'advanced' || removed.length) {
+    const keys = value.mode === 'advanced' ? ['mode', ...removed] : removed;
+    throw new Error('The advanced deployment mode was removed. Remove ' + keys.join(', ')
+      + ' from the configuration and set ontologyBaseIri (see config/production.example.json).');
+  }
+  if (value.mode !== undefined && value.mode !== 'lightweight') throw new Error('mode must be lightweight or omitted.');
   const account = string(value.account, 'account', /^\d{12}$/);
   const namespace = string(value.namespace, 'namespace', /^sage-[a-z][a-z0-9]{2,9}$/);
   const scanLimit = value.athenaScanLimitBytes;
@@ -245,27 +231,6 @@ export function readProductionConfig(filename: string | undefined) {
     }
     return [subject, grants] as const;
   });
-  const subjectFor = (role: string) => {
-    const subjects = entries.filter(([, grants]) => grants.some(grant => grant.role === role
-      && grant.domainId === 'replenishment')).map(([subject]) => subject);
-    if (subjects.length !== 1) throw new Error('Assign exactly one VocBench ' + role + ' subject.');
-    return subjects[0];
-  };
-  // Settings of the governance stacks: VocBench, quality validation and Cube metrics.
-  const governance = () => {
-    const editor = subjectFor('editor');
-    const reviewer = subjectFor('reviewer');
-    if (editor === reviewer) throw new Error('Assign VocBench editor and reviewer to separate subjects.');
-    return {
-      vocbenchBaseIri: https(value.vocbenchBaseIri, 'vocbenchBaseIri'),
-      subjects: { editor, reviewer },
-      qualification: snapshots(value.qualificationSnapshots, 'qualificationSnapshots', 16)
-        .map(({ id, timestamp }) => ({ snapshotId: id, snapshotAt: timestamp })),
-      metrics: snapshots(value.inventorySnapshots, 'inventorySnapshots', 32)
-        .map(({ id, timestamp }) => ({ id, dataAsOf: timestamp })),
-    };
-  };
-  const advanced = mode === 'advanced' ? governance() : undefined;
   const bindings = JSON.stringify(Object.fromEntries(entries));
 
   const mcp = record(value.contextMcp, 'contextMcp');
@@ -294,13 +259,13 @@ export function readProductionConfig(filename: string | undefined) {
     : string(checks.timeUtc, 'qualityChecks.timeUtc', /^(?:[01]\d|2[0-3]):[0-5]\d$/) } : undefined;
 
   return {
-    mode, advanced, account, namespace, vpcCidr, scanLimit,
+    account, namespace, vpcCidr, scanLimit,
     demo: flag(demo.enabled, 'demo.enabled', true),
     rateLimits: rateLimitConfig(value.rateLimits),
     qualityChecks,
     alarmTopicArn: value.alarmTopicArn === undefined ? undefined : string(value.alarmTopicArn, 'alarmTopicArn',
       new RegExp('^arn:aws-cn:sns:' + productionRegion + ':' + account + ':[A-Za-z0-9_-]{1,256}$')),
-    semanticBaseIri: advanced?.vocbenchBaseIri ?? https(value.ontologyBaseIri, 'ontologyBaseIri'),
+    semanticBaseIri: https(value.ontologyBaseIri, 'ontologyBaseIri'),
     accessGroups, groupsClaim,
     domains: extraDomains.length || scopeValues.length
       ? JSON.stringify({ plants: scopeValues, domains: extraDomains }) : undefined,

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { freshDns } from './fresh-config.js';
 import type { SageRuntime } from './stacks.js';
 
-// The RDF4J graph store of approved semantic revisions and SHACL validation.
+// The RDF4J graph store of approved semantic revisions.
 export class SageExtensions extends cdk.Stack {
   readonly securityGroup: ec2.SecurityGroup;
   constructor(scope: Construct, id: string, props: cdk.StackProps, runtime: SageRuntime) {

@@ -2,8 +2,7 @@ import * as cdk from 'aws-cdk-lib';
 import { aws_iam as iam, aws_s3 as s3 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 
-// The Workbench of the lightweight topology owns its state bucket and task role.
-// In the advanced topology both come from the Sources stack.
+// The Workbench owns its state bucket and task role.
 export function workbenchFoundation(scope: Construct) {
   const stack = cdk.Stack.of(scope);
   const bucket = new s3.Bucket(scope, 'State', {

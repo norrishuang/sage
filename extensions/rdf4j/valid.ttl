@@ -1,7 +1,0 @@
-@prefix sc: <https://example.org/ontology/replenishment#> .
-@prefix qualification: <https://example.org/data/qualification/> .
-@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-
-qualification:QF-001 a sc:SupplierQualification ;
-    sc:validFrom "2026-06-01"^^xsd:date ;
-    sc:validTo "2026-06-30"^^xsd:date .

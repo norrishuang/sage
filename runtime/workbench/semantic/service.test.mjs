@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadRegistry } from '../release/registry.mjs';
+import { loadRegistry } from '../catalog.mjs';
 import { loadSemanticModel } from './model.mjs';
 import { alignScopes, configureSemantic, modelRevision, overlayHuman } from './service.mjs';
 import { draftModel } from './induce.mjs';

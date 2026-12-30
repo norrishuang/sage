@@ -5,25 +5,18 @@ import { readFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { before, test } from 'node:test';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { checkManifest, contentDigest, loadRegistry, queryFixture } from './release/registry.mjs';
 import { fakeDynamo } from './fake-dynamo.test.mjs';
 import { fakeS3 } from './test-support/fake-s3.mjs';
 import { createApp } from './server.mjs';
-import { configureSources } from './sources/service.mjs';
-import { configureMetrics } from './metrics/service.mjs';
-import { fail, SageError } from './errors.mjs';
-import { planTurn, renderTurn } from '../agent/governed.mjs';
+import { SageError } from './errors.mjs';
 import { runSemanticAgent } from '../agent/semantic-agent.mjs';
 import * as retrieval from './context/retrieval.mjs';
-import { publicNames } from './public-names.mjs';
 import { allowedDomains, homeModule, parseRoute } from './ui/routes.mjs';
 
 const issuer = 'https://unit-fixture.sage.invalid';
 const audience = 'sage-domains-unit';
 const east = '华东组件 A 补货缺口是多少？';
 const south = '华南质量检验情况如何？';
-const preview = '/v1/contexts/replenishment/preview';
-const manifestPath = '/v1/contexts/replenishment/manifest';
 let env;
 let signingKey;
 let unrelatedKey;
@@ -72,13 +65,14 @@ async function service(t, options = {}) {
   };
 }
 
+// Playground questions go to the AgentCore Context agent. Without an approved semantic model no question reaches it.
+const askService = (t, options = {}) => service(t, { ...options, env: { ...env, SAGE_T9_MODE: 'active', ...options.env },
+  t9Dependencies: { agent: async () => { throw new Error('No Context has an approved model in this test.'); } } });
+
 test('browser entry points serve the same anonymous shell and keep API routes authenticated', async t => {
   const { origin, request } = await service(t);
   const paths = ['/', '/playground', '/settings', '/contexts', '/contexts/replenishment',
-    ...['sources', 'documents', 'model', 'ontology', 'releases', 'access', 'ask', 'settings'].map(tab => '/contexts/replenishment/' + tab),
-    ...['sources', 'sources/stock', 'ontologies', 'ontologies/ontology', 'metrics', 'metrics/cube-replenishment-summary',
-      'validation', 'releases', 'releases/replenishment-draft', 'releases/replenishment-draft/preview?context=replenishment']
-      .map(path => '/advanced/' + path)];
+    ...['sources', 'documents', 'model', 'ontology', 'releases', 'access', 'ask', 'settings'].map(tab => '/contexts/replenishment/' + tab)];
   const pages = await Promise.all(paths.map(path => fetch(origin + path)));
   for (const response of pages) {
     assert.equal(response.status, 200);
@@ -95,7 +89,11 @@ test('browser entry points serve the same anonymous shell and keep API routes au
     assert.equal(await response.text(), '');
   }
   error(await request('/v1/me'), 401, 'UNAUTHENTICATED');
-  error(await request('/v1/contexts/replenishment/metrics'), 401, 'UNAUTHENTICATED');
+  // The pages of the removed replenishment pipeline are not found.
+  for (const path of ['/advanced/sources', '/advanced/releases/replenishment-draft/preview']) {
+    assert.equal((await fetch(origin + path)).status, 404);
+  }
+  error(await request('/v1/contexts/replenishment/semantic'), 401, 'UNAUTHENTICATED');
   error(await request('/sage-ui/static.mjs', { subject: 'editor-east' }), 404, 'NOT_FOUND');
   error(await request('/v1/sources/stock', { subject: 'editor-east' }), 404, 'NOT_FOUND');
 });
@@ -131,32 +129,19 @@ test('production rejects questions that name a disabled plant or domain before c
 
 test('navigation derives the home and Context-specific routes from each grant', async t => {
   const { request } = await service(t);
-  for (const [subject, preview] of [['planner-east', false], ['editor-east', true], ['reviewer-east', false], ['publisher-east', false]]) {
+  for (const [subject, semantic] of [['planner-east', false], ['editor-east', true], ['reviewer-east', true], ['publisher-east', false]]) {
     const { data } = await request('/v1/me', { subject });
     assert.equal(homeModule(data.contexts), 'contexts');
-    assert.equal(Boolean(allowedDomains(data.contexts, 'preview').length), preview);
+    assert.equal(Boolean(allowedDomains(data.contexts, 'semantic').length), semantic);
   }
   const domains = [
-    { id: 'replenishment', grants: [{ role: 'data_owner', plants: ['EAST'] }] },
+    { id: 'replenishment', grants: [{ role: 'planner', plants: ['EAST'] }] },
     { id: 'quality', grants: [{ role: 'reviewer', plants: ['SOUTH'] }] }
   ];
   assert.equal(homeModule([]), undefined);
-  assert.deepEqual(allowedDomains(domains, 'releases').map(({ id }) => id), ['quality']);
-  assert.deepEqual(allowedDomains(domains, 'sources').map(({ id }) => id), ['replenishment']);
-  assert.deepEqual(parseRoute('/advanced/releases/replenishment-draft/preview'), { module: 'preview', id: 'replenishment-draft' });
-});
-
-test('released metadata exposes only authorized fixture definitions', async t => {
-  const { request } = await service(t);
-  const base = '/v1/contexts/replenishment/';
-  const metrics = await request(base + 'metrics', { subject: 'planner-east' });
-  assert.deepEqual(metrics.data.metadata, { measure: 'shortageUnits', availableBasis: 'stock' });
-  assert.equal(metrics.data.kind, 'fixture');
-  assert.equal(metrics.data.tools[0].id, 'cube-replenishment-summary');
-  const ontology = await request(base + 'ontologies', { subject: 'reviewer-east' });
-  assert.equal(ontology.data.metadata.ontology.rootClass, 'SupplierQualification');
-  error(await request(base + 'ontologies', { subject: 'planner-east' }), 403, 'FORBIDDEN');
-  error(await request(base + 'metrics', { subject: 'publisher-east' }), 403, 'FORBIDDEN');
+  assert.deepEqual(allowedDomains(domains, 'semantic').map(({ id }) => id), ['quality']);
+  assert.deepEqual(allowedDomains(domains, 'playground').map(({ id }) => id), ['replenishment']);
+  assert.equal(parseRoute('/advanced/releases/replenishment-draft/preview'), null);
 });
 
 function error(response, status, code) {
@@ -165,32 +150,24 @@ function error(response, status, code) {
   assert.deepEqual(Object.keys(response.data).sort(), ['error', 'requestId']);
 }
 
-test('two valid identities see their own domains and released values', async t => {
-  const { request, traces } = await service(t);
+test('two valid identities see their own domains, and a question is scoped before the model is checked', async t => {
+  const { request, traces } = await askService(t);
   assert.equal((await request('/health')).status, 200);
   const account = await request('/v1/me', { subject: 'planner-east' });
   assert.deepEqual(account.data.roles, ['planner']);
   assert.deepEqual(account.data.contexts[0].plants, ['EAST']);
   const listed = await request('/v1/contexts', { subject: 'planner-south' });
   assert.deepEqual(listed.data.contexts.map(({ id }) => id), ['quality']);
+  // Neither Context has an approved semantic model.
   const fromEast = await request('/v1/ask', { subject: 'planner-east', body: { question: east } });
-  assert.equal(fromEast.status, 200);
-  assert.equal(fromEast.data.contextId, 'replenishment');
-  assert.equal(fromEast.data.plant, 'EAST');
-  assert.equal(fromEast.data.numbers.shortage, 40);
-  assert.equal(fromEast.data.mode, 'fixture');
+  error(fromEast, 409, 'NO_ACTIVE_RELEASE');
   const trace = traces.find(trace => trace.requestId === fromEast.data.requestId);
-  assert.equal(trace.releaseId, fromEast.data.releaseId);
-  assert.equal(trace.contentSha256, fromEast.data.contentSha256);
-  assert.equal(trace.policyDecision, 'allowed');
-  assert.equal(trace.tools[0].revision, fromEast.data.evidence[0].revision);
-  assert.equal(trace.dataAsOf, fromEast.data.dataAsOf);
+  assert.deepEqual([trace.contextId, trace.plant, trace.policyDecision], ['replenishment', 'EAST', 'allowed']);
   assert.doesNotMatch(JSON.stringify(traces), /华东组件|Bearer /);
   const fromSouth = await request('/v1/ask', { subject: 'planner-south', body: { question: south } });
-  assert.equal(fromSouth.status, 200);
-  assert.equal(fromSouth.data.plant, 'SOUTH');
-  assert.equal(fromSouth.data.contextId, 'quality');
-  assert.deepEqual(fromSouth.data.numbers, { inspected: 20, passed: 18 });
+  error(fromSouth, 409, 'NO_ACTIVE_RELEASE');
+  const southTrace = traces.find(trace => trace.requestId === fromSouth.data.requestId);
+  assert.deepEqual([southTrace.contextId, southTrace.plant], ['quality', 'SOUTH']);
 });
 
 test('identity rejects unauthenticated, wrong signatures, expiry, premature and wrong issuer/audience', async t => {
@@ -211,29 +188,23 @@ test('identity rejects unauthenticated, wrong signatures, expiry, premature and 
 });
 
 test('the API names business domains contexts and has no aliases for the old names', async t => {
-  const { request, traces } = await service(t);
+  const { request, traces } = await askService(t);
   for (const path of ['/v1/domains', '/v1/domains/replenishment/manifest', '/v1/domains/replenishment/semantic', '/v1/admin/domains']) {
     error(await request(path, { subject: 'admin' }), 404, 'NOT_FOUND');
   }
   const listed = await request('/v1/contexts', { subject: 'planner-east' });
   assert.equal(listed.data.contexts[0].id, 'replenishment');
   const responses = [listed, await request('/v1/me', { subject: 'admin' }), await request('/v1/admin/catalog', { subject: 'admin' })];
-  for (const path of ['manifest', 'candidates', 'candidates/replenishment-draft', 'sources', 'ontologies', 'metrics', 'validation']) {
-    const response = await request('/v1/contexts/replenishment/' + path, { subject: 'admin' });
-    assert.equal(response.status, 200);
-    assert.equal(response.data.contextId, 'replenishment');
-    responses.push(response);
-  }
   const asked = await request('/v1/ask', { subject: 'admin', body: { question: '补货和质量情况' } });
-  assert.deepEqual(Object.keys(asked.data.options[0]), ['contextId', 'contextName', 'plant', 'plantName']);
+  assert.deepEqual(Object.keys(asked.data.options[0]), ['optionId', 'contextId', 'contextName', 'plant', 'plantName']);
   responses.push(asked);
   for (const { data } of responses) assert.doesNotMatch(JSON.stringify(data), /"domain(s|Id|Name)?":/);
-  assert.equal(traces.findLast(({ action }) => action === 'manifest').contextId, 'replenishment');
+  assert.equal(traces.findLast(({ action }) => action === 'contexts.list').status, 200);
   assert.doesNotMatch(JSON.stringify(traces), /"domain(s|Id|Name)?":/);
 });
 
 test('cross-domain and cross-factory scopes, spoofed headers and token claims cannot extend grants', async t => {
-  const { request, traces } = await service(t);
+  const { request, traces } = await askService(t);
   const headers = { 'x-role': 'admin', 'x-roles': 'admin', 'x-domain': 'quality',
     'x-factory': 'SOUTH', 'x-plant': 'SOUTH', 'x-user': 'admin', 'x-request-id': 'fake' };
   error(await request('/v1/ask', { headers, body: { question: south } }), 401, 'UNAUTHENTICATED');
@@ -247,43 +218,20 @@ test('cross-domain and cross-factory scopes, spoofed headers and token claims ca
   error(await request('/v1/ask', { subject: 'planner-south', body: { question: '华南补货缺口是多少？' } }), 403, 'FORBIDDEN');
   error(await request('/v1/ask', { subject: 'planner-south', body: { question: '华东质量检验如何？' } }), 403, 'FORBIDDEN');
   error(await request('/v1/ask', { subject: 'planner-east', body: { question: '华东和华南各缺多少库存？' } }), 403, 'FORBIDDEN');
-  error(await request(manifestPath, { subject: 'planner-south' }), 403, 'FORBIDDEN');
   error(await request('/v1/ask', { subject: 'unknown-user', body: { question: east } }), 403, 'FORBIDDEN');
   error(await request('/v1/ask', { bearer, headers, body: { question: east, contextId: 'quality' } }), 403, 'FORBIDDEN');
-  assert.equal((await request('/v1/ask', { bearer, body: { question: '缺口是多少？', contextId: 'replenishment' } })).data.plant, 'EAST');
-  const allowed = await request('/v1/ask', { bearer, headers, body: { question: east } });
-  assert.equal(allowed.data.plant, 'EAST');
+  // The planner's own scope is allowed; the Context has no approved model to answer from.
+  const scoped = async body => {
+    const response = await request('/v1/ask', { bearer, headers, body });
+    error(response, 409, 'NO_ACTIVE_RELEASE');
+    return traces.find(item => item.requestId === response.data.requestId).plant;
+  };
+  assert.equal(await scoped({ question: '缺口是多少？', contextId: 'replenishment' }), 'EAST');
+  assert.equal(await scoped({ question: east }), 'EAST');
 });
 
-test('draft preview requires editor or admin and binds independent candidate and scope', async t => {
-  const { request } = await service(t);
-  const body = { question: east, candidateId: 'replenishment-draft' };
-  for (const subject of ['planner-east', 'reviewer-east', 'publisher-east', 'planner-south']) {
-    error(await request(preview, { subject, body }), 403, 'FORBIDDEN');
-  }
-  error(await request('/v1/ask', { subject: 'planner-east', body }), 403, 'FORBIDDEN');
-  error(await request('/v1/ask', { subject: 'editor-east', body }), 403, 'FORBIDDEN');
-  const result = await request(preview, { subject: 'editor-east', body });
-  assert.equal(result.status, 200);
-  assert.equal(result.data.view, 'preview');
-  assert.equal(result.data.candidateId, 'replenishment-draft');
-  assert.equal(result.data.releaseId, 'replenishment-draft.1');
-  assert.equal(result.data.numbers.shortage, 0);
-  assert.equal(result.data.numbers.stock, 80);
-  error(await request(preview, { subject: 'editor-east', body: { ...body, candidateId: 'replenishment-2026-12-26.1' } }), 404, 'NOT_FOUND');
-  error(await request(preview, { subject: 'editor-east', body: { ...body, question: '华南补货缺口' } }), 403, 'FORBIDDEN');
-  error(await request(preview, { subject: 'admin', body: { ...body, question: '华东和华南补货缺口' } }), 403, 'FORBIDDEN');
-  error(await request('/v1/contexts/replenishment/candidates', { subject: 'planner-east' }), 403, 'FORBIDDEN');
-  const candidate = await request('/v1/contexts/replenishment/candidates/replenishment-draft', { subject: 'reviewer-east' });
-  assert.equal(candidate.data.manifest.state, 'candidate');
-  error(await request('/v1/contexts/replenishment/candidates/replenishment-draft/publish',
-    { subject: 'reviewer-east', body: {} }), 403, 'FORBIDDEN');
-  error(await request('/v1/contexts/replenishment/candidates/replenishment-draft/publish',
-    { subject: 'publisher-east', body: {} }), 501, 'NOT_IMPLEMENTED');
-});
-
-test('scope and result categories distinguish ambiguity, no release, no records, zero and invalid input', async t => {
-  const { request } = await service(t);
+test('scope categories distinguish ambiguity, unmatched questions, no approved model and invalid input', async t => {
+  const { request } = await askService(t);
   const admin = question => request('/v1/ask', { subject: 'admin', body: { question } });
   const eastAsk = question => request('/v1/ask', { subject: 'planner-east', body: { question } });
   assert.equal((await admin('华南补货和质量检验')).data.options.length, 2);
@@ -291,1118 +239,7 @@ test('scope and result categories distinguish ambiguity, no release, no records,
   assert.equal(unmatched.data.status, 'clarification_required');
   assert.doesNotMatch(JSON.stringify(unmatched.data), /质量|SOUTH/);
   error(await admin('华南补货缺口'), 409, 'NO_ACTIVE_RELEASE');
-  assert.equal((await eastAsk('组件 C 缺口')).data.status, 'no_records');
-  assert.equal((await eastAsk('组件 B 缺口')).data.numbers.shortage, 0);
   error(await eastAsk(''), 400, 'BAD_REQUEST');
-});
-
-test('manifests bind source, artifact and evidence revisions and require an independent reviewer', async t => {
-  const { request } = await service(t);
-  const { data } = await request(manifestPath, { subject: 'publisher-east' });
-  // Release digests cover the stored domainId key, which the API shows as contextId.
-  const { contextId, ...published } = data.manifest;
-  const manifest = { ...published, domainId: contextId };
-  assert.equal(contextId, 'replenishment');
-  assert.equal(data.releaseId, manifest.releaseId);
-  assert.equal(manifest.state, 'effective');
-  checkManifest(manifest);
-  assert.match(manifest.t1References.vocbench.sealedShard, /^version-/);
-  assert.equal(manifest.t1References.rdf4j.engineVersion, '5.3.2');
-  assert.match(manifest.t1References.cube.modelSha256, /^[a-f0-9]{64}$/);
-  const badApproval = structuredClone(manifest);
-  badApproval.governance.approvals[0].reviewer = badApproval.governance.submittedBy;
-  assert.throws(() => checkManifest(badApproval), /evidence/);
-  const badDigest = structuredClone(manifest);
-  badDigest.mapping.sha256 = '0'.repeat(64);
-  assert.throws(() => checkManifest(badDigest), /evidence/);
-  const absentEvidence = structuredClone(manifest);
-  absentEvidence.governance.validation = null;
-  assert.throws(() => checkManifest(absentEvidence), /Invalid release manifest/);
-});
-
-test('in-flight execution keeps the captured release and mixed tool revisions fail closed', async t => {
-  const registry = loadRegistry();
-  let active = registry.getManifest('replenishment-2026-12-26.1');
-  let failEvidence = false;
-  const { request } = await service(t, {
-    registry: { catalog: registry.catalog, getManifest: () => active },
-    execute: async input => {
-      const result = queryFixture(input);
-      active = { ...registry.getManifest('replenishment-2026-12-26.1'), releaseId: 'replenishment-2026-12-26.2' };
-      await new Promise(resolve => setImmediate(resolve));
-      if (failEvidence) result.evidence[0].revision = 'wrong-revision';
-      return result;
-    }
-  });
-  const published = await request('/v1/ask', { subject: 'planner-east', body: { question: east } });
-  assert.equal(published.data.releaseId, 'replenishment-2026-12-26.1');
-  assert.equal(published.data.numbers.shortage, 40);
-  failEvidence = true;
-  error(await request('/v1/ask', { subject: 'planner-east', body: { question: east } }), 503, 'TOOL_UNAVAILABLE');
-});
-
-const t4Path = '/v1/contexts/replenishment';
-const dataOwner = 'data-owner-east';
-const t4Column = (name, type = 'string') => ({ name, type, partitionKey: false });
-
-function t4Fixture() {
-  const scopes = new Map();
-  const artifacts = new Map();
-  const scopeKey = scope => scope.domainId + '/' + scope.plant;
-  const key = (scope, kind, digest) => [scopeKey(scope), kind, digest].join('/');
-  const store = {
-    async load(scope) {
-      return structuredClone(scopes.get(scopeKey(scope))
-        ?? { etag: 0, state: { sequence: 0, sources: [], sops: [], operations: {} } });
-    },
-    async save(scope, etag, state) {
-      const scopeId = scopeKey(scope);
-      if ((scopes.get(scopeId)?.etag ?? 0) !== etag) return false;
-      scopes.set(scopeId, { etag: etag + 1, state: structuredClone(state) });
-      return true;
-    },
-    async putArtifact(scope, kind, digest, bytes) {
-      const id = key(scope, kind, digest);
-      if (artifacts.has(id)) assert.equal(artifacts.get(id), bytes);
-      artifacts.set(id, bytes);
-    },
-    async getArtifact(scope, kind, digest) {
-      return artifacts.get(key(scope, kind, digest));
-    }
-  };
-  let probeCount = 0;
-  let denied = false;
-  let columns = [t4Column('component_id'), t4Column('net_demand_7d_units', 'int')];
-  const probe = async (_binding, audit) => {
-    probeCount++;
-    audit({ queryExecutionId: 'probe-' + probeCount, state: denied ? 'FAILED' : 'SUCCEEDED',
-      reusedPreviousResult: false, dataScannedInBytes: denied ? 0 : 16 });
-    return denied ? { readable: false, reason: 'query_failed' } : { readable: true, columns };
-  };
-  const binding = { database: 'sage_t4_replenishment', table: 'inventory' };
-  const configured = [{ domainId: 'replenishment', plant: 'EAST', tables: [{ ...binding, dependencies: [
-    { kind: 'mapping', id: 'inventory-inventory_snapshot', columns: ['component_id', 'net_demand_7d_units'] },
-    { kind: 'metric', id: 'inventory.shortage_units', columns: ['net_demand_7d_units'] }
-  ] }] }, { domainId: 'replenishment', plant: 'SOUTH', tables: [{ ...binding, table: 'inventory_south' }] }];
-  return { binding, artifacts, counts: () => probeCount, deny: value => { denied = value; },
-    change: value => { columns = value; },
-    opts: { env: { ...env, SAGE_T4_BUCKET: 'local-t4', SAGE_T4_WORKGROUP: 'local-t4',
-      SAGE_T4_BINDINGS_JSON: JSON.stringify(configured) }, t4Dependencies: { store, probe } } };
-}
-
-test('managed sources can be registered and read before the first release', async t => {
-  const fixture = t4Fixture();
-  const registry = loadRegistry();
-  const catalog = { ...registry.catalog, domains: registry.catalog.domains.map(domain =>
-    domain.id === 'replenishment' ? { ...domain, activeReleaseId: null } : domain) };
-  const { request } = await service(t, { ...fixture.opts, registry: { ...registry, catalog } });
-  error(await request(manifestPath, { subject: 'planner-east' }), 409, 'NO_ACTIVE_RELEASE');
-  error(await request(t4Path + '/sources', { subject: 'planner-east' }), 403, 'FORBIDDEN');
-  const read = () => request(t4Path + '/sources', { subject: dataOwner });
-  const initial = await read();
-  assert.equal(initial.status, 200);
-  assert.deepEqual(initial.data.managedSources, []);
-  const registered = await request(t4Path + '/sources', { subject: dataOwner, body: {
-    operationId: 'first-source', sourceBinding: { id: 'inventory-east', ...fixture.binding }
-  } });
-  assert.equal(registered.status, 200);
-  const after = await read();
-  assert.deepEqual(after.data.managedSources, [registered.data.source]);
-  assert.deepEqual(after.data.sources, []);
-});
-
-test('T4 filters source authorization, records real probe outcomes and serializes concurrent revisions', async t => {
-  const fixture = t4Fixture();
-  const { request, traces } = await service(t, fixture.opts);
-  const get = (tail, subject = dataOwner) => request(t4Path + tail, { subject });
-  const post = (tail, body, subject = dataOwner) => request(t4Path + tail, { subject, body });
-  const bind = (operationId, options = {}) => ({ operationId, sourceBinding: { id: 'inventory-east', ...fixture.binding, ...options } });
-  const scan = '/sources/inventory-east/scan';
-  error(await get('/source-options', 'planner-east'), 403, 'FORBIDDEN');
-  error(await post('/sources', bind('unauthorized'), 'editor-east'), 403, 'FORBIDDEN');
-  error(await post('/sources', bind('other-scope', { table: 'inventory_south' })), 403, 'FORBIDDEN');
-  error(await post('/sources', bind('other-db', { database: 'unconfigured' })), 403, 'FORBIDDEN');
-  error(await post('/sources', bind('sql', { table: 'inventory; select 1' })), 400, 'BAD_REQUEST');
-  assert.equal(fixture.counts(), 0);
-  assert.deepEqual((await get('/source-options', 'editor-east')).data.databases,
-    [{ name: fixture.binding.database, tables: ['inventory'] }]);
-
-  const initial = await post('/sources', bind('register-1'));
-  assert.equal(initial.status, 200);
-  assert.equal(initial.data.source.sourceRevision, 1);
-  assert.equal(initial.data.source.scan.readable, true);
-  assert.ok(traces.find(trace => trace.requestId === initial.data.requestId).t4Probes[0].dataScannedInBytes > 0);
-
-  const list = await get('/sources', 'editor-east');
-  assert.ok(list.data.sources.length && list.data.sops.length);
-  assert.deepEqual(list.data.managedSources, [initial.data.source]);
-  assert.deepEqual(list.data.managedSops, []);
-
-  fixture.change([t4Column('component_id'), t4Column('planned_demand_7d_units', 'int')]);
-  const requestBody = { operationId: 'scan-2', expectedSourceRevision: 1 };
-  const results = await Promise.all([post(scan, requestBody), post(scan, requestBody)]);
-  for (const result of results) {
-    assert.equal(result.status, 200);
-    assert.equal(result.data.source.sourceRevision, 2);
-    assert.deepEqual(result.data.source.scan.changes.possibleRenames,
-      [{ from: 'net_demand_7d_units', to: 'planned_demand_7d_units', basis: 'same_type_and_partition_role' }]);
-    assert.deepEqual(result.data.source.scan.impact.map(item => item.id),
-      ['inventory-inventory_snapshot', 'inventory.shortage_units']);
-  }
-  assert.equal(results.filter(({ data }) => data.replayed).length, 1);
-  error(await post(scan, { operationId: 'scan-2', expectedSourceRevision: 2 }), 409, 'OPERATION_CONFLICT');
-  error(await post(scan, { operationId: 'stale', expectedSourceRevision: 1 }), 409, 'REVISION_CONFLICT');
-
-  fixture.deny(true);
-  const denied = await post(scan, { operationId: 'scan-3', expectedSourceRevision: 2 });
-  assert.equal(denied.status, 200);
-  assert.equal(denied.data.source.sourceRevision, 3);
-  assert.deepEqual(denied.data.source.scan, { status: 'unreadable', readable: false, reason: 'query_failed',
-    checkedAt: denied.data.source.scan.checkedAt, columns: [], changes: null, impact: [] });
-  assert.equal((await get('/sources')).data.managedSources[0].scan.readable, false);
-  const calls = fixture.counts();
-  const replay = await post(scan, requestBody);
-  assert.equal(fixture.counts(), calls);
-  assert.equal(replay.data.operationSourceRevision, 2);
-  assert.equal(replay.data.source.scan.readable, false);
-  assert.deepEqual((await get('/source-options')).data.databases, []);
-  fixture.deny(false);
-  const recovered = await post(scan, { operationId: 'scan-4', expectedSourceRevision: 3 });
-  assert.equal(recovered.data.source.scan.readable, true);
-  assert.deepEqual(recovered.data.source.scan.changes, { added: [], removed: [], changed: [], possibleRenames: [] });
-});
-
-test('T4 SOP revision manifests resolve their own original bytes and clause index across app restarts', async t => {
-  const fixture = t4Fixture();
-  const { request, traces } = await service(t, fixture.opts);
-  const id = 'replenishment-sop';
-  const write = (operationId, expectedRevision, text, subject = dataOwner) => request(t4Path + '/sops', { subject,
-    body: { operationId, sop: { id, title: '补货 SOP', text, expectedRevision } } });
-  const oldText = '内部前言\r\n## 4.2 华东库存\r\n历史条款。\r\n';
-  const newText = '第4.2条 华东库存\n新条款。\n\n5. 审核\n核对记录。';
-  const source = await request(t4Path + '/sources', { subject: dataOwner,
-    body: { operationId: 'source-1', sourceBinding: { id: 'inventory-east', ...fixture.binding } } });
-  assert.equal(source.status, 200);
-  error(await write('forbidden', null, oldText, 'editor-east'), 403, 'FORBIDDEN');
-  error(await write('no-clauses', null, '非编号正文'), 400, 'BAD_REQUEST');
-  error(await write('duplicate', null, '4.2 条款\n4.2 重复'), 400, 'BAD_REQUEST');
-  error(await write('huge', null, '4.2 条款\n' + '大'.repeat(24000)), 413, 'BODY_TOO_LARGE');
-  const first = await write('sop-1', null, oldText);
-  assert.equal((await request(t4Path + '/sources/inventory-east/scan', { subject: dataOwner,
-    body: { operationId: 'source-2', expectedSourceRevision: 1 } })).status, 200);
-  const second = await write('sop-2', 1, newText);
-  assert.equal(first.status, 200);
-  assert.equal(second.status, 200);
-  assert.deepEqual(second.data.sop.revisions.map(({ revision }) => revision), [2, 1]);
-  assert.notEqual(first.data.sop.contentSha256, second.data.sop.contentSha256);
-  assert.equal((await write('sop-1', null, oldText)).data.replayed, true);
-  error(await write('stale', 1, oldText), 409, 'REVISION_CONFLICT');
-
-  const restarted = await service(t, fixture.opts);
-  const history = revision => t4Path + '/sops/' + id + '/revisions/' + revision;
-  const old = await restarted.request(history(1), { subject: 'editor-east' });
-  const next = await restarted.request(history(2), { subject: 'editor-east' });
-  error(await restarted.request(history(3), { subject: 'editor-east' }), 404, 'NOT_FOUND');
-  error(await restarted.request(history(1), { subject: 'planner-east' }), 403, 'FORBIDDEN');
-  assert.equal(old.data.sop.text, oldText);
-  assert.equal(next.data.sop.text, newText);
-  assert.deepEqual(old.data.sop.clauses, [{ number: '4.2', heading: '华东库存', text: '历史条款。', line: 2 }]);
-  assert.equal(next.data.sop.clauses[0].text, '新条款。');
-  assert.equal(next.data.sop.clauses[1].number, '5');
-  for (const { data } of [old, next]) {
-    assert.equal(data.manifest.sops[0].revision, data.sop.revision);
-    assert.equal(data.manifest.sops[0].contentSha256, data.sop.contentSha256);
-    assert.equal(data.manifest.id, data.sop.manifestId);
-    assert.equal(data.manifest.kind, 't4-source-artifacts');
-  }
-  assert.notEqual(old.data.manifest.id, next.data.manifest.id);
-  assert.equal(old.data.manifest.sources[0].sourceRevision, 1);
-  assert.equal(next.data.manifest.sources[0].sourceRevision, 2);
-  assert.notEqual(old.data.manifest.sources[0].sha256, next.data.manifest.sources[0].sha256);
-  assert.doesNotMatch(JSON.stringify(traces), /历史条款|新条款|补货 SOP/);
-
-  const indexedArtifact = 'replenishment/EAST/clauses/' + old.data.manifest.sops[0].clausesSha256;
-  fixture.artifacts.set(indexedArtifact, '[]');
-  error(await restarted.request(history(1), { subject: 'editor-east' }), 503, 'TOOL_UNAVAILABLE');
-  assert.equal((await restarted.request(history(2), { subject: 'editor-east' })).status, 200);
-});
-
-test('T5 connects scoped staging, independent review, fixed-shard export and history', async t => {
-  const fixture = t4Fixture();
-  const domain = '/v1/contexts/replenishment';
-  const root = domain + '/ontologies/workspaces';
-  const path = root + '/EAST';
-  const editor = 'editor-east';
-  const reviewer = 'reviewer-east';
-  const project = 't5-unit-project';
-  const authorIri = 'https://example.invalid/users/editor';
-  const reviewerIri = 'https://example.invalid/users/reviewer';
-  const prefix = 'https://example.invalid/t5/';
-  const memory = new Map();
-  const artifacts = new Map();
-  let failArchiveCommit = true;
-  const store = {
-    async load({ plant, project, candidateId }) {
-      return structuredClone(memory.get(plant) ?? { etag: 0, state: { project, candidateId, current: { revision: 0, status: 'draft',
-        author: null, mapping: null, review: null, artifact: null, staged: [], stagedAuthorIri: null, submission: null },
-      history: [], operations: {}, intent: null } });
-    },
-    async save({ plant }, etag, state) {
-      if ((memory.get(plant)?.etag ?? 0) !== etag) return false;
-      if (state.current.status === 'exported' && failArchiveCommit) {
-        failArchiveCommit = false;
-        throw new Error('simulated revision commit timeout');
-      }
-      memory.set(plant, structuredClone({ etag: etag + 1, state }));
-      return true;
-    },
-    async putArtifact({ plant }, kind, digest, bytes) {
-      const key = [plant, kind, digest].join('/');
-      if (artifacts.has(key)) assert.deepEqual(artifacts.get(key), bytes);
-      artifacts.set(key, bytes);
-      return bytes;
-    },
-    async getArtifact({ plant }, kind, digest) {
-      return artifacts.get([plant, kind, digest].join('/'));
-    }
-  };
-  let pending = [];
-  let remoteCalls = 0;
-  let exported = 0;
-  let time = 1;
-  const owl = Buffer.from('<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/>');
-  const sha256 = createHash('sha256').update(owl).digest('hex');
-  const add = iri => {
-    pending.push({ id: prefix + 'commit-' + ++remoteCalls, authorIri,
-      additions: [{ subject: iri, predicate: prefix + 'type', object: prefix + 'Class' }], removals: [],
-      patchSha256: createHash('sha256').update(iri).digest('hex') });
-    return { changes: structuredClone(pending) };
-  };
-  const adapter = {
-    browse: async ({ project: selected }) => {
-      assert.equal(selected, project);
-      return { classes: [{ iri: prefix + 'Sample' }], properties: [], relationships: [] };
-    },
-    pending: async () => ({ changes: structuredClone(pending) }),
-    importOntology: async ({ actor }, { bytes, startWrite }) => {
-      assert.equal(actor.subject, editor);
-      assert.ok(Buffer.isBuffer(bytes));
-      await startWrite();
-      add(prefix + 'Imported');
-      throw new Error('simulated response loss');
-    },
-    createClass: async (_context, { iri, startWrite }) => {
-      await startWrite();
-      return add(iri);
-    },
-    review: async ({ actor }, { editor: submitted, changeIds, decision, reviewId, journal, saveJournal }) => {
-      assert.equal(actor.subject, reviewer);
-      assert.equal(submitted.subject, editor);
-      if (!journal) {
-        assert.deepEqual(changeIds, pending.map(change => change.id));
-        await saveJournal({ reviewId, decision, editorIri: authorIri, reviewerIri, changes: pending });
-        pending = [];
-        if (decision === 'approved') throw new Error('simulated failure after approval');
-        return { approvals: [], version: null };
-      }
-      assert.deepEqual(journal.changes.map(change => change.id), changeIds);
-      assert.equal(journal.reviewId, reviewId);
-      return { approvals: [{ id: prefix + 'approval' }], version: { project, versionId: reviewId,
-            shardName: 'version-' + reviewId, repositoryId: 'version-' + reviewId, editable: false } };
-    },
-    exportOntology: async (_context, { version }) => {
-      exported++;
-      assert.equal(version.editable, false);
-      assert.equal(version.shardName, 'version-' + version.versionId);
-      return { bytes: owl, sha256, mediaType: 'application/rdf+xml' };
-    }
-  };
-  const options = { ...fixture.opts, env: { ...fixture.opts.env,
-    SAGE_T5_BUCKET: 'local-t5', SAGE_T5_WORKSPACES_JSON: JSON.stringify([{ domainId: 'replenishment', plant: 'EAST', project }]) },
-    t5Dependencies: { store, adapter, now: () => time, intentMs: 10 } };
-  const firstService = await service(t, options);
-  let { request } = firstService;
-  const get = (suffix = '', subject = editor) => request(path + suffix, { subject });
-  const write = (action, expectedRevision, extra = {}, subject = editor, operationId = action + '-' + expectedRevision) =>
-    request(path + '/' + action, { subject, method: action === 'mapping' ? 'PUT' : 'POST',
-      body: { operationId, expectedRevision, ...extra } });
-
-  error(await request(root, { subject: 'planner-east' }), 403, 'FORBIDDEN');
-  error(await request(root + '/SOUTH', { subject: editor }), 403, 'FORBIDDEN');
-  error(await request(root.replace('replenishment', 'quality'), { subject: editor }), 403, 'FORBIDDEN');
-  assert.equal((await request(root, { subject: editor })).data.workspaces[0].project, project);
-  assert.equal((await get()).data.graph.classes[0].iri, prefix + 'Sample');
-  assert.match((await write('editor', 0)).data.editor.url, /workspaces\/EAST\/editor\?context=replenishment$/);
-
-  const registered = await request(domain + '/sources', { subject: 'data-owner-east', body: {
-    operationId: 't5-register', sourceBinding: { id: 'inventory-east', ...fixture.binding }
-  } });
-  assert.equal(registered.status, 200);
-  const mapping = {
-    turtle: '@prefix rr: <http://www.w3.org/ns/r2rml#> . <https://example.invalid/map> a rr:TriplesMap; ' +
-      'rr:logicalTable [ rr:tableName "inventory" ]; rr:subjectMap [ rr:template "https://example.invalid/{component_id}" ].',
-    bindings: [{ sourceId: 'inventory-east', sourceRevision: 1, columns: ['component_id'] }]
-  };
-  error(await write('mapping', 0, { mapping: { ...mapping,
-    turtle: mapping.turtle.replace('inventory', 'unauthorized') } }), 409, 'INVALID_MAPPING_BINDING');
-  error(await write('mapping', 0, { mapping: { ...mapping,
-    turtle: mapping.turtle.replace('rr:tableName "inventory"', 'rr:sqlQuery "SELECT * FROM inventory"') } }), 400, 'BAD_REQUEST');
-  const mappingSaved = await write('mapping', 0, { mapping });
-  assert.equal(mappingSaved.data.workspace.mapping.revision, 1);
-  const artifact = { format: 'turtle', text: '<https://example.invalid/t5/Imported> a <http://www.w3.org/2002/07/owl#Class> .' };
-  error(await write('import', 1, { artifact }), 503, 'TOOL_UNAVAILABLE');
-  error(await write('submit', 1), 409, 'WORKFLOW_BUSY');
-  const secondService = await service(t, options);
-  request = secondService.request;
-  time += 10;
-  assert.equal((await write('import', 1, { artifact })).data.workspace.revision, 2);
-  assert.equal(remoteCalls, 1);
-  assert.equal((await write('submit', 2)).data.workspace.status, 'pending_review');
-  assert.equal((await get('/diff', reviewer)).data.diff.commits[0].iri, prefix + 'commit-1');
-  error(await write('review', 3, { decision: 'approved' }), 403, 'FORBIDDEN');
-  error(await write('review', 3, { decision: 'changes_requested' }, reviewer), 400, 'BAD_REQUEST');
-  const returned = await write('review', 3, { decision: 'changes_requested', reason: 'Please fix the class.' }, reviewer);
-  assert.equal(returned.data.workspace.review.reason, 'Please fix the class.');
-  assert.equal((await write('edit', 4, { edit: { kind: 'createClass', iri: prefix + 'Revised' } })).status, 200);
-  assert.equal((await write('submit', 5)).data.workspace.status, 'pending_review');
-  fixture.deny(true);
-  error(await write('review', 6, { decision: 'approved' }, reviewer), 409, 'INVALID_MAPPING_BINDING');
-  fixture.deny(false);
-  error(await write('review', 6, { decision: 'approved' }, reviewer), 503, 'TOOL_UNAVAILABLE');
-  error(await write('export', 6), 409, 'WORKFLOW_BUSY');
-  time += 10;
-  assert.deepEqual((await write('review', 6, { decision: 'approved' }, reviewer)).data.workspace.review.approvalIris,
-    [prefix + 'approval']);
-  error(await write('export', 7), 503, 'TOOL_UNAVAILABLE');
-  const archive = await write('export', 7);
-  assert.equal(archive.data.workspace.artifact.sha256, sha256);
-  assert.equal((await write('export', 7)).data.replayed, true);
-  assert.equal((await write('export', 8)).data.replayed, true);
-  assert.equal(exported, 1);
-  const digest = await get('/artifacts/' + sha256, reviewer);
-  assert.deepEqual(Buffer.from(digest.data.owlBase64, 'base64'), owl);
-  assert.equal(digest.data.revisions[0].mapping.revision, 1);
-  assert.equal(digest.data.mappings[0].turtle, mapping.turtle);
-  assert.equal((await get('/history')).data.history.length, 8);
-  assert.equal((await write('edit', 8, { edit: { kind: 'createClass', iri: prefix + 'NewCycle' } }, 'admin')).status, 200);
-  assert.equal((await write('submit', 9, {}, 'admin')).status, 200);
-  error(await write('review', 10, { decision: 'approved' }, 'admin'), 403, 'FORBIDDEN');
-  const manifest = await request(manifestPath, { subject: editor });
-  assert.equal(manifest.data.releaseId, 'replenishment-2026-12-26.1');
-  assert.ok(!JSON.stringify([...firstService.traces, ...secondService.traces]).includes('Please fix the class.'));
-});
-
-test('T6 scopes quality batches, retains reports, and blocks stale or unqualified release requests', async t => {
-  const fixture = t4Fixture();
-  const root = t4Path + '/candidates/ontology';
-  const validation = root + '/validation';
-  const quality = 'quality-owner-east';
-  const publishedRelease = 'replenishment-2026-12-26.1';
-  const hash = value => createHash('sha256').update(value).digest('hex');
-  const rulesSha256 = hash('rules');
-  const owl = Buffer.from('sealed owl');
-  const mappingTurtle = 'sealed mapping';
-  const mapping = { revision: 7, sha256: hash(mappingTurtle), bindings: [
-    { sourceId: 'inventory-east', sourceRevision: 1, columns: ['component_id'] }
-  ] };
-  const artifact = { sha256: hash(owl), project: 't6-unit-project', versionId: 'fixed-version' };
-  const sealed = { revision: 10, status: 'exported', mapping, artifact };
-  let current = sealed;
-  const ontologyStore = {
-    async load() {
-      return { state: { project: artifact.project, candidateId: 'ontology', current, intent: null } };
-    },
-    async getArtifact(_scope, kind, key) {
-      assert.equal(key, kind === 'owl' ? hash(JSON.stringify([artifact.project, artifact.versionId])) : mapping.sha256);
-      return kind === 'owl' ? owl : mappingTurtle;
-    }
-  };
-
-  let state = { revision: 0, pending: null, reports: [], operations: {} };
-  let etag = 0;
-  let loseCompletionResponse = false;
-  const artifacts = new Map();
-  const reportStore = {
-    async load({ plant }) {
-      assert.equal(plant, 'EAST/ontology');
-      return { state: structuredClone(state), etag };
-    },
-    async save(_scope, expected, next) {
-      if (etag !== expected) return false;
-      etag++;
-      state = structuredClone(next);
-      if (loseCompletionResponse && !state.pending) {
-        loseCompletionResponse = false;
-        throw new Error('simulated response loss after commit');
-      }
-      return true;
-    },
-    async putArtifact(_scope, _kind, digest, body) {
-      if (artifacts.has(digest)) assert.equal(artifacts.get(digest), body);
-      artifacts.set(digest, body);
-    },
-    async getArtifact(_scope, _kind, digest) { return artifacts.get(digest); }
-  };
-
-  let samples = 0;
-  let rowData = 'initial';
-  let validatorResult = 'passed';
-  let releaseSampler;
-  let samplerStarted;
-  let denySample = false;
-  const sampler = async ({ domainId, plant, source, sampleId }, audit) => {
-    samples++;
-    const queryExecutionId = 'unit-execution-' + samples;
-    audit({ queryExecutionId, state: denySample ? 'FAILED' : 'SUCCEEDED' });
-    if (denySample) throw Object.assign(new Error('private AWS response'), { code: 'T6_SOURCE_UNREADABLE' });
-    if (sampleId === 'empty') throw Object.assign(new Error('empty'), { code: 'T6_SAMPLE_EMPTY' });
-    if (releaseSampler) {
-      samplerStarted();
-      await releaseSampler;
-    }
-    const rows = [{ id: 'synthetic', validFrom: rowData }];
-    return { rows, evidence: { domainId, plant, sourceId: source.id, sourceRevision: source.sourceRevision,
-      database: source.database, table: source.table, snapshotId: sampleId, sampleCount: 1, sampleLimit: 100,
-      snapshotAt: '2026-06-15T01:00:00.000Z', queriedAt: '2026-06-15T01:02:00.000Z',
-      sampleSha256: hash(JSON.stringify(rows)), queryExecutionId } };
-  };
-  const validator = async ({ owlBytes, owlSha256, mappingTurtle: turtle, mappingSha256 }) => {
-    assert.deepEqual(owlBytes, owl);
-    assert.equal(owlSha256, artifact.sha256);
-    assert.equal(turtle, mappingTurtle);
-    assert.equal(mappingSha256, mapping.sha256);
-    const issues = validatorResult === 'failed' ? [
-      { object: 'https://example.org/synthetic', path: 'https://example.org#validTo',
-        rule: 'http://www.w3.org/ns/shacl#MinCountConstraintComponent', sourceField: 'valid_to' }
-    ] : [];
-    return { conforms: issues.length === 0, targetCount: validatorResult === 'no-targets' ? 0 : 1,
-      issues, rulesSha256 };
-  };
-  const options = { ...fixture.opts, env: { ...fixture.opts.env,
-    SAGE_T5_BUCKET: 'local-t5', SAGE_T5_WORKSPACES_JSON: JSON.stringify([
-      { domainId: 'replenishment', plant: 'EAST', project: artifact.project }]),
-    SAGE_T6_BUCKET: 'local-t6', SAGE_T6_CANDIDATES_JSON: JSON.stringify([
-      { domainId: 'replenishment', plant: 'EAST', candidateId: 'ontology', sourceId: 'inventory-east',
-        sampleIds: ['fixed', 'empty'], defaultSampleId: 'fixed' }])
-  }, t5Dependencies: { store: ontologyStore, adapter: {} },
-  t6Dependencies: { store: reportStore, sampler, validator, rulesSha256 } };
-  const first = await service(t, options);
-  let request = first.request;
-  const publish = (subject = 'publisher-east', body = {}) => request(root + '/publish', { subject, body });
-  const run = (operationId, expectedRevision, extra = {}, subject = quality) =>
-    request(validation, { subject, body: { operationId, expectedRevision, ...extra } });
-  const get = (path = validation, subject = 'editor-east') => request(path, { subject });
-
-  assert.equal((await get(t4Path + '/validation')).data.validationCandidates[0].gateStatus, 'missing');
-  assert.equal((await get(t4Path + '/candidates')).data.candidates.find(item => item.candidateId === 'ontology').validationManaged, true);
-  error(await publish(), 409, 'VALIDATION_REQUIRED');
-  error(await request(t4Path + '/candidates/replenishment-draft/publish',
-    { subject: 'publisher-east', body: {} }), 409, 'VALIDATION_REQUIRED');
-  error(await request(t4Path + '/candidates/missing/publish', { subject: 'publisher-east', body: {} }), 404, 'NOT_FOUND');
-  error(await publish(quality), 403, 'FORBIDDEN');
-  error(await run('editor-forbidden', 0, {}, 'editor-east'), 403, 'FORBIDDEN');
-  error(await run('other-scope', 0, {}, 'quality-owner-south'), 403, 'FORBIDDEN');
-  error(await run('unmapped-sample', 0, { sampleId: 'injected' }), 400, 'BAD_REQUEST');
-  error(await run('spoof', 0, { plant: 'SOUTH' }), 403, 'FORBIDDEN');
-  assert.equal((await request(t4Path + '/sources', { subject: dataOwner, body: {
-    operationId: 't6-registered', sourceBinding: { id: 'inventory-east', ...fixture.binding }
-  } })).status, 200);
-  let allowSample;
-  releaseSampler = new Promise(resolve => { allowSample = resolve; });
-  const started = new Promise(resolve => { samplerStarted = resolve; });
-  const running = run('same-operation', 0);
-  await started;
-  error(await run('same-operation', 0), 409, 'VALIDATION_BUSY');
-  error(await publish(), 409, 'VALIDATION_BUSY');
-  assert.equal((await get()).data.candidate.gateStatus, 'running');
-  releaseSampler = null;
-  allowSample();
-  const pass = await running;
-  assert.equal(pass.status, 200);
-  assert.equal(pass.data.report.status, 'passed');
-  assert.equal(pass.data.report.input.source.revision, 1);
-  assert.equal(pass.data.report.input.ontology.revision, 10);
-  assert.equal(pass.data.report.input.mapping.sha256, mapping.sha256);
-  assert.equal(pass.data.report.input.sample.range.limit, 100);
-  const passedId = pass.data.report.reportId;
-  assert.equal((await run('same-operation', 0)).data.report.reportId, passedId);
-  assert.equal(samples, 1);
-  error(await run('same-operation', 0, { sampleId: 'empty' }), 409, 'OPERATION_CONFLICT');
-  error(await run('stale-client', 0), 409, 'REVISION_CONFLICT');
-  error(await publish(), 501, 'NOT_IMPLEMENTED');
-  assert.equal(first.traces.at(-1).t6.gate, 'passed');
-  assert.equal(samples, 2);
-
-  rowData = 'different-row-with-the-same-structure';
-  error(await publish(), 409, 'VALIDATION_STALE');
-  assert.equal((await get()).data.candidate.gateStatus, 'stale');
-  rowData = 'initial';
-  error(await publish(), 409, 'VALIDATION_STALE');
-  validatorResult = 'failed';
-  const rejected = await run('failed', 1);
-  assert.equal(rejected.data.report.status, 'failed');
-  assert.equal(rejected.data.report.violations[0].sourceHref, '/advanced/sources/glue/inventory-east?context=replenishment');
-  assert.match(rejected.data.report.violations[0].termHref, /\/artifacts\/[a-f0-9]{64}\?context=replenishment$/);
-  error(await publish(), 409, 'VALIDATION_FAILED');
-
-  const empty = await run('empty', 2, { sampleId: 'empty' });
-  assert.equal(empty.data.report.status, 'error');
-  assert.equal(empty.data.report.error.code, 'EMPTY_SAMPLE');
-  assert.equal(empty.data.report.sampleCount, 0);
-  assert.equal(empty.data.report.input.sample.snapshotId, 'empty');
-  error(await publish(), 409, 'VALIDATION_FAILED');
-
-  validatorResult = 'no-targets';
-  assert.equal((await run('no-targets', 3)).data.report.error.code, 'NO_TARGETS');
-  denySample = true;
-  assert.equal((await run('unreadable', 4)).data.report.error.code, 'SOURCE_UNAVAILABLE');
-  assert.doesNotMatch(JSON.stringify(first.traces), /private AWS response|different-row/);
-  denySample = false;
-  validatorResult = 'passed';
-  loseCompletionResponse = true;
-  error(await run('lost', 5), 503, 'TOOL_UNAVAILABLE');
-  const restarted = await service(t, options);
-  request = restarted.request;
-  assert.equal((await run('lost', 5)).data.replayed, true);
-  assert.deepEqual((await get(validation + '/' + passedId)).data.report, pass.data.report);
-  assert.equal((await get()).data.batches.length, 6);
-  error(await get(validation + '/' + passedId, 'quality-owner-south'), 403, 'FORBIDDEN');
-  assert.equal((await get(manifestPath)).data.releaseId, publishedRelease);
-
-  current = { ...sealed, revision: sealed.revision + 1 };
-  assert.equal((await get()).data.candidate.gateStatus, 'stale');
-  error(await publish(), 409, 'VALIDATION_STALE');
-  assert.equal((await run('new-ontology-version', 6)).data.report.status, 'passed');
-  assert.equal((await request(t4Path + '/sources/inventory-east/scan', { subject: dataOwner,
-    body: { operationId: 't6-rescan', expectedSourceRevision: 1 } })).status, 200);
-  error(await publish(), 409, 'VALIDATION_STALE');
-  assert.equal((await run('new-source-revision', 7)).data.report.error.code, 'SOURCE_UNAVAILABLE');
-});
-
-test('T7 shares pinned Cube results across planner and BI, keeps drafts separate, and fails closed', async t => {
-  const fixture = t4Fixture();
-  const registry = loadRegistry();
-  const active = registry.getManifest('replenishment-2026-12-26.1');
-  const draft = registry.getManifest('replenishment-draft.1');
-  const revision = '7'.repeat(64);
-  const draftRevision = '8'.repeat(64);
-  const current = { id: active.scope.snapshotId, dataAsOf: active.scope.dataAsOf };
-  const older = { id: 'east-2026-06-14', dataAsOf: '2026-06-14T01:00:00.000Z' };
-  fixture.change(['inventory_snapshot_id', 'snapshot_id', 'plant_id', 'component_id', 'snapshot_at_utc',
-    'stock_units', 'demand_units', 'scheduled_receipt_units'].map(name => t4Column(name)));
-  const calls = [];
-  const makeRow = ({ component, stock, available = stock, demand, shortage, affected, count = 1 }) => ({
-    'inventory.plant': 'EAST', ...(component ? { 'inventory.component': component } : {}),
-    'inventory.stock_units': String(stock), 'inventory.available_units': String(available),
-    'inventory.demand_units': String(demand), 'inventory.shortage_units': String(shortage),
-    'inventory.shortage_components': String(affected), 'inventory.record_count': String(count)
-  });
-
-  let corrupt;
-  const fetcher = async (url, options) => {
-    const [, sentRevision] = /\/v1\/revisions\/([a-f0-9]+)\/load$/.exec(url);
-    assert.equal(url, 'http://cube.internal:14000/v1/revisions/' + sentRevision + '/load');
-    assert.equal(options.redirect, 'error');
-    const { requestId, ...scope } = JSON.parse(options.body);
-    assert.match(requestId, /^[a-f0-9-]{36}$/);
-    calls.push({ scope, requestId, sentRevision });
-    const isDraft = sentRevision === draftRevision;
-    const a = { component: 'A', stock: 80, available: isDraft ? 120 : 80, demand: 120, shortage: isDraft ? 0 : 40,
-      affected: isDraft ? 0 : 1 };
-    const b = { component: 'B', stock: 35, demand: 35, shortage: 0, affected: 0 };
-    const summary = scope.snapshotId === older.id ? { stock: 0, demand: 500, shortage: 500, affected: 1 }
-      : { stock: 115, available: a.available + 35, demand: 155, shortage: a.shortage, affected: a.affected, count: 2 };
-    const data = scope.groupBy === 'plant' ? [makeRow(summary)]
-      : [a, b].filter(row => !scope.component || row.component === scope.component).map(makeRow);
-    const response = { revision: sentRevision, modelDigest: sentRevision, source: { ...fixture.binding }, scope, data };
-    const header = corrupt?.(response) ?? sentRevision;
-    return Response.json(response, { headers: { 'X-Cube-Model-Revision': header } });
-  };
-  const configuredEnv = { ...fixture.opts.env,
-    SAGE_T7_CUBE_URL: 'http://cube.internal:14000', SAGE_T7_BINDINGS_JSON: JSON.stringify([{
-      domainId: active.domainId, plant: 'EAST', sourceId: 'inventory-t7-east', ...fixture.binding,
-      modelRevision: revision, definitionDigest: active.cubeModel.sha256,
-      draftModelRevision: draftRevision, draftDefinitionDigest: draft.cubeModel.sha256,
-      defaultSnapshotId: current.id, snapshots: [current, older]
-    }]) };
-  const { request, traces } = await service(t, { ...fixture.opts, env: configuredEnv, t7Dependencies: { fetcher } });
-  const get = (tail, subject = 'planner-east') => request(t4Path + '/metrics' + tail, { subject });
-  const query = (body, { subject = 'planner-east', draft = false, headers } = {}) =>
-    request(t4Path + '/metrics' + (draft ? '/draft/query' : '/query'), { body, subject, headers });
-  const catalog = (await get('')).data;
-  assert.deepEqual(catalog.catalog.scopes, [{
-    plant: 'EAST', defaultSnapshotId: current.id, snapshots: [current, older], modelRevision: revision, availableBasis: 'stock'
-  }]);
-  assert.equal(catalog.canPreviewDraft, false);
-  assert.equal((await get('', 'metric-owner-east')).data.canPreviewDraft, true);
-  const draftCatalog = (await get('/draft', 'metric-owner-east')).data;
-  assert.equal(draftCatalog.catalog.scopes[0].modelRevision, draftRevision);
-  assert.equal(draftCatalog.catalog.scopes[0].availableBasis, 'stock-and-scheduled-receipts');
-  error(await get('/draft'), 403, 'FORBIDDEN');
-  error(await query({}, { subject: 'bi-east', draft: true }), 403, 'FORBIDDEN');
-  error(await query({}, { subject: 'planner-south' }), 403, 'FORBIDDEN');
-  error(await query({}, { subject: 'data-owner-east' }), 403, 'FORBIDDEN');
-  error(await request('/v1/ask', { subject: 'bi-east', body: { question: east } }), 403, 'FORBIDDEN');
-  error(await query({ plant: 'SOUTH' }, { headers: { 'X-Sage-Role': 'admin', 'X-Sage-Plant': 'SOUTH' } }), 403, 'FORBIDDEN');
-  error(await query({ plant: 'SOUTH' }, { subject: 'admin' }), 409, 'NO_ACTIVE_RELEASE');
-  error(await query({ snapshotId: 'undisclosed-snapshot' }), 404, 'NOT_FOUND');
-  error(await query({ component: 'A' }), 400, 'BAD_REQUEST');
-  error(await query({ groupBy: ['plant'] }), 400, 'BAD_REQUEST');
-  error(await query({ groupBy: 'component', component: 'A,B' }), 400, 'BAD_REQUEST');
-  error(await query({ measures: ['inventory.shortage_units'] }), 400, 'BAD_REQUEST');
-  error(await query({ candidateId: 'replenishment-draft' }), 403, 'FORBIDDEN');
-  error(await query({ revision: draftRevision }), 403, 'FORBIDDEN');
-  error(await query({}), 503, 'METRICS_SOURCE_UNAVAILABLE');
-  assert.deepEqual(calls, []);
-  const registered = await request(t4Path + '/sources', { subject: dataOwner, body: {
-    operationId: 't7-register', sourceBinding: { id: 'inventory-t7-east', ...fixture.binding }
-  } });
-  assert.equal(registered.status, 200);
-  const planner = (await query({})).data;
-  const bi = (await query({}, { subject: 'bi-east', headers: { 'X-Cube-Model-Revision': draftRevision } })).data;
-  assert.equal(planner.status, 'answered');
-  assert.deepEqual(planner.rows, [{ plant: 'EAST', stockUnits: 115, availableUnits: 115, demandUnits: 155,
-    shortageUnits: 40, shortageComponents: 1 }]);
-  assert.deepEqual(bi.rows, planner.rows);
-  assert.deepEqual(bi.provenance, planner.provenance);
-  assert.equal(planner.provenance.definitionReleaseId, active.releaseId);
-  assert.equal(planner.provenance.definitionContentSha256, active.contentSha256);
-  assert.equal(planner.provenance.source.id, registered.data.source.id);
-  assert.equal(planner.provenance.source.revision, 1);
-  assert.match(planner.provenance.source.sha256, /^[a-f0-9]{64}$/);
-  assert.deepEqual(calls[0], { requestId: planner.requestId, sentRevision: revision,
-    scope: { plant: 'EAST', snapshotId: current.id, snapshotAt: current.dataAsOf, groupBy: 'plant' } });
-  const t4 = configureSources(configuredEnv, registry.catalog, fixture.opts.t4Dependencies);
-  const tool = configureMetrics(configuredEnv, registry, t4, { fetcher });
-  const identity = { domainId: active.domainId, plant: 'EAST', snapshotId: current.id, requestId: planner.requestId };
-  const grant = { domainId: active.domainId, plants: ['EAST'] };
-  const agent = { ...identity, grants: [{ ...grant, role: 'planner' }] };
-  const agentResult = await tool.runAgentTool(agent, {});
-  assert.deepEqual(agentResult.rows, planner.rows);
-  assert.deepEqual(agentResult.provenance, planner.provenance);
-  await assert.rejects(tool.runAgentTool(agent, { snapshotId: older.id }), { code: 'BAD_REQUEST' });
-  await assert.rejects(tool.runAgentTool({ ...identity, grants: [{ ...grant, role: 'bi_reader' }] }, {}), { code: 'FORBIDDEN' });
-  const unbound = configureMetrics(configuredEnv, { ...registry, getManifest: () => draft }, t4, { fetcher });
-  await assert.rejects(unbound.runAgentTool(agent, {}), { code: 'NO_ACTIVE_RELEASE' });
-
-  const detail = (await query({ groupBy: 'component' })).data;
-  assert.equal(detail.rows.length, 2);
-  assert.deepEqual(detail.rows[0], { plant: 'EAST', component: 'A', stockUnits: 80, availableUnits: 80,
-    demandUnits: 120, shortageUnits: 40, shortageComponents: 1 });
-  assert.equal(detail.rows[1].component, 'B');
-  assert.equal(detail.rows[1].shortageUnits, 0);
-  assert.deepEqual(detail.provenance, planner.provenance);
-  const empty = (await query({ groupBy: 'component', component: 'Z' })).data;
-  assert.equal(empty.status, 'no_records');
-  assert.deepEqual(empty.rows, []);
-  assert.deepEqual(empty.provenance, planner.provenance);
-  const historical = (await query({ snapshotId: older.id })).data;
-  assert.equal(historical.rows[0].shortageUnits, 500);
-  assert.equal(historical.dataAsOf, older.dataAsOf);
-  const drafted = (await query({ groupBy: 'component', component: 'A' }, { subject: 'editor-east', draft: true })).data;
-  assert.equal(drafted.view, 'draft');
-  assert.equal(drafted.rows[0].availableUnits, 120);
-  assert.equal(drafted.rows[0].shortageUnits, 0);
-  assert.equal(drafted.provenance.modelRevision, draftRevision);
-  assert.equal(drafted.provenance.definitionReleaseId, draft.releaseId);
-  assert.equal((await query({})).data.rows[0].shortageUnits, 40);
-  assert.deepEqual(traces.find(trace => trace.requestId === planner.requestId).metrics, {
-    view: 'published', modelRevision: revision, modelDigest: revision,
-    definitionReleaseId: active.releaseId, definitionContentSha256: active.contentSha256, sourceId: 'inventory-t7-east',
-    sourceRevision: 1, sourceSha256: planner.provenance.source.sha256
-  });
-
-  for (const change of [
-    () => draftRevision,
-    response => { response.modelDigest = draftRevision; },
-    response => { response.source.table = 'another_inventory'; },
-    response => { response.scope.snapshotId = older.id; },
-    response => { response.data[0]['inventory.plant'] = 'SOUTH'; },
-    response => { response.data[0]['inventory.shortage_units'] = null; },
-    response => { delete response.data[0]['inventory.record_count']; },
-    response => { response.data.push(response.data[0]); }
-  ]) {
-    corrupt = change;
-    error(await query({}), 503, 'TOOL_UNAVAILABLE');
-  }
-  corrupt = null;
-  fixture.deny(true);
-  const revoked = await request(t4Path + '/sources/inventory-t7-east/scan', { subject: dataOwner,
-    body: { operationId: 't7-revoked', expectedSourceRevision: 1 } });
-  assert.equal(revoked.data.source.scan.readable, false);
-  const count = calls.length;
-  error(await query({}), 503, 'METRICS_SOURCE_UNAVAILABLE');
-  assert.equal(calls.length, count);
-  const existing = (await request('/v1/ask', { subject: 'planner-east', body: { question: east } })).data;
-  assert.equal(existing.mode, 'fixture');
-  assert.equal(existing.releaseId, active.releaseId);
-});
-
-function t8Fixture() {
-  const registry = loadRegistry();
-  const baseline = registry.getManifest('replenishment-2026-12-26.1');
-  const manifest = structuredClone(baseline);
-  manifest.kind = 'product';
-  manifest.releaseId = 'ontology';
-  manifest.state = 'candidate';
-  manifest.effectiveAt = null;
-  manifest.governance.approvals = [];
-  manifest.governance.submittedBy = { issuer, subject: 'editor-east' };
-  const scope = { domainId: baseline.domainId, candidateId: 'ontology', plant: 'EAST' };
-  const artifacts = new Map();
-  let state;
-  let etag = 0;
-  let loseCommit = false;
-  let interruptRead = false;
-  const store = {
-    async load() {
-      if (interruptRead) {
-        interruptRead = false;
-        throw new Error('read response interrupted');
-      }
-      return { etag, state: structuredClone(state) };
-    },
-    async save(_scope, expected, next) {
-      if (expected !== etag) return false;
-      state = structuredClone(next);
-      etag++;
-      if (loseCommit && next.pointerVersion > 0) {
-        loseCommit = false;
-        interruptRead = true;
-        throw new Error('write response interrupted');
-      }
-      return true;
-    },
-    async putArtifact(_scope, kind, id, value, { keepFirst } = {}) {
-      const key = kind + '/' + id;
-      if (artifacts.has(key)) {
-        if (!keepFirst) assert.equal(artifacts.get(key), value);
-      } else {
-        artifacts.set(key, value);
-      }
-      return artifacts.get(key);
-    },
-    async getArtifact(_scope, kind, id) {
-      return artifacts.get(kind + '/' + id);
-    }
-  };
-  const adapter = {
-    scopes: [scope],
-    async prepare() {
-      return { manifest, evidence: { materialSha256: 'a'.repeat(64), reportId: 'b'.repeat(64) } };
-    },
-    async verify() {},
-    async execute({ manifest: pinned, plant, question }) {
-      const result = queryFixture({ manifest: { ...pinned, kind: 'fixture' }, plant, question });
-      return { ...result, answer: 'Pinned product' };
-    }
-  };
-  return { registry, baseline, manifest, adapter, store, interrupt: () => { loseCommit = true; },
-    options: { registry, t8Dependencies: { adapter, store } } };
-}
-
-const t8Path = t4Path + '/candidates/ontology';
-const releasesPath = t4Path + '/releases';
-
-async function prepareT8(request, suffix = 'one', pointerVersion = 0) {
-  const prepared = await request(t8Path + '/prepare', { subject: 'editor-east',
-    body: { operationId: 'prepare-' + suffix, expectedPointerVersion: pointerVersion } });
-  assert.equal(prepared.status, 200);
-  return prepared.data.prepared;
-}
-
-const reviewT8 = (request, preparationId, suffix = 'one', extra = {}) => request(t8Path + '/review', {
-  subject: 'reviewer-east', body: { operationId: 'review-' + suffix, preparationId, decision: 'approved', ...extra }
-});
-
-const publishT8 = (request, preparationId, operationId, expectedPointerVersion = 0) => request(t8Path + '/publish', {
-  subject: 'publisher-east', body: { operationId, preparationId, expectedPointerVersion }
-});
-
-test('T8 authorizes release evidence and writes, rejects stale inputs, and atomically recovers durable receipts', async t => {
-  const fixture = t8Fixture();
-  let verifyCount = 0;
-  let verificationError;
-  fixture.adapter.verify = async () => {
-    verifyCount++;
-    if (verificationError) fail(verificationError);
-  };
-  const { request } = await service(t, fixture.options);
-  const get = (path, subject = 'publisher-east') => request(path, { subject });
-  error(await get(releasesPath, 'planner-east'), 403, 'FORBIDDEN');
-  error(await get(t8Path + '/release', 'planner-south'), 403, 'FORBIDDEN');
-  error(await request(t8Path + '/prepare', { subject: 'reviewer-east',
-    body: { operationId: 'forbidden', expectedPointerVersion: 0 } }), 403, 'FORBIDDEN');
-  error(await request(t8Path + '/prepare', { subject: 'editor-east',
-    body: { operationId: 'asserted', expectedPointerVersion: 0, approval: { actor: 'reviewer-east' } } }), 400, 'BAD_REQUEST');
-  error(await publishT8(request, 'a'.repeat(64), 'not-prepared'), 409, 'RELEASE_PREPARATION_REQUIRED');
-
-  const first = await prepareT8(request);
-  error(await publishT8(request, first.preparationId, 'not-approved'), 409, 'RELEASE_APPROVAL_REQUIRED');
-  error(await request(t8Path + '/review', { subject: 'editor-east',
-    body: { operationId: 'forbidden-review', preparationId: first.preparationId, decision: 'approved' } }), 403, 'FORBIDDEN');
-  const rejection = await reviewT8(request, first.preparationId, 'one', { decision: 'rejected', reason: 'Update the mapping.' });
-  assert.equal(rejection.data.prepared.review.reason, 'Update the mapping.');
-  assert.equal(rejection.data.prepared.approval, null);
-  error(await reviewT8(request, first.preparationId, 'double'), 409, 'RELEASE_CONFLICT');
-
-  const prepared = await prepareT8(request, 'two');
-  assert.notEqual(prepared.preparationId, first.preparationId);
-  error(await request(preview, { subject: 'editor-east', body: {
-    question: east, candidateId: 'ontology', preparationId: first.preparationId } }), 409, 'RELEASE_STALE');
-  const dry = await request(preview, { subject: 'editor-east', body: {
-    question: east, candidateId: 'ontology', preparationId: prepared.preparationId } });
-  assert.equal(dry.data.view, 'preview');
-  assert.equal(dry.data.contentSha256, prepared.manifest.contentSha256);
-  assert.equal((await reviewT8(request, prepared.preparationId, 'two')).data.prepared.approval.actor.subject, 'reviewer-east');
-
-  verificationError = 'RELEASE_STALE';
-  error(await publishT8(request, prepared.preparationId, 'publish-retry'), 409, 'RELEASE_STALE');
-  assert.equal((await get(releasesPath)).data.activeReleaseId, fixture.baseline.releaseId);
-  verificationError = 'TOOL_UNAVAILABLE';
-  error(await publishT8(request, prepared.preparationId, 'publish-retry'), 503, 'TOOL_UNAVAILABLE');
-  assert.deepEqual((await get(releasesPath)).data.history, []);
-  verificationError = undefined;
-  fixture.interrupt();
-  error(await publishT8(request, prepared.preparationId, 'publish-retry'), 503, 'TOOL_UNAVAILABLE');
-
-  const restarted = await service(t, fixture.options);
-  const switched = (await restarted.request(releasesPath, { subject: 'publisher-east' })).data;
-  assert.notEqual(switched.activeReleaseId, fixture.baseline.releaseId);
-  assert.equal(switched.pointerVersion, 1);
-  assert.equal(switched.history.length, 1);
-  const rolledBack = await restarted.request(releasesPath + '/' + fixture.baseline.releaseId + '/rollback', {
-    subject: 'publisher-east', body: { operationId: 'rollback', expectedPointerVersion: 1 }
-  });
-  assert.deepEqual(rolledBack.data.manifest, publicNames(fixture.baseline));
-  assert.equal(rolledBack.data.event.previousReleaseId, switched.activeReleaseId);
-  assert.equal(rolledBack.data.event.pointerVersion, 2);
-  const rollbackRetry = await restarted.request(releasesPath + '/' + fixture.baseline.releaseId + '/rollback', {
-    subject: 'publisher-east', body: { operationId: 'rollback', expectedPointerVersion: 1 }
-  });
-  assert.equal(rollbackRetry.data.replayed, true);
-  assert.deepEqual(rollbackRetry.data.event, rolledBack.data.event);
-  const recovered = await publishT8(restarted.request, prepared.preparationId, 'publish-retry');
-  assert.equal(recovered.data.replayed, true);
-  assert.deepEqual(recovered.data.event, switched.history[0]);
-  assert.equal(verifyCount, 3);
-  error(await publishT8(restarted.request, prepared.preparationId, 'publish-retry', 1), 409, 'OPERATION_CONFLICT');
-  error(await publishT8(restarted.request, prepared.preparationId, 'publish-new'), 409, 'RELEASE_CONFLICT');
-  const retained = (await restarted.request(releasesPath + '/' + switched.activeReleaseId, { subject: 'reviewer-east' })).data;
-  assert.deepEqual(retained.manifest, recovered.data.manifest);
-  assert.equal(retained.prepared.preparationId, prepared.preparationId);
-  assert.deepEqual(retained.prepared.evidence, prepared.evidence);
-  const final = (await restarted.request(releasesPath, { subject: 'publisher-east' })).data;
-  assert.equal(final.activeReleaseId, fixture.baseline.releaseId);
-  assert.deepEqual(final.history.map(event => event.action), ['rollback', 'publish']);
-  assert.equal(final.releases.length, 2);
-});
-
-test('T8 rejects a concurrent pointer writer and keeps ask and BI requests pinned through pointer changes', async t => {
-  const fixture = t8Fixture();
-  const t4 = t4Fixture();
-  const oldAskStarted = Promise.withResolvers();
-  const releaseOldAsk = Promise.withResolvers();
-  const metricStarted = Promise.withResolvers();
-  const releaseMetric = Promise.withResolvers();
-  const concurrentReady = Promise.withResolvers();
-  let verifyRequests = 0;
-  fixture.adapter.verify = async () => {
-    if (++verifyRequests === 2) concurrentReady.resolve();
-    await concurrentReady.promise;
-  };
-  fixture.adapter.queryMetrics = async ({ manifest, plant }) => {
-    metricStarted.resolve();
-    await releaseMetric.promise;
-    const { snapshotId, dataAsOf } = manifest.scope;
-    return { domainId: manifest.domainId, plant, snapshotId, dataAsOf, view: 'published', status: 'answered',
-      rows: [{ shortageUnits: 0 }], provenance: { definitionReleaseId: manifest.releaseId,
-        definitionContentSha256: manifest.contentSha256, modelRevision: manifest.cubeModel.sha256,
-        modelDigest: manifest.cubeModel.sha256, source: {
-          id: 'stock', database: manifest.sources[0].database, table: manifest.sources[0].table,
-          revision: manifest.sources[0].binding.revision, sha256: manifest.sources[0].binding.sha256
-        } } };
-  };
-  const { request } = await service(t, {
-    ...t4.opts, ...fixture.options,
-    env: { ...t4.opts.env, SAGE_T7_CUBE_URL: 'http://cube.internal:14000',
-      SAGE_T7_BINDINGS_JSON: JSON.stringify([{
-        domainId: fixture.baseline.domainId, plant: 'EAST', ...t4.binding, modelRevision: '7'.repeat(64),
-        definitionDigest: fixture.baseline.cubeModel.sha256, defaultSnapshotId: fixture.baseline.scope.snapshotId,
-        snapshots: [{ id: fixture.baseline.scope.snapshotId, dataAsOf: fixture.baseline.scope.dataAsOf }]
-      }]) },
-    execute: async input => {
-      if (input.manifest.kind === 'fixture') {
-        oldAskStarted.resolve();
-        await releaseOldAsk.promise;
-      }
-      return queryFixture(input);
-    }
-  });
-  const ask = () => request('/v1/ask', { subject: 'planner-east', body: { question: east } });
-  const askBefore = ask();
-  await oldAskStarted.promise;
-  const prepared = await prepareT8(request);
-  assert.equal((await reviewT8(request, prepared.preparationId)).status, 200);
-  const publishes = await Promise.all([
-    publishT8(request, prepared.preparationId, 'concurrent-a'),
-    publishT8(request, prepared.preparationId, 'concurrent-b')
-  ]);
-  assert.deepEqual(publishes.map(item => item.status).sort(), [200, 409]);
-  assert.equal(publishes.find(item => item.status === 409).data.error.code, 'RELEASE_CONFLICT');
-  const winner = publishes.find(item => item.status === 200).data;
-  releaseOldAsk.resolve();
-  assert.equal((await askBefore).data.releaseId, fixture.baseline.releaseId);
-  assert.equal((await ask()).data.releaseId, winner.manifest.releaseId);
-  const metricsPath = t4Path + '/metrics/query';
-  error(await request(metricsPath, { subject: 'bi-east', body: { plant: 'SOUTH' } }), 403, 'FORBIDDEN');
-  error(await request(metricsPath, { subject: 'bi-east', body: { snapshotId: 'older-snapshot' } }), 404, 'NOT_FOUND');
-  const inFlightMetric = request(metricsPath, { subject: 'bi-east', body: {} });
-  await metricStarted.promise;
-  const rollback = await request(releasesPath + '/' + fixture.baseline.releaseId + '/rollback', {
-    subject: 'publisher-east', body: { operationId: 'restore', expectedPointerVersion: 1 }
-  });
-  assert.equal(rollback.status, 200);
-  releaseMetric.resolve();
-  assert.equal((await inFlightMetric).data.provenance.definitionReleaseId, winner.manifest.releaseId);
-  assert.equal((await ask()).data.releaseId, fixture.baseline.releaseId);
-});
-
-
-test('T9 formal turns reauthorize clarification, keep product data pinned, and distinguish recorded zero and missing', async t => {
-  const fixture = t8Fixture();
-  const { manifest, adapter, baseline } = fixture;
-  const supplyTool = { ...manifest.tools[1], id: 'ontop-supply-detail', operationId: 'supply-detail' };
-  manifest.tools.push(supplyTool);
-  manifest.contentSha256 = contentDigest(manifest);
-  manifest.governance.validation.contentSha256 = manifest.contentSha256;
-  manifest.governance.regression.contentSha256 = manifest.contentSha256;
-  const invocations = [];
-  let planWait;
-  let planStarted;
-  let failInventory = false;
-  const agent = async input => {
-    invocations.push(input);
-    if (input.action === 'plan') {
-      planStarted?.();
-      await planWait;
-      return { plan: await planTurn(input), invocationRequestId: 'agent-plan' };
-    }
-    return { result: renderTurn(input), invocationRequestId: 'agent-render' };
-  };
-  const numbers = (component, stockUnits, demandUnits) => ({
-    plant: 'EAST', component, rowId: 'test-inventory-' + component, stockUnits, availableUnits: stockUnits,
-    demandUnits, shortageUnits: Math.max(demandUnits - stockUnits, 0), shortageComponents: Number(demandUnits > stockUnits)
-  });
-  const calls = [];
-  adapter.queryMetrics = async ({ manifest: pinned, plant, requestId }) => {
-    calls.push(['cube', pinned.releaseId, requestId]);
-    const { component: _component, rowId: _rowId, ...summary } = numbers(undefined, 180, 190);
-    return { ...pinned.scope, domainId: pinned.domainId, plant, view: 'published', status: 'answered',
-      rows: [{ ...summary, shortageUnits: 40 }], provenance: {
-        definitionReleaseId: pinned.releaseId, definitionContentSha256: pinned.contentSha256,
-        modelRevision: pinned.cubeModel.sha256, modelDigest: pinned.cubeModel.sha256,
-        source: { id: pinned.sources[0].id, database: pinned.sources[0].database, table: pinned.sources[0].table,
-          revision: pinned.sources[0].binding.revision, sha256: pinned.sources[0].binding.sha256 }
-      } };
-  };
-  adapter.queryInventory = async ({ manifest: pinned, requestId }) => {
-    calls.push(['inventory', pinned.releaseId, requestId]);
-    if (failInventory) throw new Error('private tool response');
-    return [numbers('A', 80, 120), numbers('B', 100, 70)];
-  };
-  adapter.querySupply = async ({ manifest: pinned, requestId }) => {
-    calls.push(['supply', pinned.releaseId, requestId]);
-    const dates = { valid_from: '2026-06-01', valid_to: '2026-06-30' };
-    const record = (kind, fields) => ({ record_kind: kind, component_id: 'A', ...fields });
-    return { rows: [
-      record('bom', { record_id: 'BOM-1', product_id: 'FG-1', product_name: '成品甲' }),
-      record('qualification', { record_id: 'QF-1', supplier_id: 'S-1', supplier_name: '供应商甲', ...dates }),
-      record('quote', { record_id: 'QT-1', supplier_id: 'S-1', unit_price_cny: '350', quote_version: 'V1', ...dates }),
-      record('qualification', { record_id: 'QF-2', supplier_id: 'S-2', supplier_name: '供应商乙',
-        ...dates, valid_to: '2026-06-14' }),
-      record('quote', { record_id: 'QT-2', supplier_id: 'S-2', unit_price_cny: '300', quote_version: 'V2', ...dates })
-    ], source: { revision: '1' }, dataSha256: 'a'.repeat(64), sop: { clause: '4.2', text: '适用资质及报价' } };
-  };
-  const data = t4Fixture();
-  const snapshot = { id: baseline.scope.snapshotId, dataAsOf: baseline.scope.dataAsOf };
-  const { request, traces } = await service(t, { ...data.opts, ...fixture.options,
-    env: { ...data.opts.env, SAGE_T9_MODE: 'active', SAGE_T8_BUCKET: 'test', SAGE_T7_CUBE_URL: 'http://cube.internal:14000',
-      SAGE_T7_BINDINGS_JSON: JSON.stringify([{ domainId: baseline.domainId, plant: 'EAST', ...data.binding,
-        modelRevision: '7'.repeat(64), definitionDigest: baseline.cubeModel.sha256,
-        defaultSnapshotId: snapshot.id, snapshots: [snapshot] }]) }, t9Dependencies: { agent } });
-  const ask = (question, subject = 'planner-east', extra) => request('/v1/ask', { subject, body: { question, ...extra } });
-  error(await ask(east), 409, 'NO_ACTIVE_RELEASE');
-  error(await ask('华南补货缺口'), 403, 'FORBIDDEN');
-  error(await ask(east, 'bi-east'), 403, 'FORBIDDEN');
-  error(await ask(east, 'planner-east', { candidateId: 'ontology' }), 403, 'FORBIDDEN');
-  const existingQuality = await ask('华南质量检验情况如何？', 'planner-south');
-  assert.equal(existingQuality.status, 200);
-  assert.equal(existingQuality.data.mode, 'fixture');
-  assert.match(existingQuality.data.answer, /检查 20 批，合格 18 批/);
-  error(await ask('华南质量检验情况如何？'), 403, 'FORBIDDEN');
-  const prepared = await prepareT8(request);
-  assert.equal((await reviewT8(request, prepared.preparationId)).status, 200);
-  const published = await publishT8(request, prepared.preparationId, 't9-first-release');
-  assert.equal(published.status, 200);
-  const releaseId = published.data.manifest.releaseId;
-
-  const ambiguous = await ask('华东补货库存以及华南质量情况', 'admin');
-  assert.equal(ambiguous.data.status, 'clarification_required');
-  assert.equal(ambiguous.data.options.length, 2);
-  const { conversationId } = ambiguous.data;
-  const eastOption = ambiguous.data.options.find(option => option.plant === 'EAST').optionId;
-  error(await ask('华东补货', 'planner-east', { conversationId, optionId: eastOption }), 409, 'CONVERSATION_EXPIRED');
-  error(await ask('华南质量', 'admin', { conversationId, optionId: eastOption }), 403, 'FORBIDDEN');
-  const selected = await ask('华东补货', 'admin', { conversationId, optionId: eastOption });
-  assert.equal(selected.data.status, 'answered');
-  assert.equal(selected.data.plant, 'EAST');
-  assert.equal(selected.data.conversationId, conversationId);
-  error(await ask('华东补货', 'admin', { conversationId, optionId: eastOption }), 400, 'BAD_REQUEST');
-  const unresolved = await ask('华东有几种组件缺料？组件 A 库存、需求、成品影响和供货情况');
-  assert.equal(unresolved.data.status, 'answered');
-  assert.equal(unresolved.data.releaseId, releaseId);
-  assert.equal(unresolved.data.numbers.stock, 80);
-  assert.equal(unresolved.data.numbers.demand, 120);
-  assert.match(unresolved.data.answer, /成品甲.*供应商甲/);
-  const supplier = unresolved.data.evidence.find(item => item.toolId === 'ontop-supply-detail');
-  assert.equal(supplier.qualifications.find(item => item.recordId === 'QF-2').applicable, false);
-  assert.equal(supplier.sop.clause, '4.2');
-  assert.equal(unresolved.data.numbers.affected, 1);
-  assert.deepEqual(calls.slice(-3), [
-    ['cube', releaseId, unresolved.data.requestId],
-    ['inventory', releaseId, unresolved.data.requestId],
-    ['supply', releaseId, unresolved.data.requestId]
-  ]);
-  const zero = await ask('华东组件 B 缺口');
-  assert.equal(zero.data.status, 'answered');
-  assert.equal(zero.data.numbers.shortage, 0);
-  const absent = await ask('华东组件 Z 缺口');
-  assert.equal(absent.data.status, 'no_records');
-  assert.equal(absent.data.numbers, undefined);
-  const future = await ask('华东组件 A 2026-06-16 库存');
-  assert.equal(future.data.status, 'clarification_required');
-  failInventory = true;
-  error(await ask(east), 503, 'TOOL_UNAVAILABLE');
-  failInventory = false;
-
-  const started = new Promise(resolve => { planStarted = resolve; });
-  let resume;
-  planWait = new Promise(resolve => { resume = resolve; });
-  const pending = ask(east);
-  await started;
-  const rolledBack = await request(releasesPath + '/' + baseline.releaseId + '/rollback', {
-    subject: 'publisher-east', body: { operationId: 't9-rollback', expectedPointerVersion: 1 }
-  });
-  assert.equal(rolledBack.status, 200);
-  resume();
-  assert.equal((await pending).data.releaseId, releaseId);
-  error(await ask(east), 409, 'NO_ACTIVE_RELEASE');
-  assert.equal(invocations[0].plant, 'EAST');
-  assert.equal(invocations[0].useModel, false);
-  assert.doesNotMatch(JSON.stringify(traces), /private tool response|供应商甲|华东组件 A|BOM-1/);
-  assert.deepEqual(traces.find(trace => trace.requestId === zero.data.requestId).agent.invocations,
-    [{ phase: 'plan', requestId: 'agent-plan' }, { phase: 'render', requestId: 'agent-render' }]);
 });
 
 test('semantic model routes enforce roles, bodies and independent review', async t => {
@@ -1667,7 +504,7 @@ test('AI ontology suggestions follow the roles, report model failures and apply 
   assert.deepEqual([discarded.status, discarded.data.suggestion.status], [200, 'discarded']);
 });
 
-test('approved semantic models answer through AgentCore and MCP, and other domains keep the legacy flow', async t => {
+test('approved semantic models answer through AgentCore and MCP, and a Context without one has no answer', async t => {
   const model = JSON.parse(readFileSync(new URL('../../fixtures/demo/replenishment/semantic-model.json', import.meta.url), 'utf8'));
   const revision = 'c'.repeat(64);
   let approved = { revision, approvedBy: { issuer, subject: 'reviewer-east' }, approvedAt: '2026-12-28T01:00:00.000Z', graphIri: null };
@@ -1770,8 +607,7 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
   assert.deepEqual([fallback.data.context.sqlProvider, fallback.data.sql], ['deepseek', statement]);
   assert.equal(traces.find(trace => trace.requestId === fallback.data.requestId).agent.metricFallback, 'BINDING_REJECTED');
   prompts.length = 2;
-  const quality = await ask(south, 'planner-south');
-  assert.equal(quality.data.mode, 'fixture');
+  error(await ask(south, 'planner-south'), 409, 'NO_ACTIVE_RELEASE');
 
   for (const change of [turn => { turn.context.revision = 'b'.repeat(64); }, turn => { turn.result.revision = 'b'.repeat(64); },
     turn => { turn.result.queryExecutionId = 'none'; }, turn => { turn.result.status = 'unknown'; }, turn => { turn.context.attempts = 9; },
@@ -1829,10 +665,9 @@ test('approved semantic models answer through AgentCore and MCP, and other domai
 
   approved = null;
   invocations.length = 0;
-  error(await ask('华东可用库存'), 503, 'TOOL_UNAVAILABLE');
-  assert.equal(invocations[0].action, 'plan');
-  error(await ask('华东可用库存', 'planner-east', { useModel: true }), 403, 'FORBIDDEN');
-  assert.equal(invocations.length, 1);
+  error(await ask('华东可用库存'), 409, 'NO_ACTIVE_RELEASE');
+  error(await ask('华东可用库存', 'planner-east', { useModel: true }), 409, 'NO_ACTIVE_RELEASE');
+  assert.equal(invocations.length, 0);
 });
 
 test('editors trial a draft and ask against it without touching the effective revision', async t => {
@@ -2125,16 +960,17 @@ test('a lightweight deployment starts with the demo model, shared conversations 
   assert.ok(prompts[1].context.tables.some(({ table }) => table === 'inventory_snapshot'));
 
   // Two turns used four of the seven requests: each turn also calls the model relay once.
-  const rpc = async (name, args) => {
+  const call = async (method, params) => {
     const response = await fetch(origin + '/mcp', { method: 'POST', headers: { authorization: 'Bearer ' + bearers.planner,
       'content-type': 'application/json', accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) });
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
     assert.equal(response.status, 200);
     return (await response.json()).result;
   };
-  const legacy = await rpc('get_context', { contextId: 'replenishment', plant: 'EAST' });
-  assert.equal(legacy.isError, true);
-  assert.equal(tasks[0].traces.find(({ action }) => action === 'mcp.get_context').errorCode, 'NO_ACTIVE_RELEASE');
+  const rpc = (name, args) => call('tools/call', { name, arguments: args });
+  // Only the semantic-model tools are offered.
+  assert.deepEqual((await call('tools/list', {})).tools.map(({ name }) => name).sort(),
+    ['describe_table', 'execute_sql', 'list_contexts', 'query_metric', 'search_context']);
   const sql = { contextId: 'replenishment', sql: statement('EAST') };
   assert.equal((await rpc('execute_sql', sql)).structuredContent.rows[0].units, 80);
   const { error: limited } = (await rpc('execute_sql', sql)).structuredContent;

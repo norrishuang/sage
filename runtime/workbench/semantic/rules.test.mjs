@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SageError } from '../errors.mjs';
 import { checkPlan, lexicalCheck } from '../mcp/sql-guard.mjs';
-import { loadRegistry } from '../release/registry.mjs';
+import { loadRegistry } from '../catalog.mjs';
 import { checkSemanticModel, dropDangling, loadSemanticModel } from './model.mjs';
 import { createRules, dryRunRows, ruleDefinition, ruleSql, runRules, showsSamples } from './rules.mjs';
 import { configureSemantic, overlayHuman } from './service.mjs';

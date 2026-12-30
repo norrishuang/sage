@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
 
-// These turns call Context MCP as the user and return evidence as well as the rendered answer.
-const contextActions = ['context-turn', 'semantic-turn'];
+// A semantic turn calls Context MCP as the user and returns evidence as well as the rendered answer.
+const contextActions = ['semantic-turn'];
 
 export function configureAgentCore(env, client) {
   const { SAGE_AGENTCORE_ARN: arn, SAGE_AGENTCORE_QUALIFIER: qualifier, AWS_REGION: region } = env;

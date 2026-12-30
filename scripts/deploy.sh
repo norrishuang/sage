@@ -2,14 +2,12 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: scripts/deploy.sh {synth|diff|deploy|initialize} CONFIG.json [reconcile]' >&2
+  echo 'Usage: scripts/deploy.sh {synth|diff|deploy} CONFIG.json' >&2
   exit 2
 }
-[[ $# -ge 2 && $# -le 3 ]] || usage
+[[ $# == 2 ]] || usage
 action=$1
-case "$action" in synth|diff|deploy|initialize) ;; *) usage ;; esac
-if [[ $# == 3 && ( "$action" != initialize || "$3" != reconcile ) ]]; then usage; fi
-mode=${3:-new}
+case "$action" in synth|diff|deploy) ;; *) usage ;; esac
 export SAGE_DEPLOY_CONFIG="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export AWS_REGION=cn-northwest-1 AWS_DEFAULT_REGION=cn-northwest-1 AWS_PAGER=''
@@ -24,10 +22,6 @@ if [[ "$action" != synth ]]; then
   fi
 fi
 
-output() {
-  aws cloudformation describe-stacks --stack-name "$namespace-$1"     --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue | [0]" --output text
-}
-
 case "$action" in
   synth) cdk synth --all --strict ;;
   diff) cdk diff --all ;;
@@ -38,25 +32,5 @@ case "$action" in
     printf 'Cloud assembly %s\n' "$assembly"
     cdk diff --app "$assembly" --all
     cdk deploy --app "$assembly" --all --require-approval broadening
-    ;;
-  initialize)
-    cluster=$(output VocBench Cluster)
-    service=$(output VocBench VocBenchService)
-    task_definition=$(output VocBenchInitialization TaskDefinition)
-    security_group=$(output VocBenchInitialization TaskSecurityGroup)
-    subnets=$(output Runtime PrivateSubnets)
-    aws ecs wait services-stable --cluster "$cluster" --services "$service"
-    flag=SAGE_T5_ST_BOOTSTRAP_NEW_INSTANCE
-    if [[ "$mode" == reconcile ]]; then flag=SAGE_T5_ST_BOOTSTRAP_RECONCILE; fi
-    network=$(jq -cn --arg subnets "$subnets" --arg group "$security_group"       '{awsvpcConfiguration:{subnets:($subnets|split(",")),securityGroups:[$group],assignPublicIp:"DISABLED"}}')
-    overrides=$(jq -cn --arg flag "$flag"       '{containerOverrides:[{name:"Bootstrap",environment:[{name:$flag,value:"1"}]}]}')
-    task=$(aws ecs run-task --cluster "$cluster" --launch-type FARGATE --task-definition "$task_definition"       --count 1 --network-configuration "$network" --overrides "$overrides"       --output json | jq -er 'select(.failures | length == 0) | .tasks[0].taskArn')
-    printf 'VocBench initialization task %s\n' "$task"
-    aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$task"
-    code=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task"       --query 'tasks[0].containers[?name==`Bootstrap`].exitCode | [0]' --output text)
-    if [[ "$code" != 0 ]]; then
-      printf 'VocBench initialization failed. Inspect %s.\n' "$(output VocBenchInitialization LogGroup)" >&2
-      exit 1
-    fi
     ;;
 esac

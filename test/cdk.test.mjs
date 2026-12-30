@@ -1,4 +1,4 @@
-// Synthesizes the production app offline in both deployment modes and checks the templates.
+// Synthesizes the production app offline and checks the templates.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,7 +13,6 @@ after(() => rmSync(work, { recursive: true, force: true }));
 
 const example = name => JSON.parse(readFileSync(root + 'config/' + name, 'utf8'));
 const lightweight = example('production.example.json');
-const advanced = example('production.advanced.example.json');
 const tsx = join(root, 'node_modules/.bin/tsx');
 let runs = 0;
 
@@ -50,17 +49,16 @@ const environment = template => Object.fromEntries(container(template).Environme
 const without = (config, ...fields) => Object.fromEntries(Object.entries(config).filter(([key]) => !fields.includes(key)));
 
 const light = synth(lightweight);
-const full = synth(advanced);
 const demoDatabase = 'sage_prod_replenishment_poc';
 
-test('each mode deploys its stack set, and a configuration without a mode is advanced', () => {
-  assert.equal(advanced.mode, undefined);
+test('the deployment has the Data, Runtime, Rdf4j and Workbench stacks, also without a mode', () => {
   assert.deepEqual(Object.keys(light.stacks).sort(), ['Data', 'Rdf4j', 'Runtime', 'Workbench']);
-  assert.deepEqual(Object.keys(full.stacks).sort(), ['Data', 'Metrics', 'Quality', 'Rdf4j', 'Release', 'Runtime', 'Sources',
-    'Supply', 'VocBench', 'VocBenchIdentities', 'VocBenchInitialization', 'Workbench']);
+  const { stacks } = synth(without(lightweight, 'mode'));
+  assert.deepEqual(Object.keys(stacks).sort(), ['Data', 'Rdf4j', 'Runtime', 'Workbench']);
+  assert.deepEqual(stacks.Workbench.Resources, light.stacks.Workbench.Resources);
 });
 
-test('the lightweight mode has no VocBench, Cube or Ontop resources', () => {
+test('the deployment has no VocBench, Cube or Ontop resources', () => {
   for (const [name, template] of Object.entries(light.stacks)) {
     const ids = Object.keys(template.Resources).join('\n');
     assert.doesNotMatch(ids, /vocbench|cube|ontop/i, name);
@@ -69,9 +67,10 @@ test('the lightweight mode has no VocBench, Cube or Ontop resources', () => {
   assert.equal(resources(light.stacks.Runtime, 'AWS::ECS::TaskDefinition').length, 0);
   assert.equal(resources(light.stacks.Runtime, 'AWS::BedrockAgentCore::Runtime').length, 1);
   assert.equal(resources(light.stacks.Rdf4j, 'AWS::ECS::Service').length, 1);
+  assert.equal(environment(light.stacks.Workbench).SAGE_DEPLOYMENT_MODE, 'lightweight');
 });
 
-test('the lightweight Workbench owns a private state bucket and its task role', () => {
+test('the Workbench owns a private state bucket and its task role', () => {
   const { Workbench } = light.stacks;
   const [bucket, ...others] = resources(Workbench, 'AWS::S3::Bucket');
   assert.equal(others.length, 0);
@@ -87,7 +86,7 @@ test('the lightweight Workbench owns a private state bucket and its task role', 
   assert.deepEqual(task.Properties.TaskRoleArn, { 'Fn::GetAtt': [roleId, 'Arn'] });
 });
 
-test('the lightweight Workbench runs semantic Context MCP against the graph store', () => {
+test('the Workbench runs semantic Context MCP against the graph store', () => {
   const { Workbench } = light.stacks;
   const values = environment(Workbench);
   assert.equal(values.SAGE_CONTEXT_ATHENA_WORKGROUP, values.SAGE_CONTEXT_SQL_WORKGROUP);
@@ -105,8 +104,9 @@ test('the lightweight Workbench runs semantic Context MCP against the graph stor
   for (const name of ['sage-prod-Data', 'sage-prod-Rdf4j', 'sage-prod-Runtime']) assert.ok(dependencies.includes(name), name);
 });
 
-for (const [mode, { stacks, directory }] of Object.entries({ lightweight: light, advanced: full })) {
-  test(`${mode}: the Workbench has a retained conversation table and rate limits`, () => {
+{
+  const { stacks, directory } = light;
+  test('the Workbench has a retained conversation table and rate limits', () => {
     const [table, ...others] = resources(stacks.Workbench, 'AWS::DynamoDB::Table');
     assert.equal(others.length, 0);
     assert.equal(table.DeletionPolicy, 'Retain');
@@ -125,7 +125,7 @@ for (const [mode, { stacks, directory }] of Object.entries({ lightweight: light,
     assert.deepEqual(JSON.parse(values.SAGE_RATE_LIMIT_JSON), { askPerMinute: 20, sqlPerMinute: 60 });
   });
 
-  test(`${mode}: the demo data is added without deleting objects`, () => {
+  test('the demo data is added without deleting objects', () => {
     const [upload, ...others] = resources(stacks.Data, 'Custom::CDKBucketDeployment');
     assert.equal(others.length, 0);
     assert.equal(upload.Properties.Prune, false);
@@ -140,7 +140,7 @@ for (const [mode, { stacks, directory }] of Object.entries({ lightweight: light,
       { domainId: 'replenishment', database: demoDatabase });
   });
 
-  test(`${mode}: the Workbench image context contains the demo model and no other fixtures`, () => {
+  test('the Workbench image context contains the demo model and no other fixtures', () => {
     const assets = JSON.parse(readFileSync(join(directory, 'sage-prod-Workbench.assets.json'), 'utf8'));
     const image = Object.values(assets.dockerImages).find(({ source }) =>
       source.dockerFile === 'deploy/workbench-image/Dockerfile');
@@ -150,7 +150,7 @@ for (const [mode, { stacks, directory }] of Object.entries({ lightweight: light,
     assert.deepEqual(readdirSync(join(demo, '../..')), ['demo']);
   });
 
-  test(`${mode}: the Workbench has alarms with namespaced names`, () => {
+  test('the Workbench has alarms with namespaced names', () => {
     const alarms = alarmsOf(stacks.Workbench);
     assert.deepEqual(alarms.map(({ Properties }) => Properties.AlarmName).filter(Boolean).sort(), [
       'context-sql-failed-queries', 'conversation-table-throttles', 'quality-rule-failures', 'workbench-cpu', 'workbench-memory',
@@ -164,7 +164,8 @@ test('the alarm topic receives alarm and OK notifications', () => {
     assert.deepEqual(Properties.AlarmActions, [lightweight.alarmTopicArn]);
     assert.deepEqual(Properties.OKActions, [lightweight.alarmTopicArn]);
   }
-  assert.ok(alarmsOf(full.stacks.Workbench).every(({ Properties }) => !Properties.AlarmActions));
+  const { stacks } = synth(without(lightweight, 'alarmTopicArn'));
+  assert.ok(alarmsOf(stacks.Workbench).every(({ Properties }) => !Properties.AlarmActions));
 });
 
 test('the demo can be disabled, and the settings reach the Workbench', () => {
@@ -196,8 +197,12 @@ console.log(JSON.stringify(cases.map((config: unknown) => {
 })));`);
   const topic = 'arn:aws-cn:sns:cn-northwest-1:111122223333:sage-alarms';
   const cases = [
-    [lightweight, null], [advanced, null], [{ ...advanced, mode: 'advanced', alarmTopicArn: topic }, null],
+    [lightweight, null], [without(lightweight, 'mode'), null],
     [{ ...lightweight, mode: 'light' }, /^mode/], [{ ...lightweight, mode: null }, /^mode/],
+    // The advanced mode was removed, and its settings are refused rather than ignored.
+    [{ ...lightweight, mode: 'advanced' }, /advanced deployment mode was removed.*mode/],
+    ...['vocbenchBaseIri', 'inventorySnapshots', 'qualificationSnapshots'].map(key =>
+      [{ ...without(lightweight, 'mode'), [key]: [] }, new RegExp('advanced deployment mode was removed. Remove ' + key)]),
     [without(lightweight, 'ontologyBaseIri'), /ontologyBaseIri/],
     [{ ...lightweight, ontologyBaseIri: 'http://data.example.com/' }, /ontologyBaseIri/],
     ...[0, 1001, 1.5, '20', null].map(askPerMinute => [{ ...lightweight, rateLimits: { askPerMinute } }, /rateLimits\.askPerMinute/]),
@@ -209,8 +214,7 @@ console.log(JSON.stringify(cases.map((config: unknown) => {
     [{ ...lightweight, qualityChecks: { enabled: false } }, null], [{ ...lightweight, qualityChecks: { timeUtc: '23:59' } }, null],
     ...['24:00', '7:00', '07:5', ' 07:00', 7].map(timeUtc => [{ ...lightweight, qualityChecks: { timeUtc } }, /qualityChecks\.timeUtc/]),
     [{ ...lightweight, qualityChecks: { enabled: 'no' } }, /qualityChecks\.enabled/], [{ ...lightweight, qualityChecks: true }, /qualityChecks/],
-    [without(advanced, 'vocbenchBaseIri'), /vocbenchBaseIri/], [without(advanced, 'inventorySnapshots'), /inventorySnapshots/],
-    [{ ...advanced, oidc: { ...advanced.oidc, roles: { someone: ['editor'] } } }, /VocBench reviewer/],
+    [{ ...lightweight, oidc: { ...lightweight.oidc, roles: { someone: ['editor'] } } }, null],
   ];
   const input = join(work, 'cases.json');
   writeFileSync(input, JSON.stringify(cases.map(([config]) => config)));
@@ -224,7 +228,7 @@ console.log(JSON.stringify(cases.map((config: unknown) => {
 const qualityPolicy = template => resources(template, 'AWS::IAM::Policy').find(({ Properties }) => Properties.PolicyName === 'sage-quality-metrics');
 
 test('daily quality checks run by default, publish only to the SAGE namespace and alarm on failures', () => {
-  for (const { stacks } of [light, full]) {
+  for (const { stacks } of [light]) {
     assert.equal(environment(stacks.Workbench).SAGE_QUALITY_SCHEDULE_UTC, '18:00');
     assert.deepEqual(qualityPolicy(stacks.Workbench).Properties.PolicyDocument.Statement, [{ Action: 'cloudwatch:PutMetricData',
       Effect: 'Allow', Resource: '*', Condition: { StringEquals: { 'cloudwatch:namespace': 'SAGE' } } }]);
@@ -246,7 +250,7 @@ test('the model relay listener forwards every relay action the semantic agent ca
   const actions = [...new Set([...agent.matchAll(/relay\('([a-z]+)'/g)].map(match => match[1]))];
   assert.ok(actions.includes('bind') && actions.includes('sql'), actions.join(','));
   const deepSeek = { model: 'deepseek-v4-flash', secretArn: 'arn:aws-cn:secretsmanager:cn-northwest-1:' + lightweight.account + ':secret:sage/deepseek-AbCdEf' };
-  for (const { stacks } of [synth({ ...lightweight, deepSeek }), synth({ ...advanced, deepSeek })]) {
+  for (const { stacks } of [synth({ ...lightweight, deepSeek })]) {
     const paths = resources(stacks.Workbench, 'AWS::ElasticLoadBalancingV2::ListenerRule')
       .flatMap(rule => rule.Properties.Conditions).flatMap(condition => condition.PathPatternConfig?.Values ?? condition.Values ?? []);
     assert.ok(paths.length, 'the relay listener has rules');

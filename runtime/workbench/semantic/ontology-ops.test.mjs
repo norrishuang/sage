@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Ajv2020 from 'ajv/dist/2020.js';
-import { loadRegistry } from '../release/registry.mjs';
+import { loadRegistry } from '../catalog.mjs';
 import { checkSemanticModel, loadSemanticModel } from './model.mjs';
 import { applyInverse, applyOperations, inverseOf, operationListSchema, references } from './ontology-ops.mjs';
 import { configureSemantic, modelRevision } from './service.mjs';

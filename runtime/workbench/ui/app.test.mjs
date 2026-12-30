@@ -80,7 +80,7 @@ const semantic = {
   context: { protocol: 'mcp', revision, sqlProvider: 'deepseek', attempts: 2 }
 };
 
-test('the Playground renders semantic results as text and keeps the legacy answer for releases', async () => {
+test('the Playground renders semantic results as text', async () => {
   await import('./app.mjs');
   const article = await ask('one', semantic);
   const text = article.textContent;
@@ -107,10 +107,6 @@ test('the Playground renders semantic results as text and keeps the legacy answe
   assert.doesNotMatch(metric.textContent, /模型生成 SQL/);
   assert.match(article.textContent, /模型生成 SQL · DeepSeek/);
 
-  const legacy = await ask('three', { status: 'answered', answer: '缺口 40 件', releaseId: 'release-1', numbers: { shortage: 40 }, evidence: [] });
-  assert.match(legacy.textContent, /已生效口径/);
-  assert.match(legacy.textContent, /release-1/);
-  assert.equal(requests.filter(([path]) => path === '/v1/ask').length, 4);
-  // A planner may read metrics, but this deployment has no metrics backend.
+  assert.equal(requests.filter(([path]) => path === '/v1/ask').length, 3);
   assert.equal(roots['#navigation'].textContent, 'ContextPlayground系统设置');
 });

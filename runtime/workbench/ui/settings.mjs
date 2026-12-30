@@ -3,7 +3,6 @@
 import { el, facts, grantScope, heading, panel, rememberPlants, roleNames, timestamp } from './views.mjs';
 import { actor, code, copyBlock, joined, muted, table } from './parts.mjs';
 
-const modes = { lightweight: '轻量', advanced: '高级' };
 export const catalogEvents = {
   'domain.created': '创建 Context', 'domain.updated': '修改 Context', 'domain.archived': '归档 Context',
   'grants.updated': '更新授权', 'access.synced': '同步 Lake Formation', 'source.attached': '挂载数据库', 'source.checked': '重新检查数据库', 'source.removed': '移除数据库'
@@ -17,9 +16,8 @@ function identityPanel({ subject, issuer, roles, accessGroups, contexts }) {
 }
 
 function deploymentPanel(capabilities = {}) {
-  const { mode, modelConfigured, mcpEndpoint } = capabilities;
-  return panel('部署', facts([['部署模式', mode ? [modes[mode] ?? mode, ' ', code(mode)] : '未知'],
-    ['模型', modelConfigured ? '已配置' : '未配置'], ['MCP 端点', code(mcpEndpoint) ?? '未启用']]),
+  const { modelConfigured, mcpEndpoint } = capabilities;
+  return panel('部署', facts([['模型', modelConfigured ? '已配置' : '未配置'], ['MCP 端点', code(mcpEndpoint) ?? '未启用']]),
   !modelConfigured && muted('未配置模型时，扫描不做 LLM 归纳，问答只使用已验证查询。'),
   mcpEndpoint && copyBlock(mcpEndpoint, 'copy-endpoint'));
 }

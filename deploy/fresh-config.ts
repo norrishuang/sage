@@ -2,11 +2,6 @@ import type { Construct } from 'constructs';
 
 // Names, DNS names and limits of a production deployment. bin/production.ts sets the context values.
 
-// The lightweight topology has no Ontop, Cube or VocBench services.
-export function lightweightDeployment(scope: Construct): boolean {
-  return scope.node.tryGetContext('sageLightweightDeployment') === true;
-}
-
 export function demoSeeding(scope: Construct): boolean {
   return scope.node.tryGetContext('sageDemoSeeding') === true;
 }
@@ -25,8 +20,4 @@ export function freshName(scope: Construct, legacy: string, separator = '-'): st
 
 export function freshDns(scope: Construct, legacy: string): string {
   return legacy.replace(/sage\.internal$/, freshNamespace(scope) + '.sage.internal');
-}
-
-export function freshTable<T extends { database: string }>(scope: Construct, table: T): T {
-  return { ...table, database: freshName(scope, table.database, '_') };
 }
