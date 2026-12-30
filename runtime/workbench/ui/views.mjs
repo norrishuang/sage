@@ -1,4 +1,5 @@
 import { modules, pagePath } from './routes.mjs';
+import { helpFor, helpLink } from './help-links.mjs';
 
 export const roleNames = {
   planner: '计划员', bi_reader: 'BI 读者', data_owner: '数据负责人', editor: '编辑者',
@@ -61,7 +62,7 @@ export function icon(name) {
 export function heading(title, description, badge) {
   return el('div', { class: 'page-head' },
     badge && el('span', { class: 'badge' }, badge),
-    el('h1', {}, title),
+    el('h1', {}, title, typeof title === 'string' && helpFor(title) && helpLink(helpFor(title), title)),
     description && el('p', {}, description));
 }
 
@@ -165,7 +166,8 @@ export function facts(rows) {
 }
 
 export function panel(title, ...nodes) {
-  return el('section', { class: 'panel' }, el('h2', {}, title), ...nodes);
+  const help = typeof title === 'string' && helpFor(title);
+  return el('section', { class: 'panel' }, el('h2', {}, title, help && helpLink(help, title)), ...nodes);
 }
 
 const muted = value => el('p', { class: 'muted' }, value);

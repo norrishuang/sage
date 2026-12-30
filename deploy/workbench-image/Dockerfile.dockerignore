@@ -18,3 +18,6 @@ runtime/workbench/ontop/Dockerfile
 !fixtures/demo/replenishment/semantic-model.json
 !fixtures/demo/replenishment/sop/
 !fixtures/demo/replenishment/sop/expedited-replenishment.txt
+!docs/
+!docs/guide/
+!docs/guide/*.md

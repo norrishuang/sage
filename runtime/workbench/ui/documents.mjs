@@ -1,3 +1,4 @@
+import { helpFor, helpLink } from './help-links.mjs';
 import { el, facts, timestamp } from './views.mjs';
 import { invalid, writer } from './writer.mjs';
 
@@ -63,7 +64,7 @@ function documentItem(doc, edit, actions, form) {
 
 function uploadForm(actions) {
   const control = writer(actions);
-  const title = el('h3', {}, '上传新文档');
+  const title = el('h3', {}, '上传新文档', helpLink(helpFor('上传新文档'), '上传新文档'));
   const kind = el('select', { name: 'kind' }, Object.entries(documentKinds).map(([value, label]) => el('option', { value }, label)));
   const name = el('input', { type: 'text', name: 'title', maxlength: 200 });
   const version = el('input', { type: 'text', name: 'version', maxlength: 32, placeholder: '例如 2026-12 或 v3' });
@@ -150,10 +151,10 @@ function uploadForm(actions) {
 export async function documentsTab(edit, actions) {
   const { documents, error } = await loadDocuments(actions);
   if (error && ['NOT_FOUND', 'NOT_IMPLEMENTED'].includes(error.code)) {
-    return [el('section', { class: 'panel', 'data-panel': 'documents' }, el('h2', {}, '业务文档'), muted('此环境尚未接入业务文档。'))];
+    return [el('section', { class: 'panel', 'data-panel': 'documents' }, el('h2', {}, '业务文档', helpLink(helpFor('业务文档'), '业务文档')), muted('此环境尚未接入业务文档。'))];
   }
   const form = edit && !error && uploadForm(actions);
-  return [el('section', { class: 'panel', 'data-panel': 'documents' }, el('h2', {}, '业务文档'),
+  return [el('section', { class: 'panel', 'data-panel': 'documents' }, el('h2', {}, '业务文档', helpLink(helpFor('业务文档'), '业务文档')),
     muted('SOP、术语表和制度用于归纳语义模型，并在回答中作为条款依据。'),
     error ? actions.error(error, () => actions.refresh())
       : documents?.length ? documents.map(doc => documentItem(doc, edit, actions, form)) : muted('暂无文档。'),

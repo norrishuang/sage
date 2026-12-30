@@ -135,6 +135,15 @@ main { min-width: 0; padding: 20px 28px 56px; }
 .context-tabs a[aria-current], .semantic-tabs button[aria-selected="true"] { color: var(--ink); font-weight: 700; border-bottom-color: var(--deep); }
 .semantic-tabs { margin: 12px 0; }
 
+/* Help: a "?" beside a heading, and the guide link at the end of the Context tabs. Both open the guide in a new tab. */
+.help-link { display: inline-grid; place-items: center; width: 18px; height: 18px; margin-left: 8px; vertical-align: 2px; border: 1px solid var(--grey); border-radius: 50%; color: var(--muted); font-size: 11px; font-weight: 700; line-height: 1; text-decoration: none; }
+.help-link::after { content: '?'; }
+.help-link:hover { color: var(--ink); border-color: var(--deep); background: var(--frost); }
+.context-tabbar { display: flex; align-items: flex-end; gap: 16px; margin: 0 0 16px; border-bottom: 1px solid var(--rule); }
+.context-tabbar .context-tabs { flex: 1; margin: 0; border-bottom: 0; }
+.tab-help { padding: 9px 4px; font-size: 13px; color: var(--muted); white-space: nowrap; }
+.tab-help:hover { color: var(--ink); }
+
 /* The governance flow: five joined cells, the step that needs work in lemon. */
 .flow-strip { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); list-style: none; margin: 0 0 16px; padding: 0; border: 1px solid var(--rule); background: var(--paper); }
 .flow-strip li { min-width: 0; border-left: 1px solid var(--rule); }
@@ -434,3 +443,35 @@ textarea { resize: vertical; line-height: 1.6; }
   .ontology-editor { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* User guide pages (/help): the sheet's paper and rules, a page index on the left, this page's sections on the right. */
+.help-body .topbar { gap: 16px; }
+.help-title { color: var(--bar-muted); font-size: 14px; font-weight: 600; padding-left: 16px; border-left: 1px solid var(--bar-seam); }
+.help-back { color: var(--bar-text); font-size: 13px; }
+.help-back:hover { color: #fff; }
+.help-layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: calc(100vh - 48px);
+  background: linear-gradient(90deg, var(--frost) 231px, var(--rule) 231px 232px, transparent 232px); }
+.help-nav { position: sticky; top: 48px; align-self: start; padding: 16px 12px; }
+.help-nav ul, .help-toc ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.help-nav a { display: block; padding: 7px 10px; border: 1px solid transparent; border-radius: var(--radius); color: var(--ink); text-decoration: none; font-size: 14px; }
+.help-nav a:hover { background: var(--hover); border-color: var(--rule); }
+.help-nav a[aria-current] { background: var(--paper); border-color: var(--grey); font-weight: 650; }
+.help-main { display: grid; grid-template-columns: minmax(0, 760px) 220px; gap: 32px; align-items: start; padding: 28px 32px 64px; }
+.help-article { background: var(--paper); border: 1px solid var(--rule); padding: 24px 32px 32px; min-width: 0; }
+.help-article h1 { font-size: 24px; font-weight: 750; margin: 0 0 12px; }
+.help-article h2 { font-size: 18px; font-weight: 700; margin: 32px 0 10px; padding-top: 12px; border-top: 1px solid var(--frost); scroll-margin-top: 64px; }
+.help-article h3 { font-size: 15px; font-weight: 700; margin: 22px 0 8px; scroll-margin-top: 64px; }
+.help-article h4 { font-size: 14px; margin: 16px 0 6px; }
+.help-article p, .help-article li { max-width: 70ch; line-height: 1.75; }
+.help-article ul, .help-article ol { padding-left: 22px; margin: 0 0 12px; }
+.help-article li + li { margin-top: 4px; }
+.help-article :target { background: var(--lemon-wash); box-shadow: 0 0 0 6px var(--lemon-wash); }
+.help-table { overflow-x: auto; margin: 8px 0 16px; }
+.help-table table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.help-table th, .help-table td { padding: 8px 10px; border-bottom: 1px solid var(--frost); text-align: left; vertical-align: top; }
+.help-table th { background: var(--ice); color: var(--muted); font-size: 12px; font-weight: 650; border-bottom: 1px solid var(--rule); }
+.help-article pre { margin: 8px 0 16px; padding: 10px 12px; font-family: var(--mono); font-size: 12px; background: var(--ice); border: 1px solid var(--frost); overflow-x: auto; }
+.help-toc { position: sticky; top: 76px; font-size: 13px; }
+.help-toc p { margin: 0 0 6px; color: var(--muted); font-weight: 650; font-size: 12px; }
+.help-toc a { display: block; padding: 3px 0; color: var(--muted); text-decoration: none; }
+.help-toc a:hover { color: var(--ink); }

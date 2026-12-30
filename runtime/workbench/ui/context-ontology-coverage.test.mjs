@@ -107,7 +107,7 @@ test('no competency questions point to the 质量 tab, and a failed read leaves 
   const empty = await open(t, { coverage: { counts: { questions: 0, covered: 0, partial: 0, uncovered: 0 }, rate: null, questions: [] } });
   const panel = panelOf(empty.page);
   assert.match(panel.textContent, /暂无能力问题/);
-  assert.equal(panel.all('a')[0].attributes.href, '/contexts/replenishment/quality');
+  assert.equal(panel.all('a').filter(node => node.attributes.class !== 'help-link')[0].attributes.href, '/contexts/replenishment/quality');
 
   const failed = await open(t, { role: 'reviewer', respond: call => call.path.endsWith('/coverage') ? [500, { error: { code: 'INTERNAL' } }] : null });
   assert.ok(panelOf(failed.page));

@@ -12,7 +12,7 @@ import { vocbenchHost, vocbenchPort } from './vocbench.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 export function workbenchImage(): ecs.ContainerImage {
-  const allowRoot = new Set(['runtime', 'deploy', 'extensions', 'fixtures']);
+  const allowRoot = new Set(['runtime', 'deploy', 'extensions', 'fixtures', 'docs']);
   return ecs.ContainerImage.fromAsset(root, {
     file: 'deploy/workbench-image/Dockerfile',
     platform: assets.Platform.LINUX_AMD64,
@@ -23,6 +23,7 @@ export function workbenchImage(): ecs.ContainerImage {
       'runtime/workbench/test-support', 'runtime/workbench/ontop/Dockerfile',
       'deploy/*', '!deploy/workbench-image',
       'extensions/*', '!extensions/vocbench', 'extensions/vocbench/*', '!extensions/vocbench/t5-bootstrap.mjs',
+      'docs/*', '!docs/guide',
       'fixtures/*', '!fixtures/demo', 'fixtures/demo/*', '!fixtures/demo/replenishment',
       'fixtures/demo/replenishment/*', '!fixtures/demo/replenishment/semantic-model.json', '!fixtures/demo/replenishment/sop',
       'fixtures/demo/replenishment/sop/*', '!fixtures/demo/replenishment/sop/expedited-replenishment.txt',

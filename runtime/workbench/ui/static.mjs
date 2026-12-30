@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { parseRoute } from './routes.mjs';
+import { helpPage } from './help.mjs';
 
 function asset(name, type) {
   return { type, body: readFileSync(new URL(name, import.meta.url)) };
@@ -32,6 +33,7 @@ const assets = new Map([
   ['/sage-ui/context-ontology.mjs', asset('context-ontology.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology-graph.mjs', asset('context-ontology-graph.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology-import.mjs', asset('context-ontology-import.mjs', 'text/javascript; charset=utf-8')],
+  ['/sage-ui/help-links.mjs', asset('help-links.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-sheet.mjs', asset('context-sheet.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology-suggest.mjs', asset('context-ontology-suggest.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-ontology-coverage.mjs', asset('context-ontology-coverage.mjs', 'text/javascript; charset=utf-8')],
@@ -47,9 +49,15 @@ const assets = new Map([
   ['/sage-ui/routes.mjs', asset('routes.mjs', 'text/javascript; charset=utf-8')]
 ]);
 
+const helpRoute = /^\/help(?:\/([a-z][a-z0-9-]{0,40}))?\/?$/;
+
 export function serveUi(req, res, pathname) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
-  const file = assets.get(pathname) ?? ((parseRoute(pathname) || retired.test(pathname)) && shell);
+  // The user guide: static product documentation, rendered once per request from the bundled Markdown.
+  const help = helpRoute.exec(pathname);
+  const guide = help && helpPage(help[1]);
+  const file = (guide && { type: 'text/html; charset=utf-8', body: Buffer.from(guide) })
+    ?? assets.get(pathname) ?? ((parseRoute(pathname) || retired.test(pathname)) && shell);
   if (!file) return false;
   res.writeHead(file === shell && !parseRoute(pathname) ? 404 : 200, {
     'content-type': file.type,
