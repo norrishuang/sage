@@ -122,6 +122,9 @@ test('rule inference runs in the background on the draft and becomes the next dr
   const [late] = (await call('semantic.state')).ruleInferences;
   assert.deepEqual([late.status, late.adopted, store.state().version, store.state().draft.via], ['succeeded', undefined, 3, 'edit']);
   assert.ok(late.revision);
+  // Adopting it is remembered, also after later edits of the draft.
+  await call('semantic.adopt', { operationId: 'adopt', expectedVersion: 3, revision: late.revision });
+  assert.equal((await call('semantic.state')).ruleInferences[0].adopted, true);
 });
 
 test('rule inference records failures and leaves the draft alone when nothing is new', async () => {

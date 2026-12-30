@@ -37,19 +37,40 @@ const result = (ruleId, fields) => ({ ruleId, kind: 'unique', severity: 'error',
 const runSummary = (id, revision, counts) => ({ id, revision, trigger: 'manual', at: '2026-12-29T08:00:00Z', by: { subject: 'editor-east' },
   values: ['EAST'], counts, bytesScanned: 2048, results: 'e'.repeat(64) });
 
-// The draft behind the operations route: the real operations on the version the page names, else a conflict.
-function draftServer(shown = model(), gate = () => null) {
-  let version = 3;
-  let current = shown;
-  return call => {
-    if (call.path !== 'semantic/ontology/ops') return null;
-    const refused = gate(call);
-    if (refused) return refused;
-    if (call.body.expectedVersion !== version) return [409, { error: { code: 'REVISION_CONFLICT' } }];
-    current = applyOperations(current, call.body.ops).model;
-    version += 1;
-    return [200, { version, draft: { revision: String(version).repeat(64), version }, change: {} }];
+// The draft behind the routes that write it: the real rule operations on the version the page names, else a conflict.
+// gate(call) may refuse a write first. The state of the tab stays readable, with the changes the server made itself.
+function draftServer(shown = model(), gate = () => null, { stored = {}, state = {} } = {}) {
+  const server = { version: 3, model: shown, draft: { revision: revisions.draft, version: 3 }, inferences: null };
+  const save = (next, revision, via = 'ops') => {
+    server.version += 1;
+    server.model = next;
+    server.draft = { revision: revision ?? String(server.version).repeat(64), version: server.version, via };
+    return { version: server.version, draft: server.draft };
   };
+  const writes = {
+    'semantic/ontology/ops': body => ({ ...save(applyOperations(server.model, body.ops).model), change: {} }),
+    'semantic/draft': body => save(body.model),
+    'semantic/draft/adopt': body => save(stored[body.revision], body.revision, 'adopt'),
+    'semantic/evaluations/generate': ({ verifiedQuery }) => {
+      const evaluation = { id: 'generated' + server.version, question: '生成的问题', expected: { kind: 'value', value: 7 }, required: false,
+        status: 'pending', verifiedQuery, origin: 'human' };
+      return { ...save({ ...server.model, evaluations: [...server.model.evaluations ?? [], evaluation] }), evaluation };
+    }
+  };
+  const respond = (call, data) => {
+    if (call.path === 'semantic') {
+      return [200, { ...data, ...state, version: server.version, draft: server.draft, ...(server.inferences ? { ruleInferences: server.inferences } : {}) }];
+    }
+    if (call.path === 'semantic/revisions/' + server.draft.revision) return [200, { model: server.model }];
+    const known = stored[call.path.replace('semantic/revisions/', '')];
+    if (known) return gate(call) ?? [200, { model: known }];
+    const refused = call.method !== 'GET' && gate(call);
+    if (refused) return refused;
+    const write = writes[call.path];
+    if (!write) return null;
+    return call.body.expectedVersion === server.version ? [200, write(call.body)] : [409, { error: { code: 'REVISION_CONFLICT' } }];
+  };
+  return Object.assign(respond, { server, save });
 }
 
 async function open(t, { role = 'editor', subject = 'editor-east', state = {}, respond = () => null, rules, evaluations, tab = {} } = {}) {
@@ -78,11 +99,19 @@ async function open(t, { role = 'editor', subject = 'editor-east', state = {}, r
 test('the 质量 tab is a Context tab for model readers, and its modules are served', () => {
   assert.deepEqual(contextTabs.quality, { label: '质量', module: 'semantic' });
   assert.deepEqual(parseRoute('/contexts/replenishment/quality'), { module: 'contexts', id: 'replenishment', tab: 'quality' });
-  for (const name of ['context-quality', 'context-rules']) {
+  // Every module the page imports, directly or not: one that is not served leaves the whole Workbench blank.
+  const seen = new Set();
+  const visit = path => {
+    if (seen.has(path)) return;
+    seen.add(path);
     let status;
-    assert.equal(serveUi({ method: 'GET' }, { writeHead: value => { status = value; }, end() {} }, '/sage-ui/' + name + '.mjs'), true);
-    assert.equal(status, 200);
-  }
+    let source;
+    assert.equal(serveUi({ method: 'GET' }, { writeHead: value => { status = value; }, end: body => { source = String(body); } }, path), true, path);
+    assert.equal(status, 200, path);
+    for (const [, target] of source.matchAll(/^(?:import|export)?[^'\n]*\bfrom '(\.[^']+)'/gm)) visit(new URL(target, 'http://sage' + path).pathname);
+  };
+  visit('/sage-ui/app.mjs');
+  assert.ok(['context-quality', 'context-rules', 'context-draft'].every(name => seen.has('/sage-ui/' + name + '.mjs')));
 });
 
 test('editors see every rule with status, severity, source and latest result on the draft', async t => {
@@ -386,40 +415,187 @@ test('the run history loads per-rule results when opened, as the server trimmed 
   }
 });
 
-test('rule inference starts on the draft, is watched until it ends, and lists what it dropped', async t => {
+const pendingQuestion = id => ({ id, question: '问题 ' + id, expected: { kind: 'value', value: 1 }, required: false, status: 'pending', origin: 'human' });
+const inferred = { id: 'quoteVersionKnown', label: '报价版本非空', kind: 'not_null', source: 'supplier-quote', columns: ['quote_version'],
+  severity: 'warning', status: 'pending', origin: 'llm' };
+const running = { id: 'job-1', status: 'running', startedAt: '2026-12-29T08:00:00Z', startedBy: { subject: 'editor-east' }, baseRevision: revisions.draft };
+const finished = { ...running, status: 'succeeded', finishedAt: '2026-12-29T08:01:00Z', revision: 'b'.repeat(64), accepted: 1, dropped: 1,
+  droppedRules: [{ id: 'ghost', reason: attack }] };
+const alerts = page => page.all(node => node.attributes.role === 'alert' && node.textContent);
+// Expands a rule and a run, and checks later that both are the same nodes and still open.
+function expand(page) {
+  const nodes = [at(page, 'data-rule', 'quoteKeyUnique').all('details')[0], at(page, 'data-run', runId)];
+  nodes.forEach(node => { node.open = true; });
+  return () => assert.deepEqual([at(page, 'data-rule', 'quoteKeyUnique').all('details')[0], at(page, 'data-run', runId)]
+    .map((node, index) => node === nodes[index] && node.open), [true, true]);
+}
+
+test('confirming questions and enabling a rule in a row update each in place, on the version before', async t => {
+  const evaluations = [pendingQuestion('first'), pendingQuestion('second')];
+  const versions = [];
+  const { page, writes, events } = await open(t, { evaluations, respond: draftServer({ ...model(), evaluations }),
+    tab: { onDraft: data => versions.push(data.version) } });
+  const unchanged = expand(page);
+  const [first, second] = ['first', 'second'].map(id => at(page, 'data-evaluation', id));
+  assert.match(page.textContent, /问题数2（启用 0，待确认 2）/);
+  const confirm = action(first, 'confirm-evaluation')[0];
+  click(confirm);
+  assert.deepEqual([confirm.disabled, confirm.attributes['aria-busy'], confirm.textContent], [true, 'true', '处理中…']);
+  click(action(at(page, 'data-rule', 'qualificationDates'), 'enable-rule')[0]);
+  click(action(second, 'confirm-evaluation')[0]);
+  await until(() => /已确认，将在后续运行中检查。/.test(second.textContent));
+  assert.match(first.textContent, /问题 first 启用.*已确认，将在后续运行中检查。/);
+  assert.equal(at(page, 'data-evaluation', 'first'), first);
+  assert.equal(action(page, 'confirm-evaluation').length, 0);
+  assert.match(page.textContent, /问题数2（启用 2，待确认 0）/);
+  assert.deepEqual(writes().map(call => [call.path, call.body.expectedVersion]),
+    [['semantic/draft', 3], ['semantic/ontology/ops', 4], ['semantic/draft', 5]]);
+  // The second confirmation carries the rule and the question changed before it.
+  assert.equal(writes()[2].body.model.rules[1].status, 'active');
+  assert.deepEqual(writes()[2].body.model.evaluations.map(item => item.status), ['active', 'active']);
+  assert.deepEqual(versions, [4, 5, 6]);
+  assert.equal(alerts(page).length, 0);
+  unchanged();
+  assert.deepEqual(events, []);
+});
+
+test('a generated question joins the list, marked for a check, and can be confirmed at once', async t => {
+  const { page, writes, events } = await open(t, { evaluations: [], respond: draftServer({ ...model(), evaluations: [] }) });
+  const unchanged = expand(page);
+  assert.match(page.textContent, /暂无标准问题/);
+  assert.equal(action(page, 'run-evaluations').length, 0);
+  const generate = action(page, 'generate-evaluation')[0];
+  click(generate);
+  assert.deepEqual([generate.disabled, generate.attributes['aria-busy'], generate.textContent], [true, 'true', '生成中…']);
+  await until(() => at(page, 'data-evaluation', 'generated3'));
+  const row = at(page, 'data-evaluation', 'generated3');
+  await until(() => /已生成，保存在草稿中。请核对预期结果后确认。/.test(row.textContent));
+  assert.equal(row.attributes['data-new'], '');
+  assert.equal(row.scrolled, true);
+  assert.match(row.textContent, /待确认/);
+  assert.equal(generate.disabled, false);
+  assert.equal(action(page, 'run-evaluations').length, 1);
+  assert.match(page.textContent, /问题数1（启用 0，待确认 1）/);
+  click(action(row, 'confirm-evaluation')[0]);
+  await until(() => /已确认/.test(row.textContent));
+  assert.equal(row.attributes['data-new'], undefined);
+  assert.deepEqual(writes().map(call => call.body.expectedVersion), [3, 4]);
+  unchanged();
+  assert.deepEqual(events, []);
+});
+
+test('an inference that ends in the background adds its rules and leaves the page as it is', async t => {
+  const respond = draftServer();
   let polls = 0;
-  let started = false;
-  const running = { id: 'job-1', status: 'running', startedAt: '2026-12-29T08:00:00Z', startedBy: { subject: 'editor-east' }, baseRevision: revisions.draft };
   const { page, writes, events } = await open(t, { respond: (call, data) => {
     if (call.path === 'semantic/rules/infer') {
-      started = true;
+      respond.server.inferences = [running];
       return [200, { inference: running }];
     }
-    if (call.path === 'semantic' && started) {
-      polls++;
-      return [200, { ...data, ruleInferences: [polls > 1 ? { ...running, status: 'succeeded', adopted: true } : running] }];
+    if (call.path === 'semantic' && respond.server.inferences && ++polls === 2) {
+      respond.save({ ...model(), rules: [...model().rules, inferred] }, finished.revision, 'rules');
+      respond.server.inferences = [{ ...finished, adopted: true }];
     }
-    return null;
+    return respond(call, data);
   } });
+  const unchanged = expand(page);
   named(page, 'shareSampleValues')[0].checked = false;
-  click(action(page, 'infer-rules')[0]);
-  await until(() => events.length);
-  assert.deepEqual(writes()[0].body.expectedVersion, 3);
-  assert.equal(writes()[0].body.shareSampleValues, false);
-  assert.deepEqual(events[0], ['refresh', '规则推断完成，结果已成为新草稿。']);
-  assert.equal(polls, 2);
+  const start = action(page, 'infer-rules')[0];
+  click(start);
+  assert.deepEqual([start.disabled, start.attributes['aria-busy']], [true, 'true']);
+  await until(() => /正在推断/.test(page.textContent));
+  assert.equal(action(page, 'infer-rules').length, 0);
+  await until(() => /规则推断完成，结果已写入草稿，规则列表已更新。/.test(page.textContent));
+  const { operationId, ...body } = writes()[0].body;
+  assert.ok(operationId);
+  assert.deepEqual(body, { expectedVersion: 3, shareSampleValues: false });
+  const added = at(page, 'data-rule', 'quoteVersionKnown');
+  assert.match(added.textContent, /待定.*LLM · 待人工确认.*由规则推断新增/);
+  assert.match(page.textContent, /共 4 条规则，启用 1 条，待定 2 条/);
+  assert.match(page.textContent, /已完成 · 已采用.*新增或更新待定规则 1 条，丢弃 1 条/);
+  assert.ok(page.textContent.includes(attack));
+  assert.equal(action(page, 'infer-rules').length, 1);
+  unchanged();
+  click(action(added, 'enable-rule')[0]);
+  await until(() => /已启用/.test(added.textContent));
+  assert.equal(writes()[1].body.expectedVersion, 4);
+  assert.deepEqual(events, []);
+});
 
-  const finished = await open(t, { state: { ruleInferences: [{ ...running, status: 'succeeded', finishedAt: '2026-12-29T08:01:00Z',
-    revision: 'b'.repeat(64), accepted: 2, dropped: 1, droppedRules: [{ id: 'ghost', reason: attack }] }] },
-  respond: call => call.path === 'semantic/draft/adopt' ? [200, { version: 4 }] : null });
-  assert.match(finished.page.textContent, /新增或更新待定规则 2 条，丢弃 1 条/);
-  assert.ok(finished.page.textContent.includes(attack));
-  click(action(finished.page, 'adopt-inference')[0]);
-  await until(() => finished.events.length);
-  assert.deepEqual(finished.writes()[0].body.revision, 'b'.repeat(64));
+test('an edit made just as an inference wrote its rules follows the new draft instead of a conflict', async t => {
+  const respond = draftServer();
+  const { page, writes } = await open(t, { respond });
+  respond.save({ ...model(), rules: [...model().rules, inferred] }, finished.revision, 'rules');
+  const row = at(page, 'data-rule', 'qualificationDates');
+  click(action(row, 'enable-rule')[0]);
+  await until(() => /已启用，保存在草稿中。/.test(row.textContent));
+  assert.deepEqual(writes().map(call => call.body.expectedVersion), [3, 4]);
+  assert.ok(at(page, 'data-rule', 'quoteVersionKnown'));
+  assert.equal(alerts(page).length, 0);
+});
+
+test('adopting an inference replaces the draft in every section, and failed inferences show their code', async t => {
+  const adopted = { ...model(), rules: [...model().rules.slice(0, 2), inferred], evaluations: [pendingQuestion('first')] };
+  const evaluations = [{ ...pendingQuestion('first'), status: 'active' }];
+  const versions = [];
+  const { page, writes, events } = await open(t, { evaluations, state: { ruleInferences: [finished] },
+    respond: draftServer({ ...model(), evaluations }, undefined, { stored: { [finished.revision]: adopted } }),
+    tab: { onDraft: data => versions.push(data.version) } });
+  const unchanged = expand(page);
+  assert.match(page.textContent, /采用后将替换当前草稿/);
+  const adopt = action(page, 'adopt-inference')[0];
+  click(adopt);
+  assert.deepEqual([adopt.disabled, adopt.attributes['aria-busy']], [true, 'true']);
+  await until(() => /已采用，规则列表已更新，保存在草稿中。/.test(page.textContent));
+  assert.deepEqual([writes()[0].body.revision, writes()[0].body.expectedVersion], [finished.revision, 3]);
+  assert.match(page.textContent, /已完成 · 已采用/);
+  assert.equal(action(page, 'adopt-inference').length, 0);
+  assert.deepEqual(have(page, 'data-rule').map(node => node.attributes['data-rule']), ['quoteKeyUnique', 'qualificationDates', 'quoteVersionKnown']);
+  assert.match(page.textContent, /草稿 bbbbbbbbbbbb。共 3 条规则，启用 1 条，待定 2 条/);
+  assert.match(at(page, 'data-evaluation', 'first').textContent, /待确认/);
+  unchanged();
+  click(action(at(page, 'data-evaluation', 'first'), 'confirm-evaluation')[0]);
+  await until(() => writes().length === 2 && /已确认/.test(page.textContent));
+  assert.equal(writes()[1].body.expectedVersion, 4);
+  assert.match(page.textContent, /已完成 · 已采用/);
+  assert.deepEqual(versions, [4, 5]);
+  assert.deepEqual(events, []);
+
   const failed = await open(t, { state: { ruleInferences: [{ ...running, status: 'failed', errorCode: 'MODEL_TIMEOUT' }] } });
   assert.match(failed.page.textContent, /模型响应超时 MODEL_TIMEOUT/);
-  assert.doesNotMatch(finished.page.textContent + failed.page.textContent, /false/);
+  assert.doesNotMatch(page.textContent + failed.page.textContent, /false/);
+});
+
+test('questions and inference show a failure with its code and a conflict with a reload, each where it happened', async t => {
+  const evaluations = [pendingQuestion('first')];
+  let reply;
+  const { page, events } = await open(t, { evaluations, state: { ruleInferences: [finished] },
+    respond: draftServer({ ...model(), evaluations }, () => reply, { stored: { [finished.revision]: model() } }) });
+  const section = title => page.all(node => node.tag === 'section' && node.textContent.startsWith(title))[0];
+  const unchanged = expand(page);
+  const places = [['confirm-evaluation', () => at(page, 'data-evaluation', 'first')], ['generate-evaluation', () => section('标准问题')],
+    ['adopt-inference', () => section('规则推断')], ['infer-rules', () => section('规则推断')]];
+  for (const [name, place] of places) {
+    const control = action(page, name)[0];
+    const label = control.textContent;
+    reply = [422, { error: { code: 'SEMANTIC_MODEL_INVALID', details: ['/evaluations/0'] } }];
+    click(control);
+    await until(() => !control.disabled && /错误码 SEMANTIC_MODEL_INVALID/.test(place().textContent));
+    assert.deepEqual([control.disabled, control.textContent, action(page, 'reload').length], [false, label, 0], name);
+    reply = [409, { error: { code: 'REVISION_CONFLICT' } }];
+    click(control);
+    await until(() => action(place(), 'reload').length);
+    assert.match(place().textContent, /错误码 REVISION_CONFLICT.*草稿已被其他人修改/);
+    assert.equal(events.length, 0);
+    click(action(place(), 'reload')[0]);
+    assert.deepEqual(events.splice(0), [['refresh', undefined]]);
+    // Clears the prompt for the next one.
+    reply = [422, { error: { code: 'SEMANTIC_MODEL_INVALID' } }];
+    click(control);
+    await until(() => !action(page, 'reload').length && !control.disabled);
+  }
+  assert.match(page.textContent, /问题数1（启用 0，待确认 1）/);
+  unchanged();
 });
 
 test('a failing section leaves the others on the tab', async t => {

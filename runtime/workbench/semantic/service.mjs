@@ -889,7 +889,7 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       if (state.review) state.history.push({ event: 'review.withdrawn', revision: state.review.revision, actor, at });
       state.review = null;
       state.history.push({ event: 'draft.' + via, revision, actor, at });
-      if (via === 'adopt') for (const scan of state.scans) if (scan.revision === revision) scan.adopted = true;
+      if (via === 'adopt') for (const job of [...state.scans, ...state.ruleInferences ?? []]) if (job.revision === revision) job.adopted = true;
       const result = { draft: state.draft, version: state.version, ...extra, ...record?.(state, at) };
       state.operations[payload.operationId] = { fingerprint, result };
       return result;

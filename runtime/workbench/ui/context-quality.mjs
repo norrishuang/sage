@@ -4,10 +4,10 @@ import { notConnected, semanticState } from './semantic.mjs';
 import { rulesSection } from './context-rules.mjs';
 import { evaluationsSection } from './context-evaluations.mjs';
 import { scheduleSection } from './context-gate.mjs';
+import { sharedDraft } from './context-draft.mjs';
 
-// section({ domain, actions, data, draft, pollMs }) returns the nodes of one section. An edit that updates the tab in
-// place calls draft.moved(result, model) with the reply of the write and the model of the new draft: data then holds
-// the new version for every section, and the sections that called draft.watch(listener) redraw what depends on it.
+// section({ domain, actions, data, draft, pollMs }) returns the nodes of one section. Edits go through
+// draft (see context-draft.mjs), so they share one version and the other sections follow.
 export const qualitySections = [scheduleSection, rulesSection,
   ({ domain, actions, data, draft, pollMs }) => evaluationsSection({ member: domain }, actions,
     { data, draft, ...(pollMs === undefined ? {} : { pollMs }) })];
@@ -16,14 +16,8 @@ export const qualitySections = [scheduleSection, rulesSection,
 export async function qualityTab(domain, actions, { sections = qualitySections, pollMs, onDraft } = {}) {
   const data = await semanticState(actions);
   if (!data) return notConnected();
-  const watchers = onDraft ? [() => onDraft(data)] : [];
-  const draft = {
-    watch: listener => { watchers.push(listener); },
-    moved(result, model) {
-      Object.assign(data, { version: result.version, draft: result.draft, review: null });
-      watchers.forEach(listener => listener(model));
-    }
-  };
+  let ready;
+  const draft = sharedDraft(actions, data, { onDraft, ready: new Promise(resolve => { ready = resolve; }) });
   const parts = await Promise.all(sections.map(async section => {
     try {
       return await section({ domain, actions, data, draft, pollMs });
@@ -32,5 +26,6 @@ export async function qualityTab(domain, actions, { sections = qualitySections, 
       return [actions.error(error, () => actions.refresh())];
     }
   }));
+  ready();
   return parts.flat().filter(Boolean);
 }

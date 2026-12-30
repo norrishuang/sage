@@ -72,11 +72,12 @@ test('a pending question is confirmed by saving the draft, and one question runs
     if (call.method === 'POST' && call.path === 'semantic/evaluations/shortage/run') {
       return [200, { run: { ...completed, results: [{ ...result('shortage', 'passed'), rowsHidden: true, observed: { sql: 'SELECT units' } }] } }];
     }
-    if (call.method === 'POST' && call.path === 'semantic/evaluations/generate') return [200, { evaluation: { id: 'plantShortageSummary' } }];
+    if (call.method === 'POST' && call.path === 'semantic/evaluations/generate') return [200, { draft: { revision: 'f'.repeat(64) }, version: 9,
+      evaluation: { id: 'plantShortageSummary', question: '华东缺多少件？', status: 'pending', verifiedQuery: 'plant-shortage-summary' } }];
     return null;
   } });
   click(action(page, 'confirm-evaluation')[0]);
-  await until(() => events.length === 1);
+  await until(() => /已确认，将在后续运行中检查。/.test(page.textContent));
   const put = writes()[0];
   assert.deepEqual([put.body.expectedVersion, put.body.model.evaluations.map(({ status }) => status), typeof put.body.operationId],
     [7, ['active', 'active'], 'string']);
@@ -84,9 +85,9 @@ test('a pending question is confirmed by saving the draft, and one question runs
   await until(() => page.all(node => node.attributes['data-run-detail']).length === 1);
   assert.match(page.all(node => node.attributes['data-run-detail'])[0].textContent, /通过.*无权查看的维度取值/);
   click(action(page, 'generate-evaluation')[0]);
-  await until(() => events.length === 2);
-  assert.deepEqual([writes().at(-1).body.verifiedQuery, writes().at(-1).body.expectedVersion], ['plant-shortage-summary', 7]);
-  assert.match(events[1][1], /已生成标准问题 plantShortageSummary/);
+  await until(() => page.all(node => node.attributes['data-evaluation'] === 'plantShortageSummary').length);
+  assert.deepEqual([writes().at(-1).body.verifiedQuery, writes().at(-1).body.expectedVersion], ['plant-shortage-summary', 8]);
+  assert.deepEqual(events, []);
 });
 
 test('readers see questions and runs without controls, and the section stays out of a deployment without the backend', async t => {

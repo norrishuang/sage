@@ -324,6 +324,7 @@ textarea { resize: vertical; line-height: 1.6; }
 .semantic-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .semantic-actions .secondary { min-height: 28px; padding: 2px 9px; font-size: 13px; }
 .semantic-item { padding: 10px 0; border-top: 1px solid var(--frost); overflow-wrap: anywhere; }
+.semantic-item[data-new] { margin: 0 -10px; padding: 10px; background: var(--warn-wash); border: 1px solid var(--warn-edge); border-radius: var(--radius); }
 .trial-result { margin-top: 8px; }
 
 /* Playground: the conversation above a fixed composer, the selected answer's evidence in the panel beside it.
