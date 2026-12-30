@@ -324,35 +324,62 @@ textarea { resize: vertical; line-height: 1.6; }
 .semantic-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .semantic-actions .secondary { min-height: 28px; padding: 2px 9px; font-size: 13px; }
 .semantic-item { padding: 10px 0; border-top: 1px solid var(--frost); overflow-wrap: anywhere; }
-.semantic-answer .conclusion { white-space: pre-wrap; overflow-wrap: anywhere; }
-.semantic-answer .semantic-table :is(th, td):first-child { min-width: 6.5rem; }
 .trial-result { margin-top: 8px; }
 
-/* Playground: a question sheet. The answer leads with the number, then its evidence. */
-.playground { max-width: 880px; margin: 0 auto; padding-top: 12px; }
-.composer { background: var(--paper); border: 1px solid var(--grey); border-radius: var(--radius); padding: 14px 16px; }
-.composer label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 700; }
-.composer textarea { min-height: 84px; background: var(--ice); }
-.composer .form-actions { justify-content: space-between; }
-.composer .revision-choice { display: flex; align-items: center; gap: 8px; }
+/* Playground: the conversation above a fixed composer, the selected answer's evidence in the panel beside it.
+   The page fills the window, so only the conversation and the panel scroll. */
+main:has(.playground) { display: flex; flex-direction: column; height: calc(100vh - 48px); padding-bottom: 16px; overflow-y: auto; }
+main:has(.playground) > * { flex: none; }
+main > .playground { flex: 1 0 400px; min-height: 0; display: flex; flex-direction: column; }
+.playground .page-head { margin: 0 0 12px; }
+.playground .page-head p { margin-top: 2px; }
+.chat { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(380px, 40%); grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas: "log detail" "composer detail"; gap: 12px 16px; }
+.conversation { grid-area: log; position: relative; min-height: 0; overflow-y: auto; padding: 0 6px 6px; }
+.turns { list-style: none; margin: 0; padding: 0; display: grid; gap: 20px; }
+.asked { margin: 0 0 8px; font-weight: 650; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-turn > .suggestions { margin-top: 8px; }
+.composer { grid-area: composer; background: var(--paper); border: 1px solid var(--grey); border-radius: var(--radius); padding: 10px 12px; }
+.composer-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 8px; }
+.composer-options .filters { margin: 0; max-height: 76px; overflow-y: auto; }
+.composer .revision-choice { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; white-space: nowrap; }
 .composer .revision-choice select { width: auto; }
-.examples { margin: 18px 0 24px; }
+.composer-entry { display: flex; align-items: flex-end; gap: 10px; }
+.composer textarea { flex: 1; min-height: 62px; max-height: 200px; background: var(--ice); }
+.composer-actions { display: flex; gap: 8px; }
+.examples { margin: 4px 0; }
 .examples h2 { font-size: 13px; color: var(--muted); margin: 0 0 8px; font-weight: 650; }
 .suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
 .examples button { display: inline-flex; align-items: center; gap: 6px; text-align: left; color: var(--deep); background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); padding: 6px 11px; font-size: 13px; }
 .examples button:hover { background: var(--frost); border-color: var(--grey); }
 .suggestions svg { width: 14px; height: 14px; }
-.asked { color: var(--muted); margin: 20px 0 8px; font-size: 14px; overflow-wrap: anywhere; }
-.answer { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); padding: 16px 18px; }
-.answer-label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--deep); font-weight: 700; font-size: 13px; }
-.conclusion { font-size: 20px; font-weight: 700; line-height: 1.45; margin: 8px 0; }
-.answer-meta { margin: 4px 0; }
-.answer > .muted { margin: 6px 0 0; }
-.conversation-history .question-turn { margin-bottom: 12px; }
-.answer-evidence { list-style: none; margin: 12px 0 0; padding: 0; }
+.answer { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); padding: 12px 16px; cursor: pointer; }
+.answer:hover { border-color: var(--grey); background: var(--row-hover); }
+.answer[aria-current] { border-color: var(--ink); background: var(--lemon-wash); }
+.answer-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.answer-label .badge { margin: 0; }
+.answer[aria-current] .badge:not(.access-warning, .access-blocked) { background: var(--paper); }
+.conclusion { font-size: 20px; font-weight: 700; line-height: 1.45; margin: 8px 0; overflow-wrap: anywhere; }
+.answer-text { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer-meta { margin: 4px 0 0; }
+.answer-code { margin: 6px 0 0; font-family: var(--mono); font-size: 12px; color: var(--bad); overflow-wrap: anywhere; }
+.answer .problem { margin: 0; padding: 0; border: 0; background: none; }
+.answer:not([aria-current]):has(.problem) { border-color: var(--bad-edge); background: var(--bad-wash); }
+.answer-detail { grid-area: detail; min-height: 0; display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius); }
+.detail-head { padding: 12px 16px; border-bottom: 1px solid var(--rule); }
+.detail-head h2 { font-size: 15px; font-weight: 700; }
+.detail-question { margin: 4px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.detail-question:empty, .detail-toggle { display: none; }
+.detail-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px; overflow-wrap: anywhere; }
+.detail-section + .detail-section { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--frost); }
+.detail-section h3 { margin: 0 0 8px; font-size: 14px; font-weight: 700; }
+.detail-section > .muted { margin: 6px 0 0; }
+.detail-section .admin-instructions .ontology-code { max-height: 320px; overflow: auto; white-space: pre; overflow-wrap: normal; }
+.detail-section .semantic-table :is(th, td), .detail-section .semantic-table :is(th, td):first-child { min-width: 6.5rem; }
+.detail-section .semantic-table th { white-space: nowrap; }
+.answer-evidence { list-style: none; margin: 0; padding: 0; }
 .answer-evidence li + li { margin-top: 10px; }
 .answer-evidence h3, .answer-evidence h4 { margin: 0 0 4px; font-size: 13px; overflow-wrap: anywhere; }
-.answer-evidence section { margin-top: 10px; }
 
 /* Ontology: the graph drawn in the sheet's own ink. */
 .ontology-graph { overflow: auto; max-height: 640px; border: 1px solid var(--rule); border-radius: var(--radius); background-color: var(--paper);
@@ -392,6 +419,12 @@ textarea { resize: vertical; line-height: 1.6; }
   .title-block { grid-template-columns: minmax(0, 1fr); }
   .title-cells { border-left: 0; border-top: 1px solid var(--grey); grid-auto-flow: row; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
   .ontology-editor { grid-template-columns: minmax(0, 1fr); }
+  .chat { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(130px, 1fr) minmax(54px, auto) auto; grid-template-areas: "log" "detail" "composer"; }
+  .detail-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 8px 12px; border-bottom: 0; }
+  .detail-toggle { display: inline-flex; grid-column: 3; grid-row: 1; }
+  .detail-question { margin: 0; grid-column: 2; grid-row: 1; -webkit-line-clamp: 1; }
+  .answer-detail[data-open="true"] .detail-body { max-height: 38vh; border-top: 1px solid var(--rule); }
+  .answer-detail[data-open="false"] .detail-body { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 

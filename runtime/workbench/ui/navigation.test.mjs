@@ -8,6 +8,7 @@ let replies;
 const requests = [];
 installDocument({ querySelector: selector => roots[selector] });
 const browser = {
+  sessionStorage: null,
   window: { addEventListener() {}, scrollTo() {} },
   location: { origin: 'http://localhost', pathname: '/', search: '', hash: '', href: 'http://localhost/' },
   history: { replaceState: (_, __, url) => go(url), pushState: (_, __, url) => go(url) },
@@ -122,11 +123,11 @@ test('the ask tab answers within its Context and shows SQL, execution, SOP secti
   }
   assert.deepEqual(requests.filter(([, path]) => path === '/v1/ask').map(([, , body]) => body),
     [{ question: '本月 GMV 是多少？', contextId: 'ecommerce' }, { question: '上个月呢？', contextId: 'ecommerce', conversationId: 'c' }]);
-  const answer = main.all('article')[0];
+  assert.equal(main.all('article').length, 2);
+  const answer = { textContent: main.all('article')[1].textContent + main.all('aside')[0].textContent };
   for (const text of [reply.answer, reply.sql, reply.queryExecutionId, 'GMV 口径 · 2 · 统计范围', 'abcdef012345']) {
     assert.ok(answer.textContent.includes(text), text);
   }
-  assert.ok(answer.all('details').every(node => node.open));
 });
 
 test('archiving goes through the app, reloads the session and returns to the list', async () => {
@@ -168,7 +169,8 @@ test('editors choose the draft on the ask tab, and the answer names the revision
   target.value = 'draft';
   target.fire('change');
   assert.deepEqual(await ask('二'), { question: '二', contextId: 'ecommerce', target: 'draft' });
-  assert.match(main.all('article')[0].textContent, /草稿修订 abcdef012345.*mart\.salary/);
+  assert.match(main.all('article')[0].textContent, /草稿修订 abcdef012345/);
+  assert.match(main.all('aside')[0].textContent, /未参与回答：mart\.salary/);
   const plain = await start('ask-planner', '/contexts/ecommerce/ask', respond(planner));
   assert.equal(plain.main.all('select').length, 0);
 });

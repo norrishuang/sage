@@ -134,8 +134,10 @@ const errors = {
 
 export const knownProblem = code => Object.hasOwn(errors, code);
 
+export const problemText = code => knownProblem(code) ? errors[code] : ['服务暂时不可用', '请稍后重试。'];
+
 export function problem(error, retry) {
-  const [title, message] = errors[error.code] ?? ['服务暂时不可用', '请稍后重试。'];
+  const [title, message] = problemText(error.code);
   const action = retry && el('button', { class: 'secondary', type: 'button', onclick: retry }, '重试');
   return el('div', { role: 'alert', class: 'problem' }, el('strong', {}, title), el('p', {}, message),
     action, error.requestId && el('small', {}, '请求 ID ' + error.requestId));
