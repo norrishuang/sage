@@ -21,6 +21,7 @@ ADD --chmod=0555 --checksum=sha256:b51530a81e6266d8c0e35ffacc35bae9779c1305a9139
 COPY runtime/workbench/package.json runtime/workbench/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY runtime/workbench/ ./
+COPY docs/guide/ ./help/
 COPY deploy/workbench-image/sma.toml deploy/workbench-image/launch.py /opt/t5/
 COPY extensions/vocbench/t5-bootstrap.mjs ./extensions/vocbench/
 COPY fixtures/demo/replenishment/semantic-model.json ./demo/

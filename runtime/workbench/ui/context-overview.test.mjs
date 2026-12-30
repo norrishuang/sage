@@ -66,7 +66,7 @@ test('every combination of draft, pending and effective revision has a clear sta
     const panel = page.all('section').find(node => node.textContent.startsWith('修订状态'));
     assert.match(panel.textContent, expected);
     if (hint) assert.match(panel.textContent, hint);
-    assert.deepEqual(panel.all('a').map(node => node.attributes.href), href ? [href] : []);
+    assert.deepEqual(panel.all('a').filter(node => node.attributes.class !== 'help-link').map(node => node.attributes.href), href ? [href] : []);
   }
   const failing = await open({ semantic: { error: { code: 'TOOL_UNAVAILABLE' } }, documents: Object.assign(new Error('x'), { code: 'NOT_IMPLEMENTED' }) });
   assert.match(failing.page.textContent, /暂时无法读取业务数据/);

@@ -4,6 +4,7 @@
 import { contextPath } from './routes.mjs';
 import { el, link } from './views.mjs';
 import { hash, muted } from './parts.mjs';
+import { helpLink } from './help-links.mjs';
 
 const svgNs = 'http://www.w3.org/2000/svg';
 const svg = (tag, attributes = {}, ...children) => {
@@ -134,7 +135,7 @@ export function coverageMap(id, { model, coverage, revision, label }) {
   svg('rect', { class: 'sheet-paper', width: plan.width, height: plan.height }),
   plan.links.map(linkNode), plan.regions.map(regionNode)) : null;
   return el('section', { class: 'sheet', 'data-sheet': revision },
-    el('div', { class: 'sheet-head' }, el('h2', {}, '覆盖图'), el('span', { class: 'muted' }, label + ' ', hash(revision), ' · ', summary),
+    el('div', { class: 'sheet-head' }, el('h2', {}, '覆盖图', helpLink(['contexts', '覆盖图'], '覆盖图')), el('span', { class: 'muted' }, label + ' ', hash(revision), ' · ', summary),
       el('span', { class: 'sheet-legend', 'aria-hidden': 'true' }, el('i', { class: 'legend-modelled' }), '已建模',
         el('i', { class: 'legend-open' }), '尚无概念', el('i', { class: 'legend-gap' }), '需要处理')),
     map ? el('div', { class: 'sheet-map' }, map) : muted('此修订还没有数据表。扫描数据源后，这里会画出每张表和它们之间的关系。'),

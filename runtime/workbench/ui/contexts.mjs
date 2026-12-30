@@ -1,3 +1,4 @@
+import { helpPath, tabSections } from './help-links.mjs';
 // The Context list, and the detail page with its tabs. Tab contents with their own backend live in their own modules.
 import { allowedDomains, contextPath, contextTabs, pagePath, tabAllowed } from './routes.mjs';
 import { el, facts, heading, link, panel, plantName, rememberPlants, roleNames, state, timestamp } from './views.mjs';
@@ -181,6 +182,12 @@ function settingsTab(catalog, record, admin) {
 }
 
 function tabBar(id, tab, member, capabilities) {
+  const [page, section] = tabSections[tab];
+  const guide = el('a', { class: 'tab-help', href: helpPath(page, section), target: '_blank', rel: 'noopener' }, '本页使用说明');
+  return el('div', { class: 'context-tabbar' }, tabNav(id, tab, member, capabilities), guide);
+}
+
+function tabNav(id, tab, member, capabilities) {
   return el('nav', { class: 'context-tabs', 'aria-label': 'Context 内容' }, Object.entries(contextTabs)
     .filter(([key]) => tabAllowed(key, member, capabilities)).map(([key, { label }]) => {
       const item = link(contextPath(id, key), label);
