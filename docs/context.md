@@ -85,7 +85,7 @@ SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 S
 
 配置模型且 `search_context` 返回了指标时，AgentCore 先请 Workbench 模型中转（`/internal/model/semantic-bind`）把问题绑定为一次 `query_metric` 请求：`{ metrics, groupBy, filters, timeRange }`，问题不能完全由指标回答时模型返回 `{ "none": true }`。Workbench 校验绑定中的每个指标与维度都存在于模型且被所有指标允许，字符串过滤值须为该列的样例值，权限列取值须在调用者（及所选范围）允许的取值中，并且请求能够编译；不满足时返回空绑定并在审计中记录原因（`none`、`no_metric`、`metric`、`dimension`、`value`、`shape` 或 `METRIC_*`）。绑定通过后 AgentCore 调用 `query_metric`，范围收窄到所选的维度取值。绑定为空、部分匹配、编译或执行返回 `METRIC_*` / `SQL_*` 错误、结果超出所选范围时，回到模型生成 SQL；访问错误与 `RATE_LIMITED` 直接结束本轮。一轮的查询次数（指标查询计为一次）仍最多三次，时间上限不变。
 
-响应的 `context.sqlProvider` 为 `metric`（确定性指标）、`deepseek`（模型生成 SQL）或 `verified-query`（已审核查询）。指标回答的 `evidence.metricQuery` 为执行的绑定，`evidence.metrics` 为所查指标，`sql` 为编译出的语句。审计记录 `agent.sqlProvider`，回退时 `agent.metricFallback` 记录原因（`NO_BINDING`、`BINDING_REJECTED`、`BIND_UNAVAILABLE`、`METRIC_*` 或 `SQL_*`）。Playground 显示“确定性指标”或“模型生成 SQL”，并在“查看依据”中列出指标 ID，在“查看编译 SQL”中显示语句。
+响应的 `context.sqlProvider` 为 `metric`（确定性指标）、`deepseek`（模型生成 SQL）或 `verified-query`（已审核查询）。指标回答的 `evidence.metricQuery` 为执行的绑定，`evidence.metrics` 为所查指标，`sql` 为编译出的语句。审计记录 `agent.sqlProvider`，回退时 `agent.metricFallback` 记录原因（`NO_BINDING`、`BINDING_REJECTED`、`BIND_UNAVAILABLE`、`METRIC_*` 或 `SQL_*`）。Playground 显示“确定性指标”或“模型生成 SQL”，并在右侧“回答详情”的“编译 SQL”中显示指标 ID 与语句。
 
 配置模型后，SQL 由模型生成。未配置模型或问答请求传入 `"useModel": false` 时，AgentCore 选用与问题最匹配的已验证查询，同样经 `execute_sql` 执行。回答默认由结果行确定性生成；部署配置 `semantic.answerWithModel` 为 `true` 时，才把结果行（最多 100 行）发送给模型组织回答。发送给模型的内容为问题、表结构与描述、指标口径、SOP 摘要和非敏感列的样例值，用户 access token 不会发送给模型。启用前按组织的数据出境规则核对。
 

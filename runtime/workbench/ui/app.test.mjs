@@ -40,6 +40,7 @@ const replies = [];
 const requests = [];
 const domains = [{ id: 'replenishment', name: '补货', plants: ['EAST'], roles: ['planner'], grants: [{ role: 'planner', plants: ['EAST'] }], exampleQuestions: [] }];
 const browser = {
+  sessionStorage: null,
   document: { createElement: tag => new Element(tag), createElementNS: (namespaceURI, tag) => Object.assign(new Element(tag), { namespaceURI }),
     createTextNode: value => new Text(value), querySelector: selector => roots[selector], addEventListener() {} },
   window: { addEventListener() {}, scrollTo() {} },
@@ -66,7 +67,8 @@ async function ask(question, reply) {
   main.all('textarea')[0].value = question;
   main.all('form')[0].listeners.submit({ preventDefault() {} });
   await until(() => main.textContent.includes('请求 ID r-' + question));
-  return main.all('article')[0];
+  // The answer in the conversation is the last one; its table, SQL and basis are in the detail panel.
+  return { card: main.all('article').at(-1), detail: main.all('aside')[0] };
 }
 
 const revision = 'abcdef012345' + '6'.repeat(52);
@@ -82,30 +84,30 @@ const semantic = {
 
 test('the Playground renders semantic results as text', async () => {
   await import('./app.mjs');
-  const article = await ask('one', semantic);
-  const text = article.textContent;
+  const { card, detail } = await ask('one', semantic);
+  const text = card.textContent + detail.textContent;
   for (const expected of ['第一行\n第二行', 'DeepSeek · deepseek-test', '仅显示前 2 行', semantic.sql, semantic.queryExecutionId,
     'abcdef012345', '加急补货 SOP · 3.1 · 判定短缺', '条款说明', 'demo.stock', '库存（件）']) assert.ok(text.includes(expected), expected);
   assert.doesNotMatch(text, new RegExp(revision));
-  assert.deepEqual(article.all('td').map(cell => cell.textContent), ['<img src=x onerror=alert(1)>', '0', '—', '3']);
-  assert.deepEqual([article.all('img'), article.all('i'), article.all('b')], [[], [], []]);
-  assert.equal(article.all('details')[0].all('pre')[0].textContent, semantic.sql);
+  assert.deepEqual(detail.all('td').map(cell => cell.textContent), ['<img src=x onerror=alert(1)>', '0', '—', '3']);
+  assert.deepEqual(['img', 'i', 'b'].flatMap(tag => main.all(tag)), []);
+  assert.equal(detail.all('pre')[0].textContent, semantic.sql);
 
   const failed = await ask('two', { ...semantic, status: 'failed', answer: '未能生成查询', sql: null, queryExecutionId: null, columns: [], rows: [],
     truncated: false, model: null, evidence: { tables: [], sections: [], metrics: [], verifiedQuery: { id: 'v', question: '示例' } },
     context: { ...semantic.context, sqlProvider: 'verified-query' } });
-  assert.match(failed.textContent, /未能完成查询/);
-  assert.match(failed.textContent, /已审核查询 · Athena/);
-  assert.equal(failed.all('table').length + failed.all('pre').length, 0);
+  assert.match(failed.card.textContent, /未能完成查询/);
+  assert.match(failed.detail.textContent, /已审核查询 · Athena/);
+  assert.equal(failed.detail.all('table').length + failed.detail.all('pre').length, 0);
 
   const metric = await ask('metric', { ...semantic, sql: 'SELECT compiled', evidence: { ...semantic.evidence,
     metricQuery: { metrics: ['shortageUnits', 'shortComponentCount'], groupBy: [{ dimension: 'plant_id' }] } },
     context: { ...semantic.context, sqlProvider: 'metric', attempts: 1 } });
-  for (const expected of ['确定性指标 · Athena', '查看编译 SQL', 'SELECT compiled', 'shortageUnits、shortComponentCount']) {
-    assert.ok(metric.textContent.includes(expected), expected);
+  for (const expected of ['确定性指标 · Athena', '编译 SQL', 'SELECT compiled', 'shortageUnits、shortComponentCount']) {
+    assert.ok(metric.detail.textContent.includes(expected), expected);
   }
-  assert.doesNotMatch(metric.textContent, /模型生成 SQL/);
-  assert.match(article.textContent, /模型生成 SQL · DeepSeek/);
+  assert.doesNotMatch(metric.card.textContent + metric.detail.textContent, /模型生成 SQL/);
+  assert.match(card.textContent, /模型生成 SQL · DeepSeek/);
 
   assert.equal(requests.filter(([path]) => path === '/v1/ask').length, 3);
   assert.equal(roots['#navigation'].textContent, 'ContextPlayground系统设置');

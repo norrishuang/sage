@@ -61,9 +61,11 @@ export function hold(buttons, pressed, text = '处理中…') {
 }
 
 // A code block with a copy button. hook names the button for tests and styles.
-export function copyBlock(text, hook) {
+// label: the block scrolls sideways instead of wrapping, so it is a named region the keyboard can reach.
+export function copyBlock(text, hook, label) {
   const copied = el('span', { role: 'status', class: 'query-status' });
-  return el('div', { class: 'admin-instructions' }, el('pre', { class: 'ontology-code' }, el('code', {}, text)),
+  return el('div', { class: 'admin-instructions' }, el('pre', { class: 'ontology-code',
+    ...(label && { role: 'region', 'aria-label': label, tabindex: 0 }) }, el('code', {}, text)),
     el('div', { class: 'semantic-actions' }, button('复制', async () => {
       try {
         await navigator.clipboard.writeText(text);

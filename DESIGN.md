@@ -267,7 +267,7 @@ Rank comes from weight more than size: the ramp is narrow (12 to 24px, plus a 32
 
 Desktop first with a 1024px minimum width. The shell is a sticky 48px top bar over a two-column grid: a 232px frost rail (sticky, own scroll) and a fluid main column padded 20px 28px 56px. The rail is drawn by a background gradient with a 1px rule at its edge, so it reaches the bottom of the page.
 
-The Context detail page stacks title block, tabs, flow strip, then a `minmax(0, 1fr) 344px` sheet layout with 16px gap; the 344px side column is sticky at 64px and holds the gate and revision status. Below 1180px the side column moves above the main column and the title-block cells wrap into rows. The Playground centres at 880px.
+The Context detail page stacks title block, tabs, flow strip, then a `minmax(0, 1fr) 344px` sheet layout with 16px gap; the 344px side column is sticky at 64px and holds the gate and revision status. Below 1180px the side column moves above the main column and the title-block cells wrap into rows. The Playground fills the window without page scroll: the conversation above a fixed composer, and a 40% (min 380px) answer-detail panel at the right. Below 1180px the panel becomes a collapsible area between the conversation and the composer.
 
 Spacing steps observed: 4, 8, 12, 16, 20, 28px; panels pad 16px 18px, stacked panels separate by 12px, page heads sit 20px above content. Fact grids use `auto-fit, minmax(180px, 1fr)` with 18px column gaps.
 
@@ -310,6 +310,9 @@ Tables as surveyed regions on a 32px frost coordinate grid. Modelled regions fil
 
 ### Gate Checklist
 A ruled list in the side column. Each row: a 10px mark (solid rust for blocking, ochre ring for warning), the check name at 600 with its id in mono, the result (rust 600 when blocking), and a link to where it is fixed. Actions sit right-aligned below.
+
+### Conversation
+Turns run top to bottom: the question at 650 weight, then its answer card (badges, a 20px conclusion line, body text, scope). The card is the control: Tab reaches it, Enter selects it. The selected card takes a lemon wash with an Ink border; the panel then shows its table, SQL, SOP sections and basis as ruled sections. A failed turn tints its card rust and keeps the code in mono.
 
 ### Buttons
 Ink primary, outlined secondary. 34px min height, 6px 14px, 4px corners, 14px/600, 0.15s ease-out colour transition. Primary: Drafting Ink fill, white text, Night Ink hover. Secondary: paper with grey border and ink-blue text, frost hover. Disabled: 55% opacity. Busy: progress cursor. Compact secondary inside tables: 28px, 2px 9px, 13px.
