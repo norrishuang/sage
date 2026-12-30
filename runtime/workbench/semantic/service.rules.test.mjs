@@ -122,9 +122,50 @@ test('rule inference runs in the background on the draft and becomes the next dr
   const [late] = (await call('semantic.state')).ruleInferences;
   assert.deepEqual([late.status, late.adopted, store.state().version, store.state().draft.via], ['succeeded', undefined, 3, 'edit']);
   assert.ok(late.revision);
-  // Adopting it is remembered, also after later edits of the draft.
-  await call('semantic.adopt', { operationId: 'adopt', expectedVersion: 3, revision: late.revision });
+});
+
+test('adopting a late inference merges its rules into the current draft and keeps what people did', async () => {
+  const rule = (id, columns, extra) => ({ ...proposal, id, columns, kind: 'not_null', ...extra });
+  const kept = rule('kept', ['supplier_id']);
+  const removed = rule('removed', ['unit_price_cny']);
+  const fresh = rule('fresh', ['quote_version']);
+  const { semantic, call, settle } = fixture({ induceRules: async ({ model }) => ({
+    model: { ...model, rules: [{ ...kept, label: '模型改名' }, { ...removed, label: '模型改名' }, fresh] },
+    report: { model: 'fake', accepted: 3, rules: [], dropped: [], repaired: false } }) });
+  await call('semantic.draft', { operationId: 'edit', expectedVersion: 0, model: { ...demo(), rules: [kept, removed] } });
+  await call('semantic.inferRules', { operationId: 'infer', expectedVersion: 1 });
+  await call('semantic.ontology.ops', { operationId: 'ops', expectedVersion: 1,
+    ops: [{ op: 'setRuleStatus', id: 'kept', status: 'active' }, { op: 'deleteRule', id: 'removed' }] });
+  await settle();
+  const [job] = (await call('semantic.state')).ruleInferences;
+  assert.equal(job.adopted, undefined);
+  const adopt = { operationId: 'adopt', expectedVersion: 2, inference: job.id };
+  await assert.rejects(call('semantic.adopt', { ...adopt, expectedVersion: 1 }), { code: 'REVISION_CONFLICT' });
+  await assert.rejects(call('semantic.adopt', { ...adopt, inference: 'other' }), { code: 'NOT_FOUND' });
+  await assert.rejects(call('semantic.adopt', { ...adopt, revision: job.revision }), { code: 'BAD_REQUEST' });
+  const result = await call('semantic.adopt', adopt);
+  assert.deepEqual([result.version, result.draft.via, result.inference.merged, result.inference.skipped],
+    [3, 'rules', 1, [{ id: 'kept', reason: 'confirmed' }, { id: 'removed', reason: 'deleted' }]]);
+  assert.deepEqual((await semantic.getModel('replenishment', result.draft.revision)).rules, [{ ...kept, status: 'active', origin: 'human' }, fresh]);
+  assert.deepEqual(await call('semantic.adopt', adopt), result);
+  await assert.rejects(call('semantic.adopt', { ...adopt, operationId: 'again', expectedVersion: 3 }), { code: 'WORKFLOW_CONFLICT' });
   assert.equal((await call('semantic.state')).ruleInferences[0].adopted, true);
+});
+
+test('adopting an inference with nothing left to add leaves the draft and its review alone', async () => {
+  const { call, settle } = fixture();
+  await call('semantic.draft', { operationId: 'edit', expectedVersion: 0, model: demo() });
+  await call('semantic.inferRules', { operationId: 'infer', expectedVersion: 1 });
+  const { origin: _, ...own } = { ...proposal, id: 'ownRule' };
+  await call('semantic.ontology.ops', { operationId: 'ops', expectedVersion: 1, ops: [{ op: 'addRule', rule: own }] });
+  await call('semantic.submit', { operationId: 'submit', expectedVersion: 2 });
+  await settle();
+  const before = await call('semantic.state');
+  const result = await call('semantic.adopt', { operationId: 'adopt', expectedVersion: before.version, inference: before.ruleInferences[0].id });
+  const after = await call('semantic.state');
+  assert.deepEqual([result.inference.merged, result.inference.skipped], [0, [{ id: proposal.id, reason: 'repeated' }]]);
+  assert.deepEqual([after.version, after.draft, after.review], [before.version, before.draft, before.review]);
+  assert.ok(after.review);
 });
 
 test('rule inference records failures and leaves the draft alone when nothing is new', async () => {

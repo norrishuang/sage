@@ -39,7 +39,7 @@ const runSummary = (id, revision, counts) => ({ id, revision, trigger: 'manual',
 
 // The draft behind the routes that write it: the real rule operations on the version the page names, else a conflict.
 // gate(call) may refuse a write first. The state of the tab stays readable, with the changes the server made itself.
-function draftServer(shown = model(), gate = () => null, { stored = {}, state = {} } = {}) {
+function draftServer(shown = model(), gate = () => null, { state = {} } = {}) {
   const server = { version: 3, model: shown, draft: { revision: revisions.draft, version: 3 }, inferences: null };
   const save = (next, revision, via = 'ops') => {
     server.version += 1;
@@ -50,7 +50,11 @@ function draftServer(shown = model(), gate = () => null, { stored = {}, state = 
   const writes = {
     'semantic/ontology/ops': body => ({ ...save(applyOperations(server.model, body.ops).model), change: {} }),
     'semantic/draft': body => save(body.model),
-    'semantic/draft/adopt': body => save(stored[body.revision], body.revision, 'adopt'),
+    'semantic/draft/adopt': body => {
+      const job = { ...state.ruleInferences.find(item => item.id === body.inference), adopted: true, merged: 1, skipped: [{ id: 'priceRange', reason: 'deleted' }] };
+      server.inferences = [job];
+      return { ...save({ ...server.model, rules: [...server.model.rules, inferred] }, undefined, 'rules'), inference: job };
+    },
     'semantic/evaluations/generate': ({ verifiedQuery }) => {
       const evaluation = { id: 'generated' + server.version, question: '生成的问题', expected: { kind: 'value', value: 7 }, required: false,
         status: 'pending', verifiedQuery, origin: 'human' };
@@ -62,8 +66,6 @@ function draftServer(shown = model(), gate = () => null, { stored = {}, state = 
       return [200, { ...data, ...state, version: server.version, draft: server.draft, ...(server.inferences ? { ruleInferences: server.inferences } : {}) }];
     }
     if (call.path === 'semantic/revisions/' + server.draft.revision) return [200, { model: server.model }];
-    const known = stored[call.path.replace('semantic/revisions/', '')];
-    if (known) return gate(call) ?? [200, { model: known }];
     const refused = call.method !== 'GET' && gate(call);
     if (refused) return refused;
     const write = writes[call.path];
@@ -534,31 +536,34 @@ test('an edit made just as an inference wrote its rules follows the new draft in
   assert.equal(alerts(page).length, 0);
 });
 
-test('adopting an inference replaces the draft in every section, and failed inferences show their code', async t => {
-  const adopted = { ...model(), rules: [...model().rules.slice(0, 2), inferred], evaluations: [pendingQuestion('first')] };
-  const evaluations = [{ ...pendingQuestion('first'), status: 'active' }];
+test('adopting an inference merges its rules into the edited draft, and failed inferences show their code', async t => {
+  const evaluations = [pendingQuestion('first')];
   const versions = [];
-  const { page, writes, events } = await open(t, { evaluations, state: { ruleInferences: [finished] },
-    respond: draftServer({ ...model(), evaluations }, undefined, { stored: { [finished.revision]: adopted } }),
-    tab: { onDraft: data => versions.push(data.version) } });
+  const state = { ruleInferences: [finished] };
+  const respond = draftServer({ ...model(), evaluations }, undefined, { state });
+  const { page, writes, events } = await open(t, { evaluations, state,
+    tab: { onDraft: data => versions.push(data.version) }, respond });
   const unchanged = expand(page);
-  assert.match(page.textContent, /采用后将替换当前草稿/);
+  assert.match(page.textContent, /合入当前草稿，已有修改都会保留/);
+  click(action(at(page, 'data-rule', 'qualificationDates'), 'enable-rule')[0]);
   const adopt = action(page, 'adopt-inference')[0];
   click(adopt);
   assert.deepEqual([adopt.disabled, adopt.attributes['aria-busy']], [true, 'true']);
-  await until(() => /已采用，规则列表已更新，保存在草稿中。/.test(page.textContent));
-  assert.deepEqual([writes()[0].body.revision, writes()[0].body.expectedVersion], [finished.revision, 3]);
-  assert.match(page.textContent, /已完成 · 已采用/);
+  await until(() => /已采用，1 条待定规则已合入规则列表，保存在草稿中。/.test(page.textContent));
+  const { operationId, ...body } = writes()[1].body;
+  assert.ok(operationId);
+  assert.deepEqual(body, { inference: 'job-1', expectedVersion: 4 });
+  assert.match(page.textContent, /已完成 · 已采用.*采用时未合入的规则（1）priceRange 已被删除，不再加入/);
   assert.equal(action(page, 'adopt-inference').length, 0);
-  assert.deepEqual(have(page, 'data-rule').map(node => node.attributes['data-rule']), ['quoteKeyUnique', 'qualificationDates', 'quoteVersionKnown']);
-  assert.match(page.textContent, /草稿 bbbbbbbbbbbb。共 3 条规则，启用 1 条，待定 2 条/);
-  assert.match(at(page, 'data-evaluation', 'first').textContent, /待确认/);
+  // The rule enabled before keeps its status.
+  assert.match(at(page, 'data-rule', 'qualificationDates').textContent, /警告 启用 人工确认/);
+  assert.ok(at(page, 'data-rule', 'quoteVersionKnown'));
+  assert.match(page.textContent, /共 4 条规则，启用 2 条，待定 1 条/);
   unchanged();
   click(action(at(page, 'data-evaluation', 'first'), 'confirm-evaluation')[0]);
-  await until(() => writes().length === 2 && /已确认/.test(page.textContent));
-  assert.equal(writes()[1].body.expectedVersion, 4);
-  assert.match(page.textContent, /已完成 · 已采用/);
-  assert.deepEqual(versions, [4, 5]);
+  await until(() => writes().length === 3 && /已确认/.test(page.textContent));
+  assert.equal(writes()[2].body.expectedVersion, 5);
+  assert.deepEqual(versions, [4, 5, 6]);
   assert.deepEqual(events, []);
 
   const failed = await open(t, { state: { ruleInferences: [{ ...running, status: 'failed', errorCode: 'MODEL_TIMEOUT' }] } });
@@ -566,11 +571,29 @@ test('adopting an inference replaces the draft in every section, and failed infe
   assert.doesNotMatch(page.textContent + failed.page.textContent, /false/);
 });
 
+test('when the merged draft cannot be read, a retry replays the adoption', async t => {
+  const state = { ruleInferences: [finished] };
+  const respond = draftServer(undefined, undefined, { state });
+  let replies = 0;
+  let reply;
+  const { page, writes, events } = await open(t, { state, respond: (call, data) => {
+    if (call.path === 'semantic/draft/adopt') return reply ??= respond(call, data);
+    if (reply && call.path === 'semantic' && ++replies === 1) return [503, { error: { code: 'TOOL_UNAVAILABLE' } }];
+    return respond(call, data);
+  } });
+  click(action(page, 'adopt-inference')[0]);
+  await until(() => /错误码 TOOL_UNAVAILABLE/.test(page.textContent));
+  click(page.all('button').find(node => node.textContent === '重试'));
+  await until(() => at(page, 'data-rule', 'quoteVersionKnown') && /已采用，1 条/.test(page.textContent));
+  assert.deepEqual(writes()[0].body, writes()[1].body);
+  assert.deepEqual(events, []);
+});
+
 test('questions and inference show a failure with its code and a conflict with a reload, each where it happened', async t => {
   const evaluations = [pendingQuestion('first')];
   let reply;
   const { page, events } = await open(t, { evaluations, state: { ruleInferences: [finished] },
-    respond: draftServer({ ...model(), evaluations }, () => reply, { stored: { [finished.revision]: model() } }) });
+    respond: draftServer({ ...model(), evaluations }, () => reply) });
   const section = title => page.all(node => node.tag === 'section' && node.textContent.startsWith(title))[0];
   const unchanged = expand(page);
   const places = [['confirm-evaluation', () => at(page, 'data-evaluation', 'first')], ['generate-evaluation', () => section('标准问题')],

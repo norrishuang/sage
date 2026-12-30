@@ -16,6 +16,8 @@ const statuses = { active: ['启用', 'access-ready'], pending: ['待定', 'acce
 const outcomes = { passed: ['通过', 'access-ready'], violated: ['违规', 'access-blocked'], error: ['出错', 'access-warning'] };
 const triggers = { manual: '手动运行', submit: '提交审核时', approval: '批准前', rerun: '门禁重新运行', schedule: '定时检查' };
 const inferenceErrors = { MODEL_TIMEOUT: '模型响应超时', MODEL_UNAVAILABLE: '模型暂时不可用', RULE_INFERENCE_ABANDONED: '推断已中断' };
+const skipReasons = { confirmed: '已由人工确认或修改，保留人工版本', deleted: '已被删除，不再加入', repeated: '与已有规则重复',
+  limit: '规则数量已达上限', invalid: '与当前草稿的表、列或文档不符' };
 const ruleId = /^[a-z][A-Za-z0-9]{0,63}$/;
 const historyDepth = 5;
 const labelled = (map, key) => map[key] ? badge(...map[key]) : badge(key);
@@ -232,17 +234,12 @@ function inferencePanel(data, access, actions, draft, pollMs) {
   const starting = draftWriter(actions, draft, () => hold([start], start));
   const starter = el('div', { class: 'semantic-actions' }, el('label', {}, share, '向模型发送样例取值（机密和受限列除外）'), start);
   const adopt = button('采用此结果', () => {
-    let adopted;
     note.textContent = '';
-    // The model is read first, so the page can always show what a successful write made the draft.
-    return adopting.edit('semantic/draft/adopt', { revision: job.revision }, {
-      input: async () => { ({ model: adopted } = await actions.read('semantic/revisions/' + job.revision)); },
-      next: () => adopted,
-      onSuccess() {
-        job = { ...job, adopted: true };
-        draw();
-        note.textContent = '已采用，规则列表已更新，保存在草稿中。';
-      } });
+    return adopting.edit('semantic/draft/adopt', { inference: job.id }, { follow: true, onSuccess({ inference }) {
+      job = inference;
+      draw();
+      note.textContent = job.merged ? '已采用，' + job.merged + ' 条待定规则已合入规则列表，保存在草稿中。' : '已采用，没有需要合入的规则，草稿未变。';
+    } });
   }, 'adopt-inference');
   const adopting = draftWriter(actions, draft, () => hold([adopt], adopt));
 
@@ -260,8 +257,10 @@ function inferencePanel(data, access, actions, draft, pollMs) {
       job.status === 'failed' && el('p', { role: 'alert' }, (inferenceErrors[job.errorCode] ?? '推断未能完成') + ' ', code(job.errorCode)),
       job.droppedRules?.length > 0 && el('details', { class: 'expandable' }, el('summary', {}, '未通过校验而丢弃的规则（' + job.dropped + '）'),
         el('ul', { class: 'source-list' }, job.droppedRules.map(item => el('li', {}, code(item.id), ' ', item.reason)))),
+      job.skipped?.length > 0 && el('details', { class: 'expandable' }, el('summary', {}, '采用时未合入的规则（' + job.skipped.length + '）'),
+        el('ul', { class: 'source-list' }, job.skipped.map(item => el('li', {}, code(item.id), ' ', skipReasons[item.reason] ?? item.reason)))),
       job.status === 'succeeded' && job.revision && !adopted && access.edit && el('div', {},
-        muted('推断期间草稿已有其他修改，结果未自动成为草稿。采用后将替换当前草稿，推断开始后的修改不会保留。'), adopt, adopting.feedback)].filter(Boolean));
+        muted('推断期间草稿已有其他修改，结果未自动写入。采用后，新的待定规则会合入当前草稿，已有修改都会保留；你确认、修改或删除过的规则以你的为准。'), adopt, adopting.feedback)].filter(Boolean));
   }
 
   function watch() {
