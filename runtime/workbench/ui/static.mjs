@@ -6,19 +6,15 @@ function asset(name, type) {
   return { type, body: readFileSync(new URL(name, import.meta.url)) };
 }
 
-// Browser routes from before the Context pages. They have no redirect: the shell says the page does not exist.
-const retired = /^\/(?:semantic|admin|sources|ontologies|metrics|validation|releases)(?:\/|$)/;
+// Retired browser routes: those from before the Context pages, and the removed /advanced pipeline pages.
+// They have no redirect: the shell says the page does not exist.
+const retired = /^\/(?:semantic|admin|sources|ontologies|metrics|validation|releases|advanced)(?:\/|$)/;
 const shell = asset('index.html', 'text/html; charset=utf-8');
 const assets = new Map([
   ['/sage-ui/style.css', asset('style.css', 'text/css; charset=utf-8')],
   ['/sage-ui/app.mjs', asset('app.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/views.mjs', asset('views.mjs', 'text/javascript; charset=utf-8')],
-  ['/sage-ui/sources.mjs', asset('sources.mjs', 'text/javascript; charset=utf-8')],
-  ['/sage-ui/ontologies.mjs', asset('ontologies.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/semantic.mjs', asset('semantic.mjs', 'text/javascript; charset=utf-8')],
-  ['/sage-ui/validation.mjs', asset('validation.mjs', 'text/javascript; charset=utf-8')],
-  ['/sage-ui/metrics.mjs', asset('metrics.mjs', 'text/javascript; charset=utf-8')],
-  ['/sage-ui/releases.mjs', asset('releases.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/contexts.mjs', asset('contexts.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-sources.mjs', asset('context-sources.mjs', 'text/javascript; charset=utf-8')],
   ['/sage-ui/context-access.mjs', asset('context-access.mjs', 'text/javascript; charset=utf-8')],

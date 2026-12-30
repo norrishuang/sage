@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SageError } from '../errors.mjs';
-import { createLease, createMetricPublisher, createQualitySchedule, readScheduleTime } from './quality-schedule.mjs';
+import { createLease, createMetricPublisher, createQualitySchedule, readScheduleTime, scheduledContexts } from './quality-schedule.mjs';
 
 // Objects with S3 conditional write semantics: no etag creates only a missing object, an etag replaces only that version.
 function bucket() {
@@ -139,4 +139,10 @@ test('the timer runs ticks until it stops', async () => {
   assert.equal(pending.length, 1, 'the next tick is armed');
   await schedule.stop();
   assert.equal(pending.length, 0);
+});
+
+test('the daily check covers configured and managed Contexts by id', () => {
+  const managed = new Map([['ecommerce', { id: 'ecommerce', name: '电商' }], ['replenishment', { id: 'replenishment' }]]);
+  assert.deepEqual(scheduledContexts(['replenishment'], managed), ['replenishment', 'ecommerce']);
+  assert.deepEqual(scheduledContexts([], new Map()), []);
 });

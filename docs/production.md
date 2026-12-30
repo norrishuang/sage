@@ -2,18 +2,15 @@
 
 一个 CDK App 在 AWS 中国区宁夏部署 SAGE。各组件、数据流和安全边界见[架构](architecture.md)。部署完成后，SAGE 以 MCP Server 为数据 Agent 提供业务上下文与受控 SQL，Playground 经 AgentCore 用同一组工具问答。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。部署自带一套补货演示数据与已批准的演示语义模型，安装后即可体验；接入客户自有 Glue Catalog 见[接入自有 Glue Catalog](#接入自有-glue-catalog)。
 
-## 部署模式
+## 部署拓扑
 
-| 模式 | 栈 | 适用 |
-| --- | --- | --- |
-| `lightweight`（新安装推荐） | `Data`、`Runtime`、`Rdf4j`、`Workbench` | 扫描 Glue 生成语义模型，在工作台审核发布，经 MCP 与 Playground 提供上下文与受控 SQL，按访问组由 Lake Formation 强制数据权限。 |
-| `advanced` | 另含 `Sources`、`VocBench*`、`Quality`、`Supply`、`Metrics`、`Release` | 需要 VocBench 本体编辑审批、RDF4J SHACL 质量校验、Ontop SPARQL 与 Cube 指标对账的治理流程。 |
+每个命名空间部署四个栈：`Data`（演示数据与 Athena 工作组）、`Runtime`（VPC、ECS 集群、AgentCore 中的 SAGE Agent、SSM 会话连接器）、`Rdf4j`（已批准语义修订的 RDF 图存储）和 `Workbench`（工作台服务、私有 ALB、状态桶、会话表与告警）。扫描 Glue 生成语义模型、在工作台审核发布、经 MCP 与 Playground 提供上下文与受控 SQL、按访问组由 Lake Formation 强制数据权限，都在这四个栈中完成。示例配置见 [production.example.json](../config/production.example.json)。
 
-Context 的扫描、审核发布、确定性指标、质量门禁、本体编辑和 MCP 都在轻量模式中，不依赖高级模式的组件。配置不写 `mode` 时按 `advanced` 处理，以保持已有环境的拓扑。不要通过修改 `mode` 把已有的 `advanced` 环境改为 `lightweight`：工作台会切换到新的空状态桶和角色，原有栈会留下。需要轻量模式时新建命名空间。示例配置：[轻量模式](../config/production.example.json)、[高级模式](../config/production.advanced.example.json)。
+早期版本另有 `advanced` 模式（VocBench、SHACL 质量校验、Ontop 与 Cube 的补货发布清单流水线），现已移除。配置可以省略 `mode`，或写 `"mode": "lightweight"`；写 `"mode": "advanced"` 或仍含 `vocbenchBaseIri`、`inventorySnapshots`、`qualificationSnapshots` 等高级模式配置项时，校验会失败并提示该模式已移除。仍运行高级模式栈的旧环境需要新建命名空间，或先迁移到四栈拓扑并删除多出的栈。
 
 ## 部署前准备
 
-- 使用目标 AWS 中国区账号的 AWS CLI v2 profile。账号管理员需预先完成宁夏 CDK Bootstrap，并按组织策略授权 CDK 部署角色、CloudFormation 执行角色及 Lake Formation 管理操作。部署者还需要启动初始化任务的 `ecs:RunTask`、目标任务角色的 `iam:PassRole` 和状态查询权限。 [CDK Bootstrap](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
+- 使用目标 AWS 中国区账号的 AWS CLI v2 profile。账号管理员需预先完成宁夏 CDK Bootstrap，并按组织策略授权 CDK 部署角色、CloudFormation 执行角色及 Lake Formation 管理操作。[CDK Bootstrap](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
 - 本地需要 Node.js 22+、npm、`jq`、Bash 和 Docker BuildKit。构建机应能构建 Linux AMD64 和 ARM64 镜像，并可访问各 Dockerfile 使用的镜像及制品源。镜像由 CDK 发布至目标账号的 Bootstrap ECR。
 - 由网络团队分配独立 VPC CIDR，建立企业入口到工作台私有 ALB 的路由和 DNS。准备一张与工作台内网域名匹配、位于同账号和宁夏的 ACM 证书。ALB 的 443 入站面向配置中的入口 CIDR、运维 SSM 连接器和 AgentCore 安全组。工作台域名必须在企业网络及部署 VPC 内解析到该私有 ALB。
 - 浏览器使用已有企业登录代理。代理应通过 TLS 连接工作台并校验证书，用服务端会话始终覆盖客户端的 `Authorization`，向后端转发企业 IdP 签发的当前用户 access token。API 支持直接发送相同 audience 的 bearer。工作台自行验证 RS256、issuer、audience、有效期和 subject，任务需要能通过 HTTPS 访问 JWKS。转发浏览器写请求时，代理应执行同源校验并保留 ALB 的会话 Cookie。
@@ -36,11 +33,9 @@ npm run deploy -- .sage-local/production.json
 | `contextMcp` | `url` 为工作台域名下的 HTTPS `/mcp`，例如 `https://workbench.example.com/mcp`。已有环境升级时补齐该字段。私有 CA 可用 `caPem` 配置 AgentCore 到工作台的单独信任证书。 |
 | `deepSeek` | 可选。填写 `model` 和同账号、同区域的完整 `secretArn`。JSON 格式的凭据填写 `secretJsonKey`，已有纯文本 SecretString 可省略该字段。凭据若由客户管理 KMS 密钥加密，还需在密钥策略中授权 Workbench 任务角色对该凭据解密。 |
 | `athenaScanLimitBytes` | 单次 Athena 查询的扫描字节上限。根据真实快照规模和预算设置。 |
-| `mode` | `lightweight` 或 `advanced`，见上文。 |
-| `ontologyBaseIri` | 轻量模式必填。语义模型与 RDF 图的 HTTPS 基础 IRI。 |
-| `vocbenchBaseIri` | 仅高级模式。本环境 VocBench 项目的 HTTPS 基础 IRI，也用作语义模型的基础 IRI。 |
-| `oidc` | 企业 JWT 的固定 issuer、audience、HTTPS JWKS URL 与主体角色表。内部 CA 签发的 JWKS 服务可通过 `jwksCaPem` 指定信任证书，其作用范围仅为 JWKS 请求。高级模式下 VocBench 每个环境绑定一名编辑者和一名审核者，必须使用不同 subject。还应为数据负责人、质量负责人、发布者及问答和 BI 验收账号配置角色。 |
-| `inventorySnapshots`、`qualificationSnapshots` | 仅高级模式。已计划的业务快照 ID 和毫秒精度 UTC ISO 8601 时点。每组第一条为默认快照。发布库存与供应数据使用相同的库存快照 ID 和时点。 |
+| `mode` | 可选，只接受 `lightweight`，见上文。 |
+| `ontologyBaseIri` | 必填。语义模型与 RDF 图的 HTTPS 基础 IRI。 |
+| `oidc` | 企业 JWT 的固定 issuer、audience、HTTPS JWKS URL 与主体角色表。内部 CA 签发的 JWKS 服务可通过 `jwksCaPem` 指定信任证书，其作用范围仅为 JWKS 请求。审核需要另一名身份，编辑者与审核者应使用不同 subject。 |
 | `scopeValues`、`domains` | 可选。客户自有 Context 及其行级权限维度取值，例如区域 `NORTH`。`domains[].scopes` 只能引用 `scopeValues` 中的取值，`replenishment` 与 `EAST` 由演示数据保留。 |
 | `oidc.roles` 授权对象 | 角色名字符串授予演示域 `replenishment / EAST`。授予自有 Context 时写成 `{ "role": "editor", "domainId": "sales", "scopes": ["NORTH"] }`。 |
 | `demo` | `{ "enabled": true }` 为默认值：部署写入补货演示数据，工作台启动时把演示语义模型安装为首个已批准修订。设为 `false` 则不写入演示数据。 |
@@ -50,15 +45,7 @@ npm run deploy -- .sage-local/production.json
 | `accessGroups`、`oidc.groupsClaim` | 可选，推荐。把企业 IdP 组映射为 SAGE 访问组，例如 `{ "id": "east-planners", "idpGroups": ["sage-east-planners"], "grants": [{ "role": "planner", "domainId": "replenishment", "scopes": ["EAST"] }] }`。`groupsClaim` 为 JWT 中组列表的声明名，默认 `groups`。每个访问组部署一个数据角色和一个专属 Athena 工作组，见下文“按用户组的数据权限”。 |
 | `semantic` | 可选。`domains[]` 为每个 Context 列出要扫描的 Glue 数据库（`databases`）和行级权限列（`scopes`，例如 `{ "id": "region", "label": "区域", "column": "region_code" }`）。未在 Lake Formation 注册的表数据位置写入 `dataLocations`（S3 桶或前缀 ARN）。`model` 可指定兼容 OpenAI 接口的模型和 `baseUrl`，省略时沿用 `deepSeek`。`answerWithModel` 为 `true` 时允许 Playground 把查询结果行发送给模型组织回答，默认关闭。省略整个 `semantic` 时扫描演示数据库。 |
 
-`npm run deploy` 核对 AWS 调用账号，生成一次 cloud assembly，从同一产物执行 diff 与部署。终端会打印产物目录，保留对应源版本、配置和镜像摘要用于追踪和回退。也可用 `npm run diff -- .sage-local/production.json` 单独审查变更。所有业务栈使用 CloudFormation 删除保护，初始化参数和主体映射是部署配置，VocBench 密码在 ECS 任务内解析。
-
-高级模式首次安装后，在基础设施就绪时执行一次 VocBench 项目初始化，轻量模式无需此步骤。初始化同时检查服务就绪和任务退出码。已创建管理员或从备份恢复的项目用 `reconcile` 恢复初始化，常规代码更新运行部署命令即可。
-
-```bash
-npm run deploy:initialize -- .sage-local/production.json
-# 管理员已存在时
-npm run deploy:initialize -- .sage-local/production.json reconcile
-```
+`npm run deploy` 核对 AWS 调用账号，生成一次 cloud assembly，从同一产物执行 diff 与部署。终端会打印产物目录，保留对应源版本、配置和镜像摘要用于追踪和回退。也可用 `npm run diff -- .sage-local/production.json` 单独审查变更。所有业务栈使用 CloudFormation 删除保护，主体映射是部署配置，DeepSeek API Key 只在 Workbench 任务内运行时解析。
 
 在 `<namespace>-Workbench` 栈读取 `HttpsLoadBalancer` 输出，再把证书覆盖的私有域名指向该 ALB。企业代理的 TLS SNI 应使用该域名。提供给集成方的端点见同一栈的 `ContextMcpUrl` 输出。
 
@@ -69,24 +56,6 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 1. 在 Playground 提问，例如“华东工厂下周缺多少件？”“缺料组件有哪些合格供应商和报价？”。回答附带 SQL、Athena 执行 ID、语义模型修订和 SOP 条款。
 2. 用 MCP 客户端依次调用 `list_contexts`、`search_context` 与 `execute_sql`，见 [Context 与 MCP 指南](context.md)。
 3. 在工作台“语义模型”页查看演示模型的表、概念、关系、指标和已验证查询，或发起一次扫描体验从 Glue 生成草稿、审核与批准的流程。
-
-## 高级模式：补货示例的发布清单流程
-
-本节只适用于 `advanced` 模式中早期补货示例的发布清单流程，新安装的轻量模式请跳过。生产存储启动时为空。按 CloudFormation 的 `InputLocation` 输出，由数据接入角色向 S3 写入逐快照文件。输入使用无表头的 UTF-8 CSV，按列顺序写入，值中避免逗号和换行。已发布快照通过新增对象和快照 ID 更新，保留已发布的文件版本。表名和数据库可通过对应栈输出与 Glue 控制台确认。
-
-| 栈后缀 | 输入用途 | CSV 列顺序 |
-| --- | --- | --- |
-| `Metrics` | 发布和 BI 使用的库存 | `inventory_snapshot_id, snapshot_id, plant_id, component_id, snapshot_at_utc, stock_units, scheduled_receipt_units, demand_units` |
-| `Quality` | RDF4J 校验的供应资质 | `qualification_id, plant_id, snapshot_id, valid_from, valid_to` |
-| `Supply` | 成品、资质及报价 | `plant_id, snapshot_id, snapshot_at_utc, record_kind, record_id, component_id, product_id, product_name, supplier_id, supplier_name, valid_from, valid_to, quote_version, unit_price_cny` |
-| `Sources` | 独立数据源探测 | `inventory_snapshot_id, plant_id, component_id, snapshot_at_utc, available_units, net_demand_7d_units` |
-
-库存时间列使用 Athena `timestamp` 格式，例如 `2026-12-27 01:00:00`。供应表的时点是毫秒精度的 UTC ISO 字符串，记录类型为 `bom`、`qualification` 或 `quote`。日期用 `YYYY-MM-DD`。资质表用 `\N` 表示空值。现有发布引擎按工厂快照校验，库存明细和供应明细各限 250 条，资质校验限 100 条。上线前按真实快照规模核对这些限制。
-
-1. 数据负责人在工作台登记库存指标、资质和供应三张表，分别使用来源 ID `inventory-east`、`supplier-qualification-east` 和 `supply-east`。登记获批的加急补货 SOP，ID 为 `expedited-replenishment`，包含供货核验条款 4.2。
-2. 编辑者导入生产 OWL，配置 R2RML 与已登记的库存、资质来源，再送审。R2RML 使用应用的[补货与资质词汇](../extensions/rdf4j/qualification-shapes.ttl)。审核者批准后封存项目版本。质量负责人用已接入的资质快照运行 RDF4J 校验。
-3. 编辑者准备首个候选，核对 Ontop 与 Cube 对账结果。由独立审核者批准具体候选，再由发布者切换生效指针。正式问答与 BI 从该时点起共享同一份发布清单。
-4. 分别用企业授权身份检查 `GET /v1/me`、`POST /v1/ask` 与 `POST /v1/contexts/replenishment/metrics/query`。问答和 BI 应返回同一业务快照与生效版本，未授权身份应被拒绝。检查 Workbench 的两个 ALB 目标健康、AgentCore `WEB` 端点为 READY，并把工作台健康告警接入运维通知。
 
 ## 接入自有 Glue Catalog
 
@@ -140,7 +109,7 @@ Context 的修订批准后，Playground 问答经 AgentCore 调用同一组 MCP 
 
 ## 更新、备份与回退
 
-保持账号、命名空间和网络设置稳定，用相同配置执行 `npm run deploy`。审查变更集中的状态资源替换和 IAM 变更，更新后重复问答、BI、授权和目标健康检查。应用制品回退使用上一个经验证的 cloud assembly 或同一源版本重新部署。业务数据回退在工作台切回已批准的旧发布，并核对固定快照、证据和 SOP。保留旧镜像与制品，避免基础设施和业务指针回退后引用已清理的内容。
+保持账号、命名空间和网络设置稳定，用相同配置执行 `npm run deploy`。审查变更集中的状态资源替换和 IAM 变更，更新后重复问答、MCP、授权和目标健康检查。应用制品回退使用上一个经验证的 cloud assembly 或同一源版本重新部署。语义模型回退在工作台切回已批准的旧修订（同样需要审核），并核对指标、已验证查询和文档章节。保留旧镜像与制品，避免基础设施和业务指针回退后引用已清理的内容。
 
 需要从已归档的程序集恢复应用版本时，在同一目标账号执行以下命令。若变更涉及数据或资源结构，先确认旧版本可读取当前的持久状态。
 
@@ -149,9 +118,11 @@ npx cdk diff --app "$previous_assembly" --all
 npx cdk deploy --app "$previous_assembly" --all --require-approval broadening
 ```
 
-S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号的 AWS Backup 保留策略，按组织要求配置独立恢复点并定期验证恢复。Workbench 两个任务跨可用区运行，ALB 为浏览器保持会话关联。当前对话状态留在任务进程中，任务替换后客户端从新对话开始。VocBench 使用单写服务，服务替换时安排治理维护窗口。
+S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号的 AWS Backup 保留策略，按组织要求配置独立恢复点并定期验证恢复。Workbench 两个任务跨可用区运行，ALB 为浏览器保持会话关联。Playground 多轮会话保存在 DynamoDB 会话表中，任务替换不影响进行中的对话。
 
 ## 2026 年 12 月 27 日宁夏部署与验收
+
+> 本次验收使用当时的 `advanced` 部署模式（VocBench、SHACL、Ontop 与 Cube 发布清单流水线），该模式现已移除，记录仅作历史参考。
 
 在 `cn-northwest-1` 的 `sage-prodval` 命名空间验证了生产 CDK 入口。使用合成业务快照、私网 HTTPS JWKS、临时测试 OIDC 签发者和短期 ACM 证书。验收结束后保留该环境运行。测试证书有效至 2027 年 1 月 3 日。
 
@@ -173,6 +144,8 @@ S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号�
 
 ## 2026 年 12 月 27 日宁夏 DeepSeek 与 MCP 复验
 
+> 本次验收使用当时的 `advanced` 部署模式（VocBench、SHACL、Ontop 与 Cube 发布清单流水线），该模式现已移除，记录仅作历史参考。
+
 在 `sage-prodval` 使用原合成快照 `replenishment-east-2026-06-15t0100z` 和已生效发布复验。宁夏私网 MCP 端点为 `https://workbench.sage-prodval.sage.invalid/mcp`。
 
 | 检查项 | 实测结果 |
@@ -185,6 +158,8 @@ S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号�
 补货汇总的请求 ID 为 `33c80784-40c8-4c6b-a4d7-bf4dc0f34e06`，Athena 执行 ID 为 `46b6a320-1de6-4f5e-a99a-768a3feec046`。独立 MCP 客户端的库存和供应执行 ID 分别为 `68343e7a-9f06-44f5-94ec-c6ed13976834` 和 `cd637969-1daf-4c7e-b360-ef02e0467ff6`。ECR 摘要、测试日志和截图保存在执行机的 `.sage-local/ningxia-production-validation/`。
 
 ## 2026 年 12 月 29 日宁夏 Context 全流程验收
+
+> 当时 `sage-prodval` 仍运行已移除的 `advanced` 部署模式；本次验收只涉及 Context 流程，这部分在现行的单一拓扑中保留不变。
 
 在 `sage-prodval` 用两个非补货场景的 Context 验收自助接入。数据为合成电商表 `sage_tip_shop.orders`、`customers`、`products`，DeepSeek 模型为 `deepseek-v4-flash`，全部操作通过工作台 API 与 MCP 完成，没有修改部署配置。
 
@@ -201,6 +176,8 @@ S3 制品与源数据启用版本控制，EFS 启用自动备份。检查账号�
 首次验收时 LLM 归纳超过 120 秒，扫描整体失败。现在单次等待 240 秒，超时重试一次，模型仍失败时保留扫描结果并在报告中显示错误码。
 
 ## 2026 年 12 月 29 日宁夏确定性指标、质量门禁与本体编辑验收
+
+> 当时 `sage-prodval` 仍运行已移除的 `advanced` 部署模式；本次验收只涉及 Context 流程，这部分在现行的单一拓扑中保留不变。
 
 在 `sage-prodval` 的 `ecommerce-test`（行级权限维度“区域”）上验收 #15 的能力，模型为 `deepseek-v4-flash`。
 

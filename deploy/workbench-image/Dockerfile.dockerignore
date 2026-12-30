@@ -5,13 +5,9 @@
 runtime/workbench/node_modules/
 runtime/workbench/**/*.test.mjs
 runtime/workbench/test-support/
-runtime/workbench/ontop/Dockerfile
 !deploy/
 !deploy/workbench-image/
 !deploy/workbench-image/**
-!extensions/
-!extensions/vocbench/
-!extensions/vocbench/t5-bootstrap.mjs
 !fixtures/
 !fixtures/demo/
 !fixtures/demo/replenishment/

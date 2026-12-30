@@ -3,7 +3,7 @@
 // question, SQL from the relay -> execute_sql, with repair -> answer.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { clientFetch, endpoint, verify } from './context-agent.mjs';
+import { clientFetch, endpoint, verify } from './mcp-client.mjs';
 
 const maxAttempts = 3;
 const maxRows = 50;

@@ -1,5 +1,5 @@
-// The API calls a business domain a Context. Records, manifests and state objects in S3 keep their domainId keys,
-// because release digests cover them, so responses and audit records rename those keys on the way out.
+// The API calls a business domain a Context. Stored records keep their domainId keys, so responses and audit
+// records rename those keys on the way out.
 const names = { domainId: 'contextId', domainName: 'contextName' };
 
 export function publicNames(value) {

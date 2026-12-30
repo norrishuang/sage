@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createEffectiveCatalog } from './effective.mjs';
 
 const staticCatalog = { plants: [{ id: 'EAST', name: '华东工厂', aliases: ['华东'] }],
-  domains: [{ id: 'replenishment', name: '补货', plants: ['EAST'], aliases: ['补货'], activeReleaseId: null, candidates: [],
+  domains: [{ id: 'replenishment', name: '补货', plants: ['EAST'], aliases: ['补货'],
     exampleQuestions: [] }] };
 const groups = [{ id: 'north-sales', idpGroups: ['idp-north'], roleArn: 'arn:aws-cn:iam::123456789012:role/north', workgroup: 'w',
   grants: [{ role: 'planner', domainId: 'replenishment', plants: ['EAST'] }] }];
@@ -33,7 +33,7 @@ test('managed grants apply through access groups and subjects, and archived or i
   assert.deepEqual(view.catalog.plants.map(({ id }) => id), ['EAST', 'NORTH']);
   assert.deepEqual(view.catalog.domains.map(({ id }) => id), ['replenishment', 'ecommerce']);
   assert.deepEqual(view.catalog.domains[1], { id: 'ecommerce', name: '电商', plants: ['NORTH', 'EAST'], aliases: ['电商', '订单'],
-    activeReleaseId: null, candidates: [], exampleQuestions: [], managed: true });
+    exampleQuestions: [], managed: true });
   assert.deepEqual(view.scopeCatalog.domains.map(({ id }) => id), ['replenishment', 'ecommerce']);
 
   assert.deepEqual(view.grantsFor({ subject: 'grace', accessGroups: ['north-sales'] }),

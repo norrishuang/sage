@@ -60,13 +60,6 @@
         "component",
         "组件"
       ],
-      "activeReleaseId": "replenishment-2026-12-26.1",
-      "candidates": [
-        {
-          "id": "replenishment-draft",
-          "revisionId": "replenishment-draft.1"
-        }
-      ],
       "exampleQuestions": [
         "华东组件 A 补货缺口是多少？"
       ]
@@ -84,8 +77,6 @@
         "quality",
         "inspection"
       ],
-      "activeReleaseId": "quality-2026-12-26.1",
-      "candidates": [],
       "exampleQuestions": [
         "华南质量检验情况如何？"
       ]

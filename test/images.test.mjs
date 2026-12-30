@@ -96,33 +96,18 @@ test('every relative import in the repository resolves to a tracked file', () =>
   }
 });
 
-test('the Workbench image contains the server, VocBench bootstrap and their imports', () => {
+test('the Workbench image contains the server, its imports and data files', () => {
   const dockerfile = 'deploy/workbench-image/Dockerfile';
   const files = imageFiles(dockerfile);
-  assertClosure(dockerfile, files, ['/app/server.mjs', '/app/extensions/vocbench/t5-bootstrap.mjs',
-    // t5-bootstrap.mjs loads the client by URL so it also runs from the repository.
-    '/app/ontology/vocbench-client.mjs']);
-  for (const data of ['/app/catalog.json', '/app/manifest.schema.json', '/app/ui/index.html',
-    '/app/manifests/artifact-fixtures.json', '/app/demo/semantic-model.json',
-    '/app/demo/sop/expedited-replenishment.txt']) assert.ok(files.has(data), `${dockerfile} is missing ${data}`);
+  assertClosure(dockerfile, files, ['/app/server.mjs']);
+  for (const data of ['/app/catalog.json', '/app/ui/index.html', '/app/semantic/model.schema.json',
+    '/app/demo/semantic-model.json', '/app/demo/sop/expedited-replenishment.txt', '/opt/sage/launch.py', '/opt/sage/sma.toml',
+    '/app/help/README.md']) assert.ok(files.has(data), `${dockerfile} is missing ${data}`);
   assert.ok(![...files.values()].some(excluded), 'test files are excluded from the image');
-});
-
-test('the Ontop sidecar image contains its entry point and imports', () => {
-  const dockerfile = 'runtime/workbench/ontop/Dockerfile';
-  assertClosure(dockerfile, imageFiles(dockerfile), ['/app/runtime/workbench/ontop/server.mjs']);
 });
 
 test('the AgentCore image contains the Context agent and its imports', () => {
   const dockerfile = 'runtime/agent/Dockerfile.context';
-  // agent.mjs loads both turn modules dynamically in Context MCP mode.
-  assertClosure(dockerfile, imageFiles(dockerfile), ['/srv/agent/agent.mjs', '/srv/agent/context-agent.mjs',
-    '/srv/agent/semantic-agent.mjs']);
-});
-
-test('the standalone agent image contains its entry point and imports', () => {
-  const dockerfile = 'runtime/agent/Dockerfile';
-  for (const target of ['runtime', 'web']) {
-    assertClosure(dockerfile, imageFiles(dockerfile, 'runtime/agent', target), ['/srv/agent.mjs']);
-  }
+  // agent.mjs loads the semantic turn dynamically.
+  assertClosure(dockerfile, imageFiles(dockerfile), ['/srv/agent/agent.mjs', '/srv/agent/semantic-agent.mjs']);
 });

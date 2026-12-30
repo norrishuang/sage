@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Generates docs/architecture/sage-architecture.drawio: the lightweight SAGE deployment with AWS icons.
+"""Generates docs/architecture/sage-architecture.drawio: the SAGE deployment with AWS icons.
 
 Run: python3 docs/architecture/make-architecture.py && \
-  /Applications/draw.io.app/Contents/MacOS/draw.io -x -f png -s 2 -o docs/architecture/sage-architecture.png docs/architecture/sage-architecture.drawio
+  /Applications/draw.io.app/Contents/MacOS/draw.io -x -f png -s 1.5 -o docs/architecture/sage-architecture.png docs/architecture/sage-architecture.drawio
 """
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -69,7 +69,7 @@ def note(text, x, y, w, h, size=11, color='#4F6779', align='left'):
 
 
 # Title
-note('<b style="font-size:20px;color:#24384A">SAGE 架构（轻量模式 · AWS 中国区宁夏 cn-northwest-1）</b>', 20, 10, 900, 30, 20, '#24384A')
+note('<b style="font-size:20px;color:#24384A">SAGE 架构（AWS 中国区宁夏 cn-northwest-1）</b>', 20, 10, 900, 30, 20, '#24384A')
 note('业务用户与数据 Agent 通过企业内网访问；数据保留在客户自己的 Glue / S3 中，按用户组由 Lake Formation 强制行列权限。', 20, 42, 1100, 20)
 
 # Enterprise network
@@ -149,9 +149,8 @@ edge(ops, connector, '端口转发', dashed=True, color='#5E7889', exit=(1, 0.5)
 edge(connector, alb, '', dashed=True, color='#5E7889', exit=(0, 0.5), entry=(0, 1), points=[(380, 884), (380, 616)])
 
 # Legend and deployment notes
-note('<b>CDK 栈（轻量模式）</b>：Data（演示数据湖与 Glue）· Runtime（VPC、ECS 集群、AgentCore、SSM 连接器）· Rdf4j（语义图与 EFS）· '
+note('<b>CDK 栈</b>：Data（演示数据湖与 Glue）· Runtime（VPC、ECS 集群、AgentCore、SSM 连接器）· Rdf4j（语义图与 EFS）· '
      'Workbench（ALB、工作台服务、状态桶、会话表、访问组角色与 Athena 工作组、告警）。<br>'
-     '<b>高级模式</b>另含 Sources、VocBench、Quality（SHACL）、Supply、Metrics（Cube）、Release（Ontop）栈，仅用于早期补货治理流水线。<br>'
      '实线为请求方向；虚线为出站或运维路径。⑦–⑨ 每次查询都以提问人所属访问组的角色执行，并先经 EXPLAIN 校验表与行级权限维度。',
      20, 1055, 1780, 60, 12)
 

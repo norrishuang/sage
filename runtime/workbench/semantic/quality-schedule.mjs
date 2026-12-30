@@ -50,6 +50,10 @@ export function createMetricPublisher({ client = new CloudWatchClient({ maxAttem
   ] }), { abortSignal: AbortSignal.timeout(5000) });
 }
 
+// The Contexts a daily check covers: the configured ones and the managed ones. managed maps each id to its record,
+// so only its keys are ids.
+export const scheduledContexts = (configured, managed) => [...new Set([...configured, ...managed.keys()])];
+
 // contexts() lists the Context IDs to check; rules is createRules(...); log writes one structured line.
 export function createQualitySchedule({ time, contexts, semantic, rules, lease, publish = async () => {}, log = () => {},
   now = () => new Date(), intervalMs = tickMs, timers = { setTimeout, clearTimeout } }) {

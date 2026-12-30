@@ -29,8 +29,8 @@ export function buildView({ state, staticCatalog, scopeCatalog, accessGroups }) 
     managed.set(domain.id, domain);
   }
   const domains = [...managed.values()].map(({ id, name, aliases = [], plants: scope, description }) => ({
-    id, name, plants: scope, aliases: [name, ...aliases.filter(alias => alias !== name)], activeReleaseId: null,
-    candidates: [], exampleQuestions: [], managed: true, ...(description ? { description } : {}) }));
+    id, name, plants: scope, aliases: [name, ...aliases.filter(alias => alias !== name)],
+    exampleQuestions: [], managed: true, ...(description ? { description } : {}) }));
   const groupIds = new Set(accessGroups.map(({ id }) => id));
   const byGroup = new Map();
   const bySubject = new Map();

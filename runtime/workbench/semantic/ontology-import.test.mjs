@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Parser, Store } from 'n3';
-import { loadRegistry } from '../release/registry.mjs';
+import { loadRegistry } from '../catalog.mjs';
 import { induceModel } from './induce.mjs';
 import { checkSemanticModel, loadSemanticModel } from './model.mjs';
 import { importOntology } from './ontology-import.mjs';

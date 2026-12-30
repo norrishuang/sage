@@ -6,7 +6,7 @@ import { launch, listen, rawWrite } from '../test-support/ui-harness.mjs';
 import { proxy } from '../test-support/workbench-proxy.mjs';
 import { contextListPage, contextPage } from './contexts.mjs';
 import { globMatch } from './context-sources.mjs';
-import { contextPath, homeModule, moduleEnabled, navigation, pagePath, parseRoute, tabAllowed } from './routes.mjs';
+import { contextPath, homeModule, navigation, pagePath, parseRoute, tabAllowed } from './routes.mjs';
 import { settingsPage } from './settings.mjs';
 import { serveUi } from './static.mjs';
 
@@ -36,7 +36,7 @@ function catalog(overrides = {}) {
   };
 }
 
-const capabilities = { mode: 'lightweight', legacyModules: false, catalogAdmin: true, platformAdmin: true };
+const capabilities = { catalogAdmin: true, platformAdmin: true };
 const member = (role = 'admin', id = 'ecommerce', name = '电商') => ({ id, name, modules: ['playground', 'semantic'],
   grants: [{ role, plants: ['NORTH'] }], exampleQuestions: [] });
 
@@ -69,49 +69,45 @@ test('Context routes and tabs are served, and the old browser routes are not fou
     assert.deepEqual(parseRoute(contextPath('ecommerce', tab)), { module: 'contexts', id: 'ecommerce', tab });
   }
   assert.deepEqual(parseRoute('/settings'), { module: 'settings' });
-  assert.deepEqual(parseRoute('/advanced/releases/r-1/preview'), { module: 'preview', id: 'r-1' });
-  assert.equal(pagePath('metrics', 'm', 'ecommerce'), '/advanced/metrics/m?context=ecommerce');
+  assert.equal(pagePath('playground', 'ecommerce'), '/playground?context=ecommerce');
   const serve = path => {
     let status;
     const handled = serveUi({ method: 'GET' }, { writeHead: value => { status = value; }, end() {} }, path);
     return handled && status;
   };
-  for (const path of ['/contexts', '/contexts/ecommerce/access', '/settings', '/playground', '/advanced/sources',
+  for (const path of ['/contexts', '/contexts/ecommerce/access', '/settings', '/playground',
     ...['contexts', 'context-overview', 'context-releases', 'context-sources', 'context-access', 'settings', 'parts', 'documents', 'writer'].map(name => '/sage-ui/' + name + '.mjs')]) {
     assert.equal(serve(path), 200, path);
   }
-  for (const path of ['/semantic', '/admin', '/admin/grants', '/sources', '/sources/stock', '/ontologies', '/metrics', '/validation', '/releases']) {
+  // Retired routes, including the removed /advanced pipeline pages, get the shell with 404.
+  for (const path of ['/semantic', '/admin', '/admin/grants', '/sources', '/sources/stock', '/ontologies', '/metrics', '/validation', '/releases',
+    '/advanced', '/advanced/sources', '/advanced/metrics/m', '/advanced/releases/r-1/preview', '/advanced/contexts']) {
     assert.equal(parseRoute(path), null, path);
     assert.equal(serve(path), 404, path);
   }
-  for (const path of ['/contexts/ecommerce/other', '/contexts/Bad', '/contexts/a/b/c', '/advanced', '/advanced/semantic', '/advanced/contexts', '/v1/contexts', '/health']) {
+  for (const path of ['/contexts/ecommerce/other', '/contexts/Bad', '/contexts/a/b/c', '/v1/contexts', '/health']) {
     assert.equal(parseRoute(path), null, path);
     assert.equal(serve(path), false, path);
   }
 });
 
-test('navigation and tabs follow the deployment mode and the role', () => {
-  const advanced = { mode: 'advanced', legacyModules: true, catalogAdmin: false };
-  const lightweight = { mode: 'lightweight', legacyModules: false, catalogAdmin: false };
+test('navigation and tabs follow the role', () => {
+  const reader = { catalogAdmin: false };
   const contexts = role => [{ id: 'ecommerce', grants: [{ role, plants: ['NORTH'] }] }];
-  assert.deepEqual(navigation(contexts('planner'), lightweight), { core: ['contexts', 'playground', 'settings'], legacy: [] });
-  assert.deepEqual(navigation(contexts('reviewer'), lightweight), { core: ['contexts', 'settings'], legacy: [] });
-  assert.deepEqual(navigation(contexts('admin'), advanced), { core: ['contexts', 'playground', 'settings'],
-    legacy: ['sources', 'ontologies', 'metrics', 'validation', 'releases'] });
-  assert.deepEqual(navigation(contexts('planner'), advanced).legacy, ['metrics']);
-  assert.deepEqual(navigation([], lightweight), { core: ['settings'], legacy: [] });
-  assert.equal(homeModule([], lightweight), undefined);
-  assert.equal(homeModule([], { ...lightweight, catalogAdmin: true }), 'contexts');
-  assert.equal(moduleEnabled(undefined, 'sources'), false);
-  assert.equal(moduleEnabled(lightweight, 'contexts'), true);
+  assert.deepEqual(navigation(contexts('planner'), reader), ['contexts', 'playground', 'settings']);
+  assert.deepEqual(navigation(contexts('reviewer'), reader), ['contexts', 'settings']);
+  assert.deepEqual(navigation(contexts('admin'), reader), ['contexts', 'playground', 'settings']);
+  assert.deepEqual(navigation([], reader), ['settings']);
+  assert.equal(homeModule([], reader), undefined);
+  assert.equal(homeModule([], { catalogAdmin: true }), 'contexts');
 
   const visible = (role, caps) => ['overview', 'sources', 'documents', 'model', 'ontology', 'releases', 'access', 'ask', 'settings']
     .filter(tab => tabAllowed(tab, role && contexts(role)[0], caps));
   const model = ['documents', 'model', 'ontology', 'releases'];
-  assert.deepEqual(visible('planner', lightweight), ['overview', 'ask']);
-  assert.deepEqual(visible('editor', lightweight), ['overview', ...model, 'ask']);
-  assert.deepEqual(visible('reviewer', lightweight), ['overview', ...model]);
-  assert.deepEqual(visible('publisher', lightweight), ['overview']);
+  assert.deepEqual(visible('planner', reader), ['overview', 'ask']);
+  assert.deepEqual(visible('editor', reader), ['overview', ...model, 'ask']);
+  assert.deepEqual(visible('reviewer', reader), ['overview', ...model]);
+  assert.deepEqual(visible('publisher', reader), ['overview']);
   assert.deepEqual(visible('admin', { catalogAdmin: true }), ['overview', 'sources', ...model, 'access', 'ask', 'settings']);
   // A catalog administrator without a role in this Context manages it but does not read its model.
   assert.deepEqual(visible(null, { catalogAdmin: true }), ['overview', 'sources', 'access', 'settings']);
@@ -350,7 +346,7 @@ test('system settings show identity and deployment to everyone, and groups and h
   data.history.push({ event: attack, contextId: 'ecommerce', database: attack, actor: { subject: attack }, at });
   const { page } = await open(t, { settings: true, data, contexts: [member()],
     capabilities: { modelConfigured: true, mcpEndpoint: 'https://sage.test/mcp' } });
-  assert.match(page.textContent, /轻量 lightweight/);
+  assert.doesNotMatch(page.textContent, /部署模式/);
   assert.match(page.textContent, /模型已配置.*MCP 端点https:\/\/sage\.test\/mcp/);
   assert.match(page.all(node => node.attributes['data-group'] === 'north-sales')[0].textContent, /sales-north/);
   const items = page.all(node => node.attributes['data-history'] !== undefined)[0].all('li').map(node => node.textContent);
@@ -360,7 +356,7 @@ test('system settings show identity and deployment to everyone, and groups and h
   assert.equal(page.all(node => ['img', 'script'].includes(node.tag)).length, 0);
   const planner = await open(t, { settings: true, subject: 'planner-east', admin: false, contexts: [member('planner')] });
   assert.match(planner.page.textContent, /planner-east/);
-  const bare = await open(t, { settings: true, admin: false, contexts: [], capabilities: { mode: 'lightweight', modelConfigured: false, mcpEndpoint: null } });
+  const bare = await open(t, { settings: true, admin: false, contexts: [], capabilities: { modelConfigured: false, mcpEndpoint: null } });
   assert.match(bare.page.textContent, /模型未配置MCP 端点未启用/);
   assert.doesNotMatch(planner.page.textContent, /变更记录\S*挂载|sales-north/);
   assert.equal(planner.calls.length, 0);

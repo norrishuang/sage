@@ -345,11 +345,12 @@ test('a role without Lake Formation administration gets needs_grant with command
   assert.deepEqual(removed.data.context.sources, []);
 });
 
-test('a static-only deployment is unchanged and admin writes are not available', async t => {
+test('a static-only deployment has no admin writes and no pipeline routes', async t => {
   const { request } = await service(t);
   const me = (await request('/v1/me', { subject: 'planner-east' })).data;
   assert.deepEqual(me.contexts.map(({ id, plants }) => [id, plants]), [['replenishment', ['EAST']]]);
-  assert.deepEqual(me.capabilities, { mode: 'advanced', legacyModules: true, catalogAdmin: false, platformAdmin: false, modelConfigured: false, mcpEndpoint: null });
+  assert.deepEqual(me.modules, ['playground']);
+  assert.deepEqual(me.capabilities, { catalogAdmin: false, platformAdmin: false, modelConfigured: false, mcpEndpoint: null });
   assert.deepEqual(me.plants, [{ id: 'EAST', name: '华东工厂' }]);
   const catalog = await request('/v1/admin/catalog', { subject: 'admin' });
   assert.equal(catalog.data.version, 0);
@@ -359,15 +360,14 @@ test('a static-only deployment is unchanged and admin writes are not available',
   error(await request('/v1/admin/glue/databases', { subject: 'admin' }), 501, 'NOT_IMPLEMENTED');
   error(await request('/v1/contexts/replenishment/documents', { subject: 'editor-east' }), 501, 'NOT_IMPLEMENTED');
   error(await request('/v1/admin/unknown', { subject: 'admin' }), 404, 'NOT_FOUND');
-  assert.equal((await request('/v1/contexts/replenishment/manifest', { subject: 'planner-east' })).status, 200);
-
-  // A lightweight deployment hides the legacy pipeline and its routes.
+  // The routes of the removed replenishment pipeline are not found.
+  for (const path of ['manifest', 'sources', 'metrics', 'validation', 'candidates', 'releases', 'ontologies/workspaces']) {
+    error(await request('/v1/contexts/replenishment/' + path, { subject: 'admin' }), 404, 'NOT_FOUND');
+  }
+  // Deployments name their topology in SAGE_DEPLOYMENT_MODE; the advanced mode was removed.
   const light = await service(t, { env: { ...env, SAGE_DEPLOYMENT_MODE: 'lightweight' } });
-  const lightMe = (await light.request('/v1/me', { subject: 'editor-east' })).data;
-  assert.deepEqual(lightMe.modules, ['playground']);
-  assert.deepEqual(lightMe.capabilities, { mode: 'lightweight', legacyModules: false, catalogAdmin: false, platformAdmin: false, modelConfigured: false, mcpEndpoint: null });
-  error(await light.request('/v1/contexts/replenishment/manifest', { subject: 'planner-east' }), 404, 'NOT_FOUND');
-  error(await light.request('/v1/contexts/replenishment/ontologies/workspaces', { subject: 'editor-east' }), 404, 'NOT_FOUND');
+  assert.deepEqual((await light.request('/v1/me', { subject: 'editor-east' })).data.modules, ['playground']);
+  assert.throws(() => createApp({ env: { ...env, SAGE_DEPLOYMENT_MODE: 'advanced' } }), /deployment mode/);
   assert.throws(() => createApp({ env: { ...env, SAGE_DEPLOYMENT_MODE: 'other' } }), /deployment mode/);
 });
 

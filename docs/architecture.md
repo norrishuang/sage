@@ -4,7 +4,7 @@ SAGE 部署在客户自己的 AWS 中国区账号（宁夏 `cn-northwest-1`）�
 
 ![SAGE 架构图](architecture/sage-architecture.png)
 
-图为新安装推荐的轻量模式。源文件 [sage-architecture.drawio](architecture/sage-architecture.drawio) 可用 draw.io 打开编辑，也可以修改生成脚本 [make-architecture.py](architecture/make-architecture.py) 后重新导出（命令见脚本开头）。
+图为 SAGE 的部署拓扑（`Data`、`Runtime`、`Rdf4j`、`Workbench` 四个栈）。源文件 [sage-architecture.drawio](architecture/sage-architecture.drawio) 可用 draw.io 打开编辑，也可以修改生成脚本 [make-architecture.py](architecture/make-architecture.py) 后重新导出（命令见脚本开头）。
 
 ## 组件与 AWS 服务
 
@@ -65,11 +65,17 @@ SAGE 部署在客户自己的 AWS 中国区账号（宁夏 `cn-northwest-1`）�
 - **密钥**：DeepSeek API Key 存在 Secrets Manager，只在任务内运行时解析，不写入配置、日志或前端。
 - **审计**：查询会话的 `SourceIdentity` 是提问人，CloudTrail 与 Athena 记录可追溯到具体用户；工作台记录审核、发布、门禁和授权变更历史。
 
-## 部署模式
+## 部署拓扑
 
-| 模式 | 栈 | 说明 |
-| --- | --- | --- |
-| 轻量（新安装推荐） | `Data`、`Runtime`、`Rdf4j`、`Workbench` | 即上图。 |
-| 高级 | 另含 `Sources`、`VocBench*`、`Quality`、`Supply`、`Metrics`、`Release` | 早期补货示例的 VocBench、SHACL、Cube、Ontop 发布流水线。Context 流程不依赖这些组件；新安装不需要。 |
+每个命名空间部署四个 CDK 栈：
+
+| 栈 | 内容 |
+| --- | --- |
+| `Data` | 补货演示数据（Glue 数据库与 S3 数据）、种子与查询 Athena 工作组。 |
+| `Runtime` | VPC、ECS 集群、AgentCore 中的 SAGE Agent 及其日志与密钥、SSM 会话连接器。 |
+| `Rdf4j` | RDF4J 语义图存储（ECS Fargate + EFS）。 |
+| `Workbench` | Workbench 服务、私有 ALB、状态桶、会话表、语义扫描与访问组的 Athena 工作组和授权、告警。 |
+
+早期版本的 `advanced` 模式（VocBench、SHACL、Cube、Ontop 的补货发布清单流水线）已移除，Context 流程从未依赖这些组件。
 
 部署步骤和配置见[生产部署手册](production.md)，源码结构见[开发指南](development.md)。

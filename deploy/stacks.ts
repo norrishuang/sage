@@ -1,13 +1,12 @@
 import * as cdk from 'aws-cdk-lib';
 import { aws_athena as athena, aws_ec2 as ec2, aws_ecs as ecs, aws_ecr_assets as assets,
-  aws_glue as glue, aws_iam as iam, aws_lakeformation as lake,
-  aws_kms as kms, aws_logs as logs, aws_s3 as s3 } from 'aws-cdk-lib';
+  aws_glue as glue, aws_iam as iam, aws_kms as kms, aws_logs as logs, aws_s3 as s3 } from 'aws-cdk-lib';
 import { Construct } from 'constructs';
 import { fileURLToPath } from 'node:url';
 import { readdirSync } from 'node:fs';
 
 import { defineFreshCoreFixtures } from './fresh-core.js';
-import { athenaScanLimit, freshDns, freshName, lightweightDeployment } from './fresh-config.js';
+import { athenaScanLimit, freshDns, freshName } from './fresh-config.js';
 
 export const db = 'replenishment_poc';
 
@@ -57,50 +56,7 @@ export class SageData extends cdk.Stack {
       SeedWorkgroupName: seed.name, QueryWorkgroupName: this.workgroup.name,
     })) new cdk.CfnOutput(this, key, { value });
   }
-
-  grantQuery(role: iam.IRole, { table, workgroup = this.workgroup.name }: { table?: string; workgroup?: string } = {}) {
-    const resource = (service: string, type: string, name: string) =>
-      this.formatArn({ service, resource: type, resourceName: name,
-        arnFormat: cdk.ArnFormat.SLASH_RESOURCE_NAME });
-    const dataPrefix = table ? 'data/' + table + '/*' : 'data/*';
-    const resultsPrefix = 'results/' + workgroup + '/*';
-    role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['lakeformation:GetDataAccess'], resources: ['*'],
-      conditions: { StringEquals: { 'aws:RequestedRegion': this.region } },
-    }));
-    role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['athena:StartQueryExecution', 'athena:StopQueryExecution', 'athena:GetQueryExecution',
-        'athena:GetQueryResults', 'athena:GetQueryResultsStream', 'athena:GetWorkGroup'],
-      resources: [resource('athena', 'workgroup', workgroup)],
-    }));
-    role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['athena:GetDataCatalog', 'athena:GetDatabase', 'athena:GetTableMetadata', 'athena:ListTableMetadata'],
-      resources: [resource('athena', 'datacatalog', 'AwsDataCatalog')],
-    }));
-    role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['glue:GetDatabase', 'glue:GetTable', 'glue:GetTables', 'glue:GetPartitions',
-        'glue:GetPartition', 'glue:BatchGetPartition'],
-      resources: [this.formatArn({ service: 'glue', resource: 'catalog' }),
-        resource('glue', 'database', this.databaseName), resource('glue', 'table', this.databaseName + '/' + (table ?? '*'))],
-    }));
-    role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['s3:GetBucketLocation', 's3:ListBucketMultipartUploads'],
-      resources: [this.bucket.bucketArn],
-    }));
-    role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['s3:ListBucket'], resources: [this.bucket.bucketArn],
-      conditions: { StringLike: { 's3:prefix': [dataPrefix, resultsPrefix] } },
-    }));
-    role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject'], resources: [this.bucket.arnForObjects(dataPrefix)],
-    }));
-    role.addToPrincipalPolicy(new iam.PolicyStatement({
-      actions: ['s3:GetObject', 's3:PutObject', 's3:AbortMultipartUpload', 's3:ListMultipartUploadParts'],
-      resources: [this.bucket.arnForObjects(resultsPrefix)],
-    }));
-  }
 }
-
 
 export class SageRuntime extends cdk.Stack {
   readonly vpc: ec2.Vpc;
@@ -109,10 +65,8 @@ export class SageRuntime extends cdk.Stack {
   readonly contextAgent: { security: ec2.SecurityGroup; arn: string; endpoint: string };
   readonly sessionSecurity: ec2.SecurityGroup;
 
-  constructor(scope: Construct, id: string, props: cdk.StackProps, data: SageData) {
+  constructor(scope: Construct, id: string, props: cdk.StackProps) {
     super(scope, id, props);
-    // The lightweight topology runs only the AgentCore Context agent, without the Ontop and agent tasks.
-    const lightweight = lightweightDeployment(this);
     const contextMcp = this.node.getContext('sageContextMcpUrl') as string;
 
     const vpc = this.vpc = new ec2.Vpc(this, 'Network', {
@@ -124,67 +78,6 @@ export class SageRuntime extends cdk.Stack {
     });
     const taskSg = (id: string) => new ec2.SecurityGroup(this, id, { vpc, allowAllOutbound: false });
     this.workbenchSecurity = taskSg('WorkbenchNetworkClient');
-    const ontopHost = freshDns(this, 'ontop.sage.internal');
-    const ontopSg = lightweight ? undefined : taskSg('OntopSecurity');
-    const agentSg = lightweight ? undefined : taskSg('AgentSecurity');
-    for (const sg of [ontopSg, agentSg]) sg?.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(443));
-    // Simba v2 can stream result rows over 444. Validate the China endpoint and driver in the deployment smoke test.
-    ontopSg?.addEgressRule(ec2.Peer.anyIpv4(), ec2.Port.tcp(444));
-
-    const task = (name: string, dir: string, file: string, memoryLimitMiB: number, cpu: number) => {
-      const definition = new ecs.FargateTaskDefinition(this, name + 'Task', { cpu, memoryLimitMiB });
-      const container = definition.addContainer(name, {
-        image: ecs.ContainerImage.fromAsset(fileURLToPath(new URL('../' + dir, import.meta.url)), {
-          file, platform: assets.Platform.LINUX_AMD64,
-          exclude: ['node_modules', '.env*', '**/.env*', '**/*.jar'],
-        }),
-        ...(name === 'Ontop' ? {
-          entryPoint: ['/bin/sh', '-ec'],
-          command: ['sed "s/replenishment_poc/$SAGE_DATABASE/g" /opt/ontop/replenishment.r2rml.ttl > /tmp/sage-mapping.ttl; '
-            + 'sed "s|/opt/ontop/replenishment.r2rml.ttl|/tmp/sage-mapping.ttl|" /opt/ontop/sage-start.sh > /tmp/sage-start.sh; '
-            + 'exec /bin/sh /tmp/sage-start.sh'],
-        } : {}),
-        logging: ecs.LogDrivers.awsLogs({ streamPrefix: name, logGroup: new logs.LogGroup(this, name + 'Logs', {
-          retention: logs.RetentionDays.ONE_YEAR, removalPolicy: cdk.RemovalPolicy.RETAIN,
-        }) }),
-      });
-      container.addPortMappings({ containerPort: 8080 });
-      return { definition, container };
-    };
-    // The advanced topology runs the Ontop SPARQL endpoint and the agent task definition beside AgentCore.
-    const ontop = lightweight ? undefined : task('Ontop', 'runtime/ontop', 'Dockerfile', 2048, 1024);
-    const agent = lightweight ? undefined : task('Agent', 'runtime/agent', 'Dockerfile', 512, 256);
-    if (ontop && agent) {
-      data.grantQuery(ontop.definition.taskRole);
-      const principal = { dataLakePrincipalIdentifier: ontop.definition.taskRole.roleArn };
-      new lake.CfnPrincipalPermissions(this, 'OntopCatalogPermission', {
-        principal, resource: { database: { catalogId: this.account, name: data.databaseName } },
-        permissions: ['DESCRIBE'], permissionsWithGrantOption: [],
-      });
-      for (const [name, table] of Object.entries({
-        Inventory: 'inventory_snapshot', BillOfMaterials: 'bill_of_materials',
-        Qualification: 'supplier_qualification', Quote: 'supplier_quote',
-      })) {
-        new lake.CfnPrincipalPermissions(this, 'OntopTablePermission' + name, {
-          principal, resource: { table: { catalogId: this.account, databaseName: data.databaseName, name: table } },
-          permissions: ['SELECT'], permissionsWithGrantOption: [],
-        });
-      }
-      ontop.container.addEnvironment('SAGE_AWS_REGION', this.region);
-      ontop.container.addEnvironment('SAGE_WORKGROUP', data.workgroup.name);
-      ontop.container.addEnvironment('SAGE_DATABASE', data.databaseName);
-      ontop.container.addEnvironment('SAGE_OUTPUT', data.bucket.s3UrlForObject('results/' + data.workgroup.name + '/'));
-      agent.container.addEnvironment('SAGE_SPARQL_URL', `http://${ontopHost}:8080/sparql`);
-      agent.container.addEnvironment('SAGE_EXTERNAL_MODEL', 'disabled');
-    }
-    if (ontop && ontopSg) {
-      new ecs.FargateService(this, 'OntopService', {
-        cluster, taskDefinition: ontop.definition, securityGroups: [ontopSg],
-        assignPublicIp: false, minHealthyPercent: 100, circuitBreaker: { rollback: true },
-        vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }, cloudMapOptions: { name: 'ontop' },
-      });
-    }
-
     const runtimeName = freshName(this, 'sage_grounding', '_');
     const endpointName = 'WEB';
     const runtimeSg = taskSg('AgentCoreSecurity');
@@ -193,24 +86,16 @@ export class SageRuntime extends cdk.Stack {
     if (this.node.tryGetContext('sageContextDeepSeek')) {
       runtimeSg.addEgressRule(ec2.Peer.ipv4(this.node.getContext('sageProductionVpcCidr')), ec2.Port.tcp(8443));
     }
-    if (ontopSg) {
-      ontopSg.addIngressRule(runtimeSg, ec2.Port.tcp(8080));
-      runtimeSg.addEgressRule(ontopSg, ec2.Port.tcp(8080));
-    }
-
     const root = fileURLToPath(new URL('../', import.meta.url));
     const image = new assets.DockerImageAsset(this, 'AgentCoreImage', {
       platform: assets.Platform.LINUX_ARM64,
       directory: root, file: 'runtime/agent/Dockerfile.context', ignoreMode: cdk.IgnoreMode.DOCKER,
       exclude: [
         ...readdirSync(root).filter(entry => entry !== 'runtime'),
-        'runtime/*', '!runtime/agent', '!runtime/workbench',
+        'runtime/*', '!runtime/agent',
         'runtime/agent/*', '!runtime/agent/Dockerfile.context', '!runtime/agent/package.json',
-        '!runtime/agent/package-lock.json', '!runtime/agent/agent.mjs', '!runtime/agent/context-agent.mjs',
+        '!runtime/agent/package-lock.json', '!runtime/agent/agent.mjs', '!runtime/agent/mcp-client.mjs',
         '!runtime/agent/semantic-agent.mjs',
-        '!runtime/agent/governed.mjs', '!runtime/agent/index.html', '!runtime/agent/queries',
-        '!runtime/agent/expedited-replenishment-sop.txt',
-        'runtime/workbench/*', '!runtime/workbench/ask', 'runtime/workbench/ask/*', '!runtime/workbench/ask/result.mjs',
       ],
     });
     const role = new iam.Role(this, 'AgentCoreExecution', {
@@ -263,7 +148,6 @@ export class SageRuntime extends cdk.Stack {
           SAGE_HOST_MODE: 'agentcore',
           SAGE_CONTEXT_MCP_URL: contextMcp,
           ...(caBase64 ? { SAGE_CONTEXT_MCP_CA_BASE64: caBase64 } : {}),
-          ...(lightweight ? {} : { SAGE_SPARQL_URL: `http://${ontopHost}:8080/sparql` }),
           SAGE_EXTERNAL_MODEL: 'disabled',
         },
       },
@@ -289,14 +173,6 @@ export class SageRuntime extends cdk.Stack {
     endpoint.node.addDependency(runtimeLogs);
     const runtimeArn = runtime.getAtt('AgentRuntimeArn').toString();
     this.contextAgent = { security: runtimeSg, arn: runtimeArn, endpoint: endpoint.getAtt('AgentRuntimeEndpointArn').toString() };
-    if (agent) {
-      agent.definition.taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
-        actions: ['bedrock-agentcore:InvokeAgentRuntime'], resources: [runtimeArn, endpoint.getAtt('AgentRuntimeEndpointArn').toString()],
-      }));
-      agent.container.addEnvironment('AWS_REGION', this.region);
-      agent.container.addEnvironment('SAGE_AGENTCORE_ARN', runtimeArn);
-      agent.container.addEnvironment('SAGE_AGENTCORE_QUALIFIER', endpointName);
-    }
     new cdk.CfnOutput(this, 'AgentCoreRuntimeId', { value: runtime.getAtt('AgentRuntimeId').toString() });
     new cdk.CfnOutput(this, 'AgentCoreQualifier', { value: endpointName });
 
@@ -320,6 +196,5 @@ export class SageRuntime extends cdk.Stack {
     new cdk.CfnOutput(this, 'PrivateSubnets', {
       value: cdk.Fn.join(',', vpc.privateSubnets.map(subnet => subnet.subnetId)),
     });
-    if (ontop) new cdk.CfnOutput(this, 'OntopQueryRoleArn', { value: ontop.definition.taskRole.roleArn });
   }
 }

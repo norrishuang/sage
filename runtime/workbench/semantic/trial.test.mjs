@@ -3,7 +3,7 @@ import test from 'node:test';
 import { SageError } from '../errors.mjs';
 import { createScopedSql } from '../mcp/scoped-sql.mjs';
 import { checkPlan, lexicalCheck } from '../mcp/sql-guard.mjs';
-import { loadRegistry } from '../release/registry.mjs';
+import { loadRegistry } from '../catalog.mjs';
 import { guardRevision } from './draft-guard.mjs';
 import { loadSemanticModel } from './model.mjs';
 import { configureSemantic } from './service.mjs';

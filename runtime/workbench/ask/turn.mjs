@@ -2,8 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { permitted } from '../authz/identity.mjs';
 import { fail } from '../errors.mjs';
 
-import { runReleaseTurn } from './result.mjs';
-
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // plant is null for a Context without a row-level dimension: the turn then covers the whole Context.
 const scopeKey = ({ domain, plant }) => domain.id + '/' + (plant ?? '');
@@ -57,8 +55,6 @@ export function conversationStore(now = Date.now) {
     }
   };
 }
-
-export const runAskTurn = input => runReleaseTurn({ ...input, fail });
 
 export function resolveAskScope({ catalog, grants, question, turn, optionId, matchScope, plantAccess }) {
   const authorized = catalog.domains.flatMap(domain =>

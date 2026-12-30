@@ -22,7 +22,7 @@ SAGE 的权限按 Context 授予：同一个人可以在一个 Context 里是编
 1. 在 [Context 列表](contexts.md#新建-context)新建 Context，决定是否设置行级权限维度。
 2. 在[数据源](sources.md)页挂载 Glue 数据库。状态为“需要授权”时，把页面给出的命令交给 Lake Formation 管理员执行，再点“重新检查”。
 3. 在[访问控制](access.md)页给编辑者、审核者和问数用户授权，或指定一名 Context 管理员。
-4. 在[系统设置](settings.md#系统设置)查看访问组、部署模式和模型配置。
+4. 在[系统设置](settings.md#系统设置)查看访问组和模型配置。
 
 ## Context 管理员
 

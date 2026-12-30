@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SageError } from '../errors.mjs';
-import { loadRegistry } from '../release/registry.mjs';
+import { loadRegistry } from '../catalog.mjs';
 import { loadSemanticModel } from './model.mjs';
 import { configureSemantic } from './service.mjs';
 

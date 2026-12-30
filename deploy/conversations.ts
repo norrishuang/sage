@@ -14,7 +14,7 @@ export function conversationConfig(scope: Construct, taskRole: iam.IRole, rateLi
     encryption: dynamodb.TableEncryption.AWS_MANAGED,
     removalPolicy: RemovalPolicy.RETAIN,
   });
-  // The advanced topology imports the task role as immutable, so its access is a separate policy.
+  // The access is a separate policy with its own logical ID, so it can change without touching the task role.
   const policy = new iam.CfnPolicy(scope, 'ConversationAccess', {
     roles: [taskRole.roleName], policyName: 'sage-conversations',
     policyDocument: new iam.PolicyDocument({ statements: [new iam.PolicyStatement({
