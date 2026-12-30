@@ -1,6 +1,6 @@
 # SAGE 生产部署
 
-一个 CDK App 在 AWS 中国区宁夏部署 SAGE。部署完成后，SAGE 以 MCP Server 为数据 Agent 提供业务上下文与受控 SQL，Playground 经 AgentCore 用同一组工具问答。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。部署自带一套补货演示数据与已批准的演示语义模型，安装后即可体验；接入客户自有 Glue Catalog 见[接入自有 Glue Catalog](#接入自有-glue-catalog)。
+一个 CDK App 在 AWS 中国区宁夏部署 SAGE。各组件、数据流和安全边界见[架构](architecture.md)。部署完成后，SAGE 以 MCP Server 为数据 Agent 提供业务上下文与受控 SQL，Playground 经 AgentCore 用同一组工具问答。首次安装创建独立命名空间，日常升级使用同一命名空间、配置和命令。部署自带一套补货演示数据与已批准的演示语义模型，安装后即可体验；接入客户自有 Glue Catalog 见[接入自有 Glue Catalog](#接入自有-glue-catalog)。
 
 ## 部署模式
 
@@ -9,7 +9,7 @@
 | `lightweight`（新安装推荐） | `Data`、`Runtime`、`Rdf4j`、`Workbench` | 扫描 Glue 生成语义模型，在工作台审核发布，经 MCP 与 Playground 提供上下文与受控 SQL，按访问组由 Lake Formation 强制数据权限。 |
 | `advanced` | 另含 `Sources`、`VocBench*`、`Quality`、`Supply`、`Metrics`、`Release` | 需要 VocBench 本体编辑审批、RDF4J SHACL 质量校验、Ontop SPARQL 与 Cube 指标对账的治理流程。 |
 
-配置不写 `mode` 时按 `advanced` 处理，以保持已有环境的拓扑。不要通过修改 `mode` 把已有的 `advanced` 环境改为 `lightweight`：工作台会切换到新的空状态桶和角色，原有栈会留下。需要轻量模式时新建命名空间。示例配置：[轻量模式](../config/production.example.json)、[高级模式](../config/production.advanced.example.json)。
+Context 的扫描、审核发布、确定性指标、质量门禁、本体编辑和 MCP 都在轻量模式中，不依赖高级模式的组件。配置不写 `mode` 时按 `advanced` 处理，以保持已有环境的拓扑。不要通过修改 `mode` 把已有的 `advanced` 环境改为 `lightweight`：工作台会切换到新的空状态桶和角色，原有栈会留下。需要轻量模式时新建命名空间。示例配置：[轻量模式](../config/production.example.json)、[高级模式](../config/production.advanced.example.json)。
 
 ## 部署前准备
 
@@ -70,9 +70,9 @@ npm run deploy:initialize -- .sage-local/production.json reconcile
 2. 用 MCP 客户端依次调用 `list_contexts`、`search_context` 与 `execute_sql`，见 [Context 与 MCP 指南](context.md)。
 3. 在工作台“语义模型”页查看演示模型的表、概念、关系、指标和已验证查询，或发起一次扫描体验从 Glue 生成草稿、审核与批准的流程。
 
-## 高级治理模式：导入数据并发布
+## 高级模式：补货示例的发布清单流程
 
-本节只适用于 `advanced` 模式的发布清单流程。生产存储启动时为空。按 CloudFormation 的 `InputLocation` 输出，由数据接入角色向 S3 写入逐快照文件。输入使用无表头的 UTF-8 CSV，按列顺序写入，值中避免逗号和换行。已发布快照通过新增对象和快照 ID 更新，保留已发布的文件版本。表名和数据库可通过对应栈输出与 Glue 控制台确认。
+本节只适用于 `advanced` 模式中早期补货示例的发布清单流程，新安装的轻量模式请跳过。生产存储启动时为空。按 CloudFormation 的 `InputLocation` 输出，由数据接入角色向 S3 写入逐快照文件。输入使用无表头的 UTF-8 CSV，按列顺序写入，值中避免逗号和换行。已发布快照通过新增对象和快照 ID 更新，保留已发布的文件版本。表名和数据库可通过对应栈输出与 Glue 控制台确认。
 
 | 栈后缀 | 输入用途 | CSV 列顺序 |
 | --- | --- | --- |
@@ -136,7 +136,7 @@ Context 是工作台的一级对象：每个 Context 汇集一项业务的数据
 
 ## Playground 与 MCP 接入
 
-首份发布生效后，已发布问答通过 AgentCore 和 MCP 执行。其他 Agent 使用 `ContextMcpUrl` 接入同一份 Context。问答链路、模型设置的运行语义和客户端协议见 [Context 与 MCP 指南](context.md)。
+Context 的修订批准后，Playground 问答经 AgentCore 调用同一组 MCP 工具：问到已定义指标时走 `query_metric`（确定性编译），否则由模型生成 SQL 后走 `execute_sql`。外部 Agent 使用 `<namespace>-Workbench` 栈的 `ContextMcpUrl` 输出接入，令牌为企业身份的 Bearer。问答链路、模型设置的运行语义和客户端协议见 [Context 与 MCP 指南](context.md)。
 
 ## 更新、备份与回退
 
