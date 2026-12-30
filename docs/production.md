@@ -13,7 +13,7 @@
 - 使用目标中国区账号的 AWS CLI v2 profile。账号管理员需预先在部署区域完成 CDK Bootstrap，并按组织策略授权 CDK 部署角色、CloudFormation 执行角色及 Lake Formation 管理操作。[CDK Bootstrap](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
 - 本地需要 Node.js 22+、npm、`jq`、Bash 和 Docker BuildKit。构建机应能构建 Linux AMD64 和 ARM64 镜像，并可访问各 Dockerfile 使用的镜像及制品源。镜像由 CDK 发布至目标账号的 Bootstrap ECR。
 - 由网络团队分配独立 VPC CIDR，建立企业入口到工作台私有 ALB 的路由和 DNS。准备一张与工作台内网域名匹配、位于同账号、同区域的 ACM 证书。ALB 的 443 入站面向配置中的入口 CIDR、运维 SSM 连接器和 AgentCore 安全组。工作台域名必须在企业网络及部署 VPC 内解析到该私有 ALB。
-- 浏览器使用已有企业登录代理。代理应通过 TLS 连接工作台并校验证书，用服务端会话始终覆盖客户端的 `Authorization`，向后端转发企业 IdP 签发的当前用户 access token。API 支持直接发送相同 audience 的 bearer。工作台自行验证 RS256、issuer、audience、有效期和 subject，任务需要能通过 HTTPS 访问 JWKS。转发浏览器写请求时，代理应执行同源校验并保留 ALB 的会话 Cookie。
+- 浏览器使用已有企业登录代理。代理应通过 TLS 连接工作台并校验证书，用服务端会话始终覆盖客户端的 `Authorization`，向后端转发企业 IdP 签发的当前用户 access token。API 支持直接发送相同 audience 的 bearer。工作台自行验证 RS256、issuer、audience、有效期和 subject，任务需要能通过 HTTPS 访问 JWKS。转发浏览器写请求时，代理应执行同源校验并保留 ALB 的会话 Cookie。 认证方式、令牌要求和对接企业 IdP 的步骤见[安全设计与企业身份集成](security.md)。
 
 ## 配置与部署
 
