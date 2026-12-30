@@ -27,7 +27,7 @@ import { createTrials } from './semantic/trial.mjs';
 import { createRules } from './semantic/rules.mjs';
 import { createEvaluations } from './semantic/evaluations.mjs';
 import { createQualityGate } from './semantic/quality-gate.mjs';
-import { createLease, createMetricPublisher, createQualitySchedule, readScheduleTime } from './semantic/quality-schedule.mjs';
+import { createLease, createMetricPublisher, createQualitySchedule, readScheduleTime, scheduledContexts } from './semantic/quality-schedule.mjs';
 import { semanticDefaults } from './semantic/defaults.mjs';
 import { withDemoModel } from './semantic/demo.mjs';
 import { createScopedSql } from './mcp/scoped-sql.mjs';
@@ -475,7 +475,7 @@ export function createApp({ env = process.env, audit: writeAudit = record => con
     && createQualitySchedule({ time: scheduleTime, semantic, rules: ruleChecks,
       contexts: async () => {
         const current = await admin.effective.get({ fresh: true });
-        return [...new Set([...semanticService.domains(), ...current.managed])];
+        return scheduledContexts(semanticService.domains(), current.managed);
       },
       lease: createLease({ document: day => createS3Document({ bucket: env.SAGE_SEMANTIC_BUCKET,
         key: 'semantic/_schedule/quality/' + day + '.json' }) }),
