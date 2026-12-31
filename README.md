@@ -16,6 +16,26 @@ SAGE 是在亚马逊云科技中国区运行的数据 Agent 上下文平台。�
 - **权限**：企业 OIDC 用户组映射为访问组；每次查询先经 `EXPLAIN` 校验，再以该组的 IAM 角色执行，由 Lake Formation 数据单元过滤器强制行列权限，审计可追溯到具体用户。
 - **接入**：Playground 经 Bedrock AgentCore 问答；外部 Agent 通过 MCP 使用 `list_contexts`、`search_context`、`describe_table`、`query_metric`、`execute_sql`。
 
+## 界面一览
+
+以下截图来自验证环境（演示数据，账号 ID 已替换）。各模块的完整说明见[使用指南](docs/guide/README.md)。
+
+**Playground**：业务用户用中文连续提问。能绑定到指标时由编译器生成 SQL（“确定性指标”），右侧“回答详情”显示查询结果、编译 SQL、引用的 SOP 条款和生效修订。 [说明](docs/guide/playground.md)
+
+![Playground：连续对话与回答详情](docs/guide/images/playground.png)
+
+**Context 概览**：一个 Context 对应一项业务。概览页显示治理流程（扫描、草稿、质量门禁、审核、生效）、表与概念的覆盖图和修订状态。 [说明](docs/guide/contexts.md#概览)
+
+![Context 概览](docs/guide/images/context-overview.png)
+
+| 语义模型：指标口径与允许维度 | 本体：关系图与检查器 |
+| --- | --- |
+| [![语义模型的指标](docs/guide/images/model-metrics.png)](docs/guide/model.md#指标) | [![本体关系图](docs/guide/images/ontology.png)](docs/guide/ontology.md#概念与关系) |
+| **质量：标准问题作为发布回归** | **发布：修订对比与审核记录** |
+| [![标准问题](docs/guide/images/quality-questions.png)](docs/guide/quality.md#标准问题) | [![修订对比](docs/guide/images/releases-diff.png)](docs/guide/releases.md#修订对比) |
+| **数据源：挂载 Glue 数据库并检查 Lake Formation 权限** | **访问控制：行级权限维度与授权** |
+| [![数据源](docs/guide/images/sources.png)](docs/guide/sources.md) | [![访问控制](docs/guide/images/access.png)](docs/guide/access.md) |
+
 ## 快速部署
 
 部署到亚马逊云科技中国区（默认 `cn-northwest-1`，也可在配置中用 `region` 指定 `cn-north-1`），部署 `Data`、`Runtime`、`Rdf4j`、`Workbench` 四个栈。按[配置样例](config/production.example.json)填写配置，并确认账号已完成 CDK Bootstrap。
