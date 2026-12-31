@@ -6,7 +6,7 @@
 
 ## 演示：补全关系后回答“谁在供货”
 
-[观看演示视频（1 分钟）](https://github.com/norrishuang/sage/blob/main/docs/media/ontology-supplier-demo.mp4)
+[观看演示视频（1 分钟）](https://youtu.be/lP2tpBoEurA)
 
 在“供应链测试” Context（华东工厂）中，用同一个问题比较补充本体关系前后 Data Agent 的回答：
 

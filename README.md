@@ -12,7 +12,7 @@ SAGE 是在亚马逊云科技中国区运行的数据 Agent 上下文平台。�
 - **质量与发布门禁**：业务规则（SQL 断言）与标准问题（预期结果）在提交时自动运行，不通过不能批准；另有每日规则检查和告警。
 - **本体编辑**：可视化编辑、撤销重做、AI 修改建议和能力问题覆盖检查。支持用 W3C Turtle 交换本体，以 OWL、RDFS 和 SKOS 表达概念与关系。 [标准支持范围与导入示例](docs/guide/ontology.md#导入本体) · [演示：补全关系后回答“谁在供货”](docs/guide/ontology.md#演示补全关系后回答谁在供货)
 
-  [![演示视频：补全本体关系前后，Data Agent 对“谁在供货”的回答](docs/media/ontology-supplier-demo.jpg)](docs/media/ontology-supplier-demo.mp4)
+  [![演示视频：补全本体关系前后，Data Agent 对“谁在供货”的回答](docs/media/ontology-supplier-demo.jpg)](https://youtu.be/lP2tpBoEurA)
 - **权限**：企业 OIDC 用户组映射为访问组；每次查询先经 `EXPLAIN` 校验，再以该组的 IAM 角色执行，由 Lake Formation 数据单元过滤器强制行列权限，审计可追溯到具体用户。
 - **接入**：Playground 经 Bedrock AgentCore 问答；外部 Agent 通过 MCP 使用 `list_contexts`、`search_context`、`describe_table`、`query_metric`、`execute_sql`。
 
