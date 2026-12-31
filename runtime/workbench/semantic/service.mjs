@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createS3Store } from './s3-store.mjs';
 import { fail, SageError } from '../errors.mjs';
 import { checkSemanticModel, confirmed, dropDangling } from './model.mjs';
+import { mergeInferredRules } from './induce-rules.mjs';
 import { importOntology } from './ontology-import.mjs';
 import { applyInverse, applyOperations, inverseOf } from './ontology-ops.mjs';
 import { suggestionActions } from './ontology-suggest.mjs';
@@ -32,7 +33,7 @@ const domainScope = domainId => ({ domainId, plant: 'domain' });
 export const semanticFields = {
   'semantic.scan': ['operationId', 'databases', 'include', 'exclude', 'profile', 'induce', 'shareSampleValues'],
   'semantic.draft': ['operationId', 'expectedVersion', 'model'],
-  'semantic.adopt': ['operationId', 'expectedVersion', 'revision'],
+  'semantic.adopt': ['operationId', 'expectedVersion', 'revision', 'inference'],
   'semantic.ontology.import': ['operationId', 'expectedVersion', 'format', 'text', 'mappings'],
   'semantic.ontology.ops': ['operationId', 'expectedVersion', 'ops'],
   'semantic.ontology.undo': ['operationId', 'expectedVersion'],
@@ -734,7 +735,9 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       const revision = await putModel(domainId, payload.model);
       return setDraft(domainId, actor, payload, revision, 'edit');
     },
+    // revision replaces the draft with that revision. inference adds the rules of a finished inference to the draft.
     async 'semantic.adopt'({ domainId, actor, payload }) {
+      if (payload.inference !== undefined) return adoptInference(domainId, actor, payload);
       await getModel(domainId, payload.revision);
       return setDraft(domainId, actor, payload, payload.revision, 'adopt');
     },
@@ -892,6 +895,41 @@ export function configureSemantic(env, catalog, dependencies = {}) {
       if (via === 'adopt') for (const job of [...state.scans, ...state.ruleInferences ?? []]) if (job.revision === revision) job.adopted = true;
       const result = { draft: state.draft, version: state.version, ...extra, ...record?.(state, at) };
       state.operations[payload.operationId] = { fingerprint, result };
+      return result;
+    });
+  }
+
+  // Merges the rules of an inference that did not become the draft by itself into the draft as it is now.
+  async function adoptInference(domainId, actor, payload) {
+    const { operationId, expectedVersion, inference: id, revision: replacement } = payload;
+    if (typeof id !== 'string' || replacement !== undefined || !Number.isSafeInteger(expectedVersion)) fail('BAD_REQUEST');
+    const fingerprint = canonicalJson({ expectedVersion, inference: id });
+    const state = await read(domainId);
+    const previous = replay(state, operationId, fingerprint);
+    if (previous) return previous;
+    if (expectedVersion !== state.version) fail('REVISION_CONFLICT');
+    const job = state.ruleInferences?.find(item => item.id === id) ?? fail('NOT_FOUND');
+    const current = state.draft ?? state.approved;
+    if (job.status !== 'succeeded' || !job.revision || job.adopted || !current) fail('WORKFLOW_CONFLICT');
+    const [model, base, inferred] = await Promise.all([current, { revision: job.baseRevision }, job]
+      .map(({ revision }) => getModel(domainId, revision)));
+    const { model: next, merged, skipped } = mergeInferredRules({ model, base, inferred });
+    const record = latest => {
+      const entry = latest.ruleInferences?.find(item => item.id === id);
+      if (!entry || entry.adopted) fail('WORKFLOW_CONFLICT');
+      Object.assign(entry, { adopted: true, merged: merged.length, skipped });
+      return { inference: structuredClone(entry) };
+    };
+    if (merged.length) {
+      return setDraft(domainId, actor, payload, await putModel(domainId, next), 'rules', { fingerprint, record });
+    }
+    // Nothing to add: the draft and a review of it stay as they are.
+    return update(domainId, latest => {
+      const repeated = replay(latest, operationId, fingerprint);
+      if (repeated) return repeated;
+      if (expectedVersion !== latest.version) fail('REVISION_CONFLICT');
+      const result = { draft: latest.draft, version: latest.version, ...record(latest) };
+      latest.operations[operationId] = { fingerprint, result };
       return result;
     });
   }

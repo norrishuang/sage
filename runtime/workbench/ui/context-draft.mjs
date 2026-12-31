@@ -37,12 +37,13 @@ export function sharedDraft(actions, data, { onDraft, ready = Promise.resolve() 
     const pointer = state.draft ?? state.approved;
     if (state.version !== data.version && pointer) {
       const { model } = await actions.read('semantic/revisions/' + pointer.revision);
-      move({ version: state.version, draft: state.draft, review: state.review, approved: state.approved }, model);
+      const withdrawn = data.withdrawn || Boolean(data.review && !state.review && state.approved?.revision === data.approved?.revision);
+      move({ version: state.version, draft: state.draft, review: state.review, approved: state.approved, withdrawn }, model);
     }
     return state;
   }
   async function send(path, fields, options, retried = false) {
-    const { method, input, next } = options;
+    const { method, input, next, follow } = options;
     const body = { ...fields, ...await input?.() };
     let result;
     try {
@@ -56,13 +57,15 @@ export function sharedDraft(actions, data, { onDraft, ready = Promise.resolve() 
       return send(path, fields, options, true);
     }
     if (next) move({ version: result.version, draft: result.draft, review: null, withdrawn: data.withdrawn || Boolean(data.review) }, next(result, body));
+    // Until the new draft is read the version stays, so a retry replays the write instead of repeating it.
+    if (follow) await sync();
     return result;
   }
   return {
     // listener(model) runs with data already on the new version.
     watch: listener => { watchers.push(listener); },
     // input() returns further fields of the body when its turn comes. next(result, body) returns the model of the new
-    // draft; a write without it leaves the draft alone.
+    // draft. follow reads the new draft from the server instead. A write without either leaves the draft alone.
     write: (path, fields, options = {}) => enqueue(() => send(path, fields, options)),
     // Reads the state again and follows a draft that the server changed, for example with inferred rules.
     sync: () => enqueue(sync)
@@ -74,16 +77,16 @@ export function sharedDraft(actions, data, { onDraft, ready = Promise.resolve() 
 export function draftWriter(actions, draft, holding) {
   let turn;
   const control = writer({ ...withErrorCodes(actions), async write(path, body, method) {
-    const { input, next } = turn;
+    const { input, next, follow } = turn;
     const release = holding();
     try {
-      return await draft.write(path, body, { method, input, next });
+      return await draft.write(path, body, { method, input, next, follow });
     } finally {
       release();
     }
   } });
-  return { ...control, edit(path, fields, { input, next, method, onSuccess }) {
-    turn = { input, next };
+  return { ...control, edit(path, fields, { input, next, follow, method, onSuccess }) {
+    turn = { input, next, follow };
     return control.send(path, fields, { method, conflict, onSuccess: result => steady(() => onSuccess(result)) });
   } };
 }

@@ -148,6 +148,35 @@ function applyRules(model, output, reserved) {
   return { ok, changed, failed };
 }
 
+// Adds what an inference changed, from base to inferred, to a model that has moved on since. What people did meanwhile
+// wins: a rule they confirmed, edited or deleted stays that way. Returns the merged model, the ids it took and the
+// skipped ids, each with a reason: confirmed, deleted, repeated, limit or invalid.
+export function mergeInferredRules({ model, base, inferred }) {
+  const next = structuredClone(model);
+  const before = new Map((base.rules ?? []).map(rule => [rule.id, rule]));
+  const merged = [];
+  const skipped = [];
+  const list = next.rules ?? [];
+  for (const rule of inferred.rules ?? []) {
+    if (isDeepStrictEqual(rule, before.get(rule.id))) continue;
+    const index = list.findIndex(item => item.id === rule.id);
+    const reason = index >= 0 && confirmed(list[index]) ? 'confirmed'
+      : index < 0 && before.has(rule.id) ? 'deleted'
+        : list.some((item, at) => at !== index && definition(item) === definition(rule)) ? 'repeated'
+          : index < 0 && list.length >= ruleLimit ? 'limit'
+            : ruleProblems(next, rule).length ? 'invalid' : null;
+    if (reason) {
+      skipped.push({ id: rule.id, reason });
+      continue;
+    }
+    if (index >= 0) list[index] = structuredClone(rule);
+    else list.push(structuredClone(rule));
+    merged.push(rule.id);
+  }
+  if (list.length) next.rules = list;
+  return { model: next, merged, skipped };
+}
+
 // Returns the model with the proposed rules and a report of what was accepted and dropped. Fails only when the model
 // endpoint fails on the first request of a batch; a failed repair keeps the first round.
 export async function induceRules({
