@@ -6,6 +6,8 @@ Context 是 SAGE 的一级对象：一个 Context 对应一项业务问数场景
 
 点击顶栏“Context”进入。表格列出你能看到的 Context：名称与标识、说明、状态（已生效、待审核、草稿）、生效修订、数据源数量和最近更新时间。左侧栏是同一组 Context 的快速切换，每项下方显示你在其中可见的维度取值。
 
+![Context 列表：每个 Context 的状态、生效修订和数据源数量](images/context-list.png)
+
 ## 新建 Context
 
 仅平台管理员可用。点击“新建 Context”，填写：
@@ -19,6 +21,8 @@ Context 是 SAGE 的一级对象：一个 Context 对应一项业务问数场景
 ## 概览
 
 打开一个 Context 默认进入概览页，像一张测绘图幅，回答三个问题：现在处于哪一步、模型覆盖了哪些数据、下一步做什么。
+
+![Context 概览：标题栏、治理流程、覆盖图和修订状态](images/context-overview.png)
 
 ### 标题栏
 

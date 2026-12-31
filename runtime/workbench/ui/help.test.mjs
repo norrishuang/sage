@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { helpPage, helpPages, inline, renderMarkdown } from './help.mjs';
 import { helpFor, slug, tabSections } from './help-links.mjs';
@@ -36,12 +36,18 @@ test('tables, lists and code blocks render', () => {
   assert.match(html, /<pre><code>&lt;x&gt;<\/code><\/pre>/);
 });
 
+test('screenshot lines are left out of the rendered page', () => {
+  const { html } = renderMarkdown('前文\n\n![概览页](images/context-overview.png)\n\n后文 ![x](y.png) 保留\n');
+  assert.equal(html, '<p>前文</p>\n<p>后文 !x 保留</p>');
+});
+
 test('every link in the guide points to an existing page and section', () => {
   const broken = [];
   for (const file of files) {
     const text = readFileSync(new URL(file, guide), 'utf8');
-    for (const [, target] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+    for (const [link, target] of text.matchAll(/!?\[[^\]]*\]\(([^)\s]+)\)/g)) {
       if (/^https?:/.test(target)) continue;
+      if (link.startsWith('!')) { if (!existsSync(new URL(target, guide))) broken.push(file + ' -> ' + target); continue; }
       const [path, anchor] = target.split('#');
       const page = path ? path.replace(/\.md$/, '') : file.replace(/\.md$/, '');
       if (path && !files.includes(path)) { broken.push(file + ' -> ' + target); continue; }

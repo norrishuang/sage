@@ -58,6 +58,8 @@ export function renderMarkdown(markdown) {
   while (index < lines.length) {
     const line = lines[index];
     if (!line.trim()) { index++; continue; }
+    // Screenshots are for readers of the repository; the Workbench does not serve them and its users see the real pages.
+    if (/^!\[[^\]]*\]\([^)\s]+\)\s*$/.test(line)) { index++; continue; }
     const heading = /^(#{1,4})\s+(.+)$/.exec(line);
     if (heading) {
       const level = heading[1].length;
