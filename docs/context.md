@@ -2,6 +2,8 @@
 
 SAGE 以 MCP Server 对外提供数据 Agent 所需的业务上下文和受控 SQL 执行。每个 Context 对应一项业务，内容来自审核者批准的语义模型修订，包括 Glue 表结构、业务概念与关系、指标口径、已验证查询和 SOP 条款。编辑者可以通过标准 Turtle 导入已有 OWL 本体，并在工作台补齐表和列的映射。 [本体如何进入 Context](guide/ontology.md#本体怎样进入-context) · [扫描与审批](production.md#接入自有-glue-catalog)
 
+![SAGE 与企业 Agent 的 MCP 集成](architecture/mcp-integration.png)
+
 ## 接入方式
 
 1. 从 `<namespace>-Workbench` 栈的 `ContextMcpUrl` 输出取得私网 HTTPS `/mcp` 地址。客户端需要能解析并访问该域名，并信任工作台的 TLS 证书。
