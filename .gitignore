@@ -10,3 +10,6 @@ __pycache__/
 cdk.context.json
 
 .sage-local/
+
+# impeccable design-review scratch
+.impeccable/
