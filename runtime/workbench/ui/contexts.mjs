@@ -213,10 +213,10 @@ export async function contextPage({ id, tab }, identity, admin, actionsFor, { re
   const stats = {};
   let block;
   // An edit made in place moves the draft on, so the title block follows.
-  const onDraft = async ({ version, draft, review }) => {
+  const onDraft = async ({ version, draft, review, approved }) => {
     const loaded = await loading;
     if (!block || !loaded || loaded.error) return;
-    const next = titleBlock(context, { ...loaded, version, draft, review }, stats);
+    const next = titleBlock(context, { ...loaded, version, draft, review, approved }, stats);
     block.replaceWith(next);
     block = next;
   };

@@ -51,6 +51,7 @@ export class Element {
   }
   querySelector(selector) { return this.all(node => selector.split(', ').includes(node.tag))[0] ?? null; }
   focus() {}
+  scrollIntoView() { this.scrolled = true; }
   fire(name, event = {}) { return this.listeners[name]?.({ preventDefault() {}, target: this, ...event }); }
 }
 

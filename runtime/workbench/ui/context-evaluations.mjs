@@ -2,8 +2,8 @@
 // runs of all or one, the latest results, and questions generated from verified queries that wait for confirmation.
 // evaluationsSection(context, actions) renders one panel, so it can sit in any Context tab.
 import { el, facts, panel, timestamp } from './views.mjs';
-import { actor, badge, button, code, field, hash, joined, muted, table } from './parts.mjs';
-import { writer } from './writer.mjs';
+import { actor, badge, button, code, field, hash, hold, joined, muted, table } from './parts.mjs';
+import { draftWriter, refocus, sharedDraft } from './context-draft.mjs';
 
 const statuses = { pending: ['待确认', 'access-warning'], active: ['启用', 'access-ready'], disabled: ['停用', 'access-static'] };
 const outcomes = { passed: ['通过', 'access-ready'], failed: ['未通过', 'access-blocked'], error: ['无法检查', 'access-warning'],
@@ -80,7 +80,7 @@ const silent = (actions, promise, fallback) => promise.catch(error => {
 });
 
 // options.pollMs: how often a running run is read again. options.data: the semantic state when the tab has read it, and
-// options.draft: tells this section when another one has moved the draft on (see context-quality.mjs).
+// options.draft: the draft it shares with the other sections (see context-draft.mjs).
 export async function evaluationsSection(context, actions, { pollMs = 3000, data, draft } = {}) {
   const edit = context.member?.grants?.some(grant => ['editor', 'admin'].includes(grant.role)) === true;
   let state;
@@ -90,9 +90,10 @@ export async function evaluationsSection(context, actions, { pollMs = 3000, data
     if (actions.signal.aborted || error.code === 'UNAUTHENTICATED') throw error;
     return error.code === 'NOT_IMPLEMENTED' ? null : panel('标准问题', actions.error(error));
   }
-  const pointer = state.draft ? ['草稿', state.draft.revision] : state.approved ? ['生效修订', state.approved.revision] : null;
-  if (!pointer) return panel('标准问题', muted('尚无草稿或生效修订。'));
-  let [label, revision] = pointer;
+  draft ??= sharedDraft(actions, state);
+  const pointer = () => state.draft ? ['草稿', state.draft.revision] : state.approved ? ['生效修订', state.approved.revision] : null;
+  if (!pointer()) return panel('标准问题', muted('尚无草稿或生效修订。'));
+  let [label, revision] = pointer();
   let model;
   try {
     ({ model } = await actions.read('semantic/revisions/' + revision));
@@ -102,18 +103,21 @@ export async function evaluationsSection(context, actions, { pollMs = 3000, data
     return panel('标准问题', actions.error(error));
   }
   const { runs = [] } = await silent(actions, actions.read('semantic/evaluations/runs'), {});
-  const questions = model.evaluations ?? [];
   const latestRun = runs.find(run => run.status === 'completed');
   const latest = latestRun ? (await silent(actions, actions.read('semantic/evaluations/runs/' + latestRun.id), { run: null })).run : null;
   const latestOf = id => latest?.results?.find(result => result.evaluationId === id);
   const output = el('div', { 'aria-live': 'polite', 'data-run-output': true });
   // Runs and saves use the revision and the model shown here, so they follow every edit of the draft.
-  const pointerText = el('span', {}, label, ' ', hash(revision));
-  const origins = [];
-  draft?.watch(next => {
-    [label, revision, model] = ['草稿', state.draft.revision, next];
-    pointerText.replaceChildren(label, ' ', hash(revision));
-    origins.forEach(node => { node.textContent = '（其他修订）'; });
+  const pointerText = el('span');
+  const counts = el('span');
+  const rows = new Map();
+  const list = el('div');
+  const empty = muted('暂无标准问题。可以在模型 JSON 的 evaluations 中编写，或从已验证查询生成。');
+  let acted;
+  draft.watch(next => {
+    model = next;
+    [label, revision] = pointer();
+    drawList();
   });
   const status = el('span', { role: 'status', class: 'query-status' });
 
@@ -142,41 +146,111 @@ export async function evaluationsSection(context, actions, { pollMs = 3000, data
     }
   }
 
-  // Confirmation is an edit of the draft: the question becomes active and a person stands behind its expected result.
-  const confirming = writer(actions);
-  function confirm(id) {
-    const evaluations = questions.map(item => item.id === id ? { ...item, status: 'active', origin: 'human' } : item);
-    return confirming.send('semantic/draft', { expectedVersion: state.version, model: { ...model, evaluations } }, { method: 'PUT',
-      onSuccess: () => actions.refresh('已确认标准问题，将在后续运行中检查。') });
+  function questionRow(question) {
+    const view = el('div');
+    const tools = el('div', { class: 'semantic-actions' });
+    const note = el('div', { role: 'status', class: 'query-status release-notice' });
+    const origin = el('span');
+    const result = latestOf(question.id);
+    let runOne;
+    let confirm;
+    let drafted;
+    const control = draftWriter(actions, draft, () => hold([runOne, confirm], confirm));
+    const node = el('div', { class: 'semantic-item', id: 'evaluation-' + question.id, 'data-evaluation': question.id }, view, tools, note, control.feedback);
+    const row = { node, update, say: text => { note.textContent = text; } };
+
+    // Confirmation is an edit of the draft: the question becomes active and a person stands behind its expected result.
+    function confirmExpected() {
+      acted = row;
+      row.say('');
+      return control.edit('semantic/draft', {}, { method: 'PUT',
+        input: () => ({ model: { ...model, evaluations: model.evaluations.map(item => item.id === question.id
+          ? { ...item, status: 'active', origin: 'human' } : item) } }),
+        next: (_, body) => body.model,
+        onSuccess: () => {
+          node.removeAttribute('data-new');
+          row.say('已确认，将在后续运行中检查。');
+          if (acted === row) refocus(runOne);
+        } });
+    }
+
+    function drawOrigin() {
+      origin.textContent = result && latest.revision === revision ? '' : '（其他修订）';
+    }
+
+    function draw() {
+      const open = view.querySelector('details')?.open;
+      drafted = Boolean(state.draft);
+      view.replaceChildren(...[
+        el('div', {}, el('strong', {}, question.question), ' ', tone(statuses[question.status] ?? [question.status]),
+          question.required && [' ', badge('阻断发布', 'access-blocked')]),
+        facts([['标识', code(question.id)], ['预期结果', expectedText(question)], ['维度取值', joined(question.scopeValues)],
+          ['来自已验证查询', code(question.verifiedQuery)]]),
+        question.status === 'pending' && muted('预期结果取自生成时的查询结果，请核对后确认。'),
+        result && el('details', { class: 'expandable', open }, el('summary', {}, '最近一次结果', origin), resultView(result))].filter(Boolean));
+      if (!edit) return;
+      runOne = button('运行此题', () => start('semantic/evaluations/' + question.id + '/run', { revision }, runOne), 'run-evaluation');
+      confirm = question.status === 'pending' && drafted && button('确认预期结果', confirmExpected, 'confirm-evaluation');
+      tools.replaceChildren(...[runOne, confirm].filter(Boolean));
+    }
+
+    function update(next) {
+      drawOrigin();
+      if (JSON.stringify(question) === JSON.stringify(next) && drafted === Boolean(state.draft)) return;
+      question = next;
+      draw();
+    }
+
+    drawOrigin();
+    draw();
+    rows.set(question.id, row);
+    return row;
   }
 
-  const item = question => {
-    const result = latestOf(question.id);
-    const origin = el('span', {}, result && latest.revision === revision ? '' : '（其他修订）');
-    origins.push(origin);
-    const runOne = edit && button('运行此题', () => start('semantic/evaluations/' + question.id + '/run', { revision }, runOne), 'run-evaluation');
-    return el('div', { class: 'semantic-item', id: 'evaluation-' + question.id, 'data-evaluation': question.id },
-      el('div', {}, el('strong', {}, question.question), ' ', tone(statuses[question.status] ?? [question.status]),
-        question.required && [' ', badge('阻断发布', 'access-blocked')]),
-      facts([['标识', code(question.id)], ['预期结果', expectedText(question)], ['维度取值', joined(question.scopeValues)],
-        ['来自已验证查询', code(question.verifiedQuery)]]),
-      question.status === 'pending' && muted('预期结果取自生成时的查询结果，请核对后确认。'),
-      result && el('details', { class: 'expandable' }, el('summary', {}, '最近一次结果', origin), resultView(result)),
-      edit && el('div', { class: 'semantic-actions' }, runOne,
-        question.status === 'pending' && state.draft && confirming.button('确认预期结果', () => confirm(question.id), 'confirm-evaluation')));
-  };
+  // Rows stay the same nodes while their question exists, so what a person opened stays open.
+  function drawList() {
+    const questions = model.evaluations ?? [];
+    const count = value => questions.filter(item => item.status === value).length;
+    pointerText.replaceChildren(label, ' ', hash(revision));
+    counts.textContent = questions.length + (questions.length ? '（启用 ' + count('active') + '，待确认 ' + count('pending') + '）' : '');
+    const ids = new Set(questions.map(({ id }) => id));
+    for (const [id, row] of rows) {
+      if (ids.has(id)) continue;
+      rows.delete(id);
+      row.node.remove();
+    }
+    for (const question of questions) {
+      if (rows.has(question.id)) rows.get(question.id).update(question);
+      else list.append(questionRow(question).node);
+    }
+    empty.hidden = questions.length > 0;
+    running.hidden = !edit || !questions.length;
+  }
 
   const runAll = edit && button('运行全部', () => start('semantic/evaluations/run', { revision }, runAll), 'run-evaluations', 'primary');
-  const generating = writer(actions);
+  const running = el('div', { class: 'form-actions' }, status, runAll);
+  const generate = button('生成标准问题', () => {
+    acted = generate;
+    return generating.edit('semantic/evaluations/generate', { verifiedQuery: picker.value }, {
+      next: ({ evaluation }) => ({ ...model, evaluations: [...model.evaluations ?? [], evaluation] }),
+      onSuccess: ({ evaluation }) => {
+        const row = rows.get(evaluation.id);
+        rows.forEach(item => item.node.removeAttribute('data-new'));
+        row.node.setAttribute('data-new', '');
+        row.say('已生成，保存在草稿中。请核对预期结果后确认。');
+        // After the page has settled around the new question.
+        queueMicrotask(() => row.node.scrollIntoView({ block: 'nearest' }));
+        if (acted === generate) refocus(generate);
+      } });
+  }, 'generate-evaluation');
+  const generating = draftWriter(actions, draft, () => hold([generate], generate, '生成中…'));
   const queries = model.verifiedQueries ?? [];
   const picker = el('select', { name: 'verified-query' }, queries.map(query => el('option', { value: query.id }, query.question)));
   picker.value = queries[0]?.id ?? '';
   const generator = edit && queries.length > 0 && el('details', { class: 'expandable' }, el('summary', {}, '从已验证查询生成'),
     muted('按当前身份执行所选查询，以返回结果作为预期结果，新问题保存到草稿并标记为待确认。预期结果随语义模型保存，可读取模型的人都能看到。'),
     field('已验证查询', picker),
-    el('div', { class: 'form-actions' }, generating.status, generating.button('生成标准问题', () => generating.send('semantic/evaluations/generate',
-      { expectedVersion: state.version, verifiedQuery: picker.value },
-      { onSuccess: ({ evaluation }) => actions.refresh('已生成标准问题 ' + evaluation.id + '，请核对预期结果后确认。') }), 'generate-evaluation')),
+    el('div', { class: 'form-actions' }, generate),
     generating.feedback);
 
   const history = runs.slice(0, 10).map(run => {
@@ -192,11 +266,9 @@ export async function evaluationsSection(context, actions, { pollMs = 3000, data
     return node;
   });
 
+  drawList();
   return panel('标准问题', muted('按与 Playground 相同的链路以运行人的身份提问，只比较返回的行与数值。启用且有预期结果的问题参与“运行全部”。'),
-    facts([['修订', pointerText], ['问题数', String(questions.length)]]),
-    questions.length ? questions.map(item) : muted('暂无标准问题。可以在模型 JSON 的 evaluations 中编写，或从已验证查询生成。'),
-    confirming.feedback, generator,
-    edit && questions.length > 0 && el('div', { class: 'form-actions' }, status, runAll), output,
+    facts([['修订', pointerText], ['问题数', counts]]), list, empty, generator, running, output,
     history.length > 0 && el('details', { class: 'expandable' }, el('summary', {}, '运行记录'), history));
 }
 

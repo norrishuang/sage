@@ -3,7 +3,7 @@
 import { contextPath } from './routes.mjs';
 import { el, facts, link, panel, state as emptyState, timestamp } from './views.mjs';
 import { actor, badge, button, code, confirmation, field, hash, hold, muted, table, textArea, textInput, withErrorCodes } from './parts.mjs';
-import { writer } from './writer.mjs';
+import { draftWriter, refocus, steady } from './context-draft.mjs';
 import { semanticAccess } from './semantic.mjs';
 import { originBadge } from './context-model.mjs';
 import { bytesText } from './context-trial.mjs';
@@ -77,7 +77,7 @@ function checkboxes(name, options, chosen) {
 }
 
 // submit(next, control) returns a message, or saves through control. The input stays until the save has succeeded.
-function ruleForm(rule, model, { ruleWriter, submit, cancel }) {
+function ruleForm(rule, model, { holdingWriter, submit, cancel }) {
   const creating = !rule;
   const current = rule ?? { kind: 'not_null', severity: 'error', status: 'active', source: model.sources[0]?.id };
   const sources = new Map(model.sources.map(source => [source.id, source]));
@@ -182,7 +182,7 @@ function ruleForm(rule, model, { ruleWriter, submit, cancel }) {
   }
   const saving = el('button', { type: 'submit', class: 'primary', 'data-action': 'save-rule' }, '保存到草稿');
   const cancelling = button('取消', cancel, 'cancel-rule');
-  const control = ruleWriter(() => hold([saving, cancelling], saving));
+  const control = holdingWriter(() => hold([saving, cancelling], saving));
   return el('form', { class: 'semantic-form', 'data-form': creating ? 'create-rule' : 'edit-rule', onsubmit: event => {
     event.preventDefault();
     const next = read();
@@ -215,54 +215,88 @@ function applyRule(rules, { op, id, rule, ...changes }) {
 
 // --- Inference ---
 
-function inferencePanel(data, access, actions, pollMs) {
-  const [latest] = data.ruleInferences ?? [];
-  const control = writer(actions);
+// The latest inference: its progress, its result, and adopting a result that did not become the draft by itself.
+function inferencePanel(data, access, actions, draft, pollMs) {
+  let [job] = data.ruleInferences ?? [];
+  const coded = withErrorCodes(actions);
+  const note = el('div', { role: 'status', class: 'query-status release-notice' });
   const output = el('div', { 'aria-live': 'polite' });
   const share = el('input', { type: 'checkbox', name: 'shareSampleValues', checked: true });
+  const start = button('推断规则', () => {
+    note.textContent = '';
+    return starting.edit('semantic/rules/infer', { shareSampleValues: share.checked }, { onSuccess({ inference }) {
+      job = inference;
+      watch();
+    } });
+  }, 'infer-rules');
+  const starting = draftWriter(actions, draft, () => hold([start], start));
+  const starter = el('div', { class: 'semantic-actions' }, el('label', {}, share, '向模型发送样例取值（机密和受限列除外）'), start);
+  const adopt = button('采用此结果', () => {
+    let adopted;
+    note.textContent = '';
+    // The model is read first, so the page can always show what a successful write made the draft.
+    return adopting.edit('semantic/draft/adopt', { revision: job.revision }, {
+      input: async () => { ({ model: adopted } = await actions.read('semantic/revisions/' + job.revision)); },
+      next: () => adopted,
+      onSuccess() {
+        job = { ...job, adopted: true };
+        draw();
+        note.textContent = '已采用，规则列表已更新，保存在草稿中。';
+      } });
+  }, 'adopt-inference');
+  const adopting = draftWriter(actions, draft, () => hold([adopt], adopt));
 
-  function summary(job) {
-    const adoption = writer(actions);
-    return [facts([['状态', job.status === 'running' ? '正在推断' : job.status === 'succeeded' ? '已完成' : '未完成'],
-      ['发起人', actor(job.startedBy)], ['开始时间', timestamp(job.startedAt)], ['完成时间', timestamp(job.finishedAt)],
-      ['基于修订', hash(job.baseRevision)], ['结果修订', hash(job.revision)],
-      ['结果', job.status === 'succeeded' && '新增或更新待定规则 ' + job.accepted + ' 条，丢弃 ' + job.dropped + ' 条' + (job.repaired ? '（已请模型修正一次）' : '') || null]]),
-    job.status === 'failed' && el('p', { role: 'alert' }, (inferenceErrors[job.errorCode] ?? '推断未能完成') + ' ', code(job.errorCode)),
-    job.droppedRules?.length > 0 && el('details', { class: 'expandable' }, el('summary', {}, '未通过校验而丢弃的规则（' + job.dropped + '）'),
-      el('ul', { class: 'source-list' }, job.droppedRules.map(item => el('li', {}, code(item.id), ' ', item.reason)))),
-    job.status === 'succeeded' && job.revision && !job.adopted && job.revision !== data.draft?.revision && access.edit && el('div', {},
-      muted('推断期间草稿已有其他修改，结果未自动成为草稿。采用后将替换当前草稿。'),
-      adoption.button('采用此结果', () => adoption.send('semantic/draft/adopt', { expectedVersion: data.version, revision: job.revision },
-        { onSuccess: () => actions.refresh('已采用规则推断结果。') }), 'adopt-inference'), adoption.status, adoption.feedback)].filter(Boolean);
+  function draw() {
+    const running = job?.status === 'running';
+    starter.hidden = running || !access.edit;
+    if (!job) return output.replaceChildren();
+    const adopted = job.adopted || (job.revision && job.revision === data.draft?.revision);
+    return output.replaceChildren(...[
+      running && el('p', { role: 'status' }, '正在根据表结构、样例统计和文档章节推断规则。完成后结果显示在此处，可以继续其他操作。'),
+      facts([['状态', running ? '正在推断' : job.status === 'succeeded' ? adopted ? '已完成 · 已采用' : '已完成' : '未完成'],
+        ['发起人', actor(job.startedBy)], ['开始时间', timestamp(job.startedAt)], ['完成时间', timestamp(job.finishedAt)],
+        ['基于修订', hash(job.baseRevision)], ['结果修订', hash(job.revision)],
+        ['结果', job.status === 'succeeded' && '新增或更新待定规则 ' + job.accepted + ' 条，丢弃 ' + job.dropped + ' 条' + (job.repaired ? '（已请模型修正一次）' : '') || null]]),
+      job.status === 'failed' && el('p', { role: 'alert' }, (inferenceErrors[job.errorCode] ?? '推断未能完成') + ' ', code(job.errorCode)),
+      job.droppedRules?.length > 0 && el('details', { class: 'expandable' }, el('summary', {}, '未通过校验而丢弃的规则（' + job.dropped + '）'),
+        el('ul', { class: 'source-list' }, job.droppedRules.map(item => el('li', {}, code(item.id), ' ', item.reason)))),
+      job.status === 'succeeded' && job.revision && !adopted && access.edit && el('div', {},
+        muted('推断期间草稿已有其他修改，结果未自动成为草稿。采用后将替换当前草稿，推断开始后的修改不会保留。'), adopt, adopting.feedback)].filter(Boolean));
   }
 
-  function watch(job) {
-    output.replaceChildren(el('p', { role: 'status' }, '正在根据表结构、样例统计和文档章节推断规则。完成后会自动刷新。'), ...summary(job));
+  function watch() {
+    draw();
+    const { id } = job;
     let timer;
-    const stop = () => clearTimeout(timer);
-    actions.signal.addEventListener('abort', stop, { once: true });
+    actions.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
     async function poll() {
       try {
-        const state = await actions.read('semantic');
+        let state = await actions.read('semantic');
         if (actions.signal.aborted) return;
-        const current = state.ruleInferences?.find(item => item.id === job.id);
-        if (current?.status === 'running') timer = setTimeout(poll, pollMs);
-        else actions.refresh(current?.adopted ? '规则推断完成，结果已成为新草稿。' : '规则推断已结束。');
+        if (state.ruleInferences?.find(item => item.id === id)?.status === 'running') {
+          timer = setTimeout(poll, pollMs);
+          return;
+        }
+        // The result may be the new draft. Following it waits for the edits made here.
+        state = await draft.sync();
+        if (actions.signal.aborted) return;
+        job = state.ruleInferences?.find(item => item.id === id);
+        steady(() => {
+          draw();
+          note.textContent = !job ? '规则推断已结束。' : job.status !== 'succeeded' ? '' : job.adopted ? '规则推断完成，结果已写入草稿，规则列表已更新。'
+            : job.revision ? '规则推断完成，结果尚未采用。' : '规则推断完成，没有新的候选规则。';
+        });
       } catch (error) {
-        if (!actions.signal.aborted) output.replaceChildren(actions.error(error, poll));
+        if (!actions.signal.aborted) output.replaceChildren(coded.error(error, poll));
       }
     }
     timer = setTimeout(poll, pollMs);
   }
 
-  const start = access.edit && control.button('推断规则', () => control.send('semantic/rules/infer',
-    { expectedVersion: data.version, shareSampleValues: share.checked }, { onSuccess: ({ inference }) => watch(inference) }), 'infer-rules');
-  if (latest?.status === 'running') watch(latest);
-  else if (latest) output.append(...summary(latest));
+  if (job?.status === 'running') watch();
+  else draw();
   return panel('规则推断', muted('让模型根据表结构、样例统计和已登记文档的章节提出候选规则。每条候选都按规则定义校验，无效的会丢弃并列在结果中；'
-    + '通过的以「待定」状态写入草稿，需人工启用后才会运行。'),
-  start && latest?.status !== 'running' && el('div', { class: 'semantic-actions' }, el('label', {}, share, '向模型发送样例取值（机密和受限列除外）'), start),
-  control.status, control.feedback, output);
+    + '通过的以「待定」状态写入草稿，需人工启用后才会运行。'), starter, starting.feedback, note, output);
 }
 
 // --- Section ---
@@ -271,12 +305,15 @@ function inferencePanel(data, access, actions, pollMs) {
 // draft. Only a version conflict offers to reload the page.
 export async function rulesSection({ domain, actions, data, draft, pollMs = 3000 }) {
   const access = semanticAccess(domain);
-  const revisions = [['已生效修订', data.approved], ['待审核修订', data.review], ['草稿', data.draft]];
-  let [label, current] = (access.edit && data.draft ? revisions.toReversed() : revisions).find(([, item]) => item) ?? [];
+  const pointer = () => {
+    const revisions = [['已生效修订', data.approved], ['待审核修订', data.review], ['草稿', data.draft]];
+    return (access.edit && data.draft ? revisions.toReversed() : revisions).find(([, item]) => item) ?? [];
+  };
+  let [label, current] = pointer();
   if (!current) {
     return [emptyState('尚无语义模型', '扫描数据源并保存草稿后，可以在此编写和运行业务规则。', link(contextPath(domain.id, 'model'), '前往语义模型', 'button'))];
   }
-  const [{ model }, { runs }] = await Promise.all([actions.read('semantic/revisions/' + current.revision), actions.read('semantic/rules/runs')]);
+  let [{ model }, { runs }] = await Promise.all([actions.read('semantic/revisions/' + current.revision), actions.read('semantic/rules/runs')]);
   const latest = await latestResults(actions, runs);
   const coded = withErrorCodes(actions);
   const rows = new Map();
@@ -286,48 +323,41 @@ export async function rulesSection({ domain, actions, data, draft, pollMs = 3000
   const withdrawal = access.edit && data.review && el('p', { class: 'semantic-pending' }, '草稿正在审核。保存修改会撤回待审核的提交。');
   const list = el('div');
   const empty = muted('暂无业务规则。可以新建规则，或让模型根据文档推断候选规则。');
-  const history = historyPanel(runs, model, actions);
-  let queue = Promise.resolve();
+  const history = historyPanel(runs, id => model.rules?.find(rule => rule.id === id)?.label ?? id, actions);
   let acted;
 
-  // One edit at a time, each on the version the previous one returned, so quick consecutive edits do not conflict.
-  function write(path, body) {
-    const run = queue.then(async () => {
-      const result = await actions.write(path, { ...body, expectedVersion: data.version });
-      if (!actions.signal.aborted) moved(result, body.ops);
-      return result;
-    });
-    queue = run.catch(() => {});
-    return run;
-  }
-
-  function moved(result, ops) {
-    model.rules = ops.reduce(applyRule, model.rules ?? []);
-    if (!model.rules.length) delete model.rules;
-    [label, current] = ['草稿', result.draft];
-    draft.moved(result, model);
-    if (withdrawal) withdrawal.textContent = '已撤回待审核的提交。修改完成后请重新提交审核。';
-    drawIntro();
-    rows.forEach(row => row.drawRevision());
-  }
-
-  // holding() takes the controls of the edit for as long as a request runs, retries included, and returns their release.
-  const ruleWriter = holding => writer({ ...coded, async write(path, body) {
-    const release = holding();
-    try {
-      return await write(path, body);
-    } finally {
-      release();
+  // Follows the draft after every edit, from here or another section. Rules that did not change keep their nodes.
+  draft.watch(next => {
+    model = next;
+    [label, current] = pointer();
+    if (withdrawal && data.withdrawn) withdrawal.textContent = '已撤回待审核的提交。修改完成后请重新提交审核。';
+    const rules = model.rules ?? [];
+    const ids = new Set(rules.map(({ id }) => id));
+    for (const [id, row] of rows) {
+      if (ids.has(id)) continue;
+      rows.delete(id);
+      row.node.remove();
     }
-  } });
-  const apply = (control, op, onSuccess) => control.send('semantic/ontology/ops', { ops: [op] },
-    { conflict: '草稿已被其他人修改。重新加载后再试，未保存的输入会丢失。', onSuccess });
+    for (const rule of rules) {
+      if (rows.has(rule.id)) {
+        rows.get(rule.id).update(rule);
+        continue;
+      }
+      const row = ruleRow(rule);
+      if (rule.origin === 'llm') row.say('由规则推断新增，启用后才会运行。');
+      list.append(row.node);
+    }
+    drawIntro();
+  });
 
-  // Redrawing removes the pressed button. Its replacement takes the focus unless the person has moved on.
-  function refocus(row, node) {
-    const active = document.activeElement;
-    if (acted === row && node && (!active || active === document.body)) node.focus({ preventScroll: true });
-  }
+  const holdingWriter = holding => draftWriter(actions, draft, holding);
+  const apply = (control, op, onSuccess) => control.edit('semantic/ontology/ops', { ops: [op] }, { onSuccess, next() {
+    // A rule deleted here leaves its row behind with the notice.
+    if (op.op === 'deleteRule') rows.delete(op.id);
+    const { rules = [], ...rest } = model;
+    const changed = applyRule(rules, op);
+    return changed.length ? { ...rest, rules: changed } : rest;
+  } });
 
   // Runs and dry runs read the shown revision with the service identity. Nothing here changes the draft.
   async function check(path, output, start, done) {
@@ -355,9 +385,9 @@ export async function rulesSection({ domain, actions, data, draft, pollMs = 3000
     let pressed;
     let sql;
     let last;
-    const control = ruleWriter(() => hold(buttons, pressed));
+    const control = holdingWriter(() => hold(buttons, pressed));
     const node = el('div', { class: 'semantic-item', 'data-rule': rule.id }, view, tools, note, control.feedback, form, outputs);
-    const row = { node, drawView, drawRevision, say };
+    const row = { node, drawView, update, say };
 
     function say(text) {
       note.textContent = text;
@@ -384,17 +414,25 @@ export async function rulesSection({ domain, actions, data, draft, pollMs = 3000
         sql, last].filter(Boolean));
     }
 
+    // Takes the rule of the new draft. A dry run of another definition no longer describes it.
+    function update(next) {
+      const defined = item => ['kind', 'source', 'columns', 'params'].map(name => item[name] ?? null);
+      const previous = rule;
+      rule = next;
+      if (same(previous, next)) return drawRevision();
+      if (!same(defined(previous), defined(next))) drawOutput();
+      drawView();
+      return access.edit && drawTools();
+    }
+
     function edit(op, message) {
       return event => {
         pressed = event.target;
         acted = row;
         say('');
         return apply(control, op, () => {
-          rule = model.rules.find(item => item.id === rule.id);
-          drawView();
-          drawTools();
           say(message);
-          refocus(row, toggle);
+          if (acted === row) refocus(toggle);
         });
       };
     }
@@ -404,11 +442,10 @@ export async function rulesSection({ domain, actions, data, draft, pollMs = 3000
       acted = row;
       say('');
       return apply(control, { op: 'deleteRule', id: rule.id }, () => {
-        rows.delete(rule.id);
         node.removeAttribute('data-rule');
         node.replaceChildren(note);
         say('已删除规则「' + rule.label + '」，保存在草稿中。');
-        refocus(row, note);
+        if (acted === row) refocus(note);
       });
     }
 
@@ -417,25 +454,21 @@ export async function rulesSection({ domain, actions, data, draft, pollMs = 3000
         form.replaceChildren();
         tools.hidden = false;
       };
+      const base = rule;
       say('');
       control.clear();
       tools.hidden = true;
-      form.replaceChildren(ruleForm(rule, model, { ruleWriter, cancel: () => {
+      form.replaceChildren(ruleForm(rule, model, { holdingWriter, cancel: () => {
         close();
         buttons[0].focus({ preventScroll: true });
       }, submit(next, saving) {
-        const op = ruleOperation(rule, next);
+        const op = ruleOperation(base, next);
         if (!op) return '没有需要保存的修改。';
         acted = row;
         apply(saving, op, () => {
-          rule = model.rules.find(item => item.id === rule.id);
           close();
-          // A dry run of the previous definition no longer describes this rule.
-          drawOutput();
-          drawView();
-          drawTools();
           say('修改已保存到草稿。');
-          refocus(row, buttons[0]);
+          if (acted === row) refocus(buttons[0]);
         });
         return undefined;
       } }));
@@ -471,16 +504,13 @@ export async function rulesSection({ domain, actions, data, draft, pollMs = 3000
 
   function openCreate() {
     created.replaceChildren();
-    slot.replaceChildren(ruleForm(null, model, { ruleWriter, cancel: () => slot.replaceChildren(), submit(next, saving) {
+    slot.replaceChildren(ruleForm(null, model, { holdingWriter, cancel: () => slot.replaceChildren(), submit(next, saving) {
       const op = ruleOperation(null, next);
       apply(saving, op, () => {
-        const row = ruleRow(model.rules.find(item => item.id === next.id));
         slot.replaceChildren();
-        list.append(row.node);
-        row.say('已新建，保存在草稿中。');
+        rows.get(next.id).say('已新建，保存在草稿中。');
         created.replaceChildren(el('p', { role: 'status', class: 'release-notice' }, '已新建规则「' + next.label + '」并保存到草稿，列在末尾。'));
-        acted = row;
-        refocus(row, start);
+        refocus(start);
       });
       return undefined;
     } }));
@@ -521,13 +551,12 @@ export async function rulesSection({ domain, actions, data, draft, pollMs = 3000
   drawIntro();
   return [panel('业务规则', intro, withdrawal, access.edit && el('div', { class: 'form-actions' }, start, runAll),
     slot, created, runOutput, list, empty),
-  access.edit && inferencePanel(data, access, actions, pollMs),
+  access.edit && inferencePanel(data, access, actions, draft, pollMs),
   history.node];
 }
 
 // add(run) puts a run that just ended on top and leaves the opened ones as they are.
-function historyPanel(runs, model, actions) {
-  const name = id => model.rules?.find(rule => rule.id === id)?.label ?? id;
+function historyPanel(runs, name, actions) {
   const note = muted(runs.length ? '保留最近 50 次运行。' : '尚无运行记录。');
   const list = el('div', {}, runs.map(item));
 
